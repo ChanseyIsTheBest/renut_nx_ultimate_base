@@ -75,6 +75,8 @@ REXCVAR_DECLARE(bool, blur_renut_stack_surface_headers);  // banjo_renut_tuning.
 namespace renut::gpu {
 
 void ForgetBoundTargetsLocked();  // sasrt-nx (2026-10-20): render/draw.cpp
+uint64_t g_surface_epoch = 1;
+uint64_t g_framebuffer_epoch = 1;
 
 namespace {
 
@@ -187,7 +189,6 @@ struct RecentFramebuffer {
   uint64_t epoch = 0;
 };
 RecentFramebuffer g_recent_framebuffers[4];
-uint64_t g_framebuffer_epoch = 1;
 uint64_t g_next_generation = 1;
 // banjo-nx (2026-10-19, banjo_deko3d_depth24): the D3D depth formats each EDRAM depth view has been bound as (1 D24S8,
 // 2 D24FS8). The host format is part of a target's key, so a view used as both would get two targets where the console
@@ -233,7 +234,6 @@ struct SurfaceMemo {
 // sasrt_rt3_surface_memo_256; the third render-thread round's #24): 256 (Sonic Transformed's four views' targets and
 // resolves, their EDRAM views and the stack headers conflicted in 64); the first 64 alone with the key off.
 SurfaceMemo g_surface_memo[256];
-uint64_t g_surface_epoch = 1;
 
 void FreeDepthViews(std::vector<DepthImage::View> &views) {
   for (DepthImage::View &v : views) {
@@ -460,8 +460,6 @@ RenderScale CodeForHeightLocked(int32_t height) {
 
 } // namespace
 
-uint64_t SurfaceEpochLocked() { return g_surface_epoch; }  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_chain_reuse)
-
 // sasrt-nx (2026-11-09; port 58; SASRT: "feel free to improve our memory management ... 4 player mode will probably be
 // memory intensive"; its docked race kept 278 MB of render targets after it went back to handheld at 1x, and a test at
 // 1.5x in handheld ran the heap out at 35 MB free): a target is keyed by its scale too (TargetKey), so every scale the
@@ -572,7 +570,6 @@ void RetireIdleTargetsLocked(bool emergency = false) {
               count, g_resolution_scale.Factor(), g_ui_scale.Factor(), idle, emergency ? 4 : stale,
               emergency ? ", an emergency" : "", double(bytes) / 1048576.0);
 }
-uint64_t FramebufferEpochLocked() { return g_framebuffer_epoch; }  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_chain_reuse)
 
 RenderScale ResolutionScale() {
   return g_resolution_scale;

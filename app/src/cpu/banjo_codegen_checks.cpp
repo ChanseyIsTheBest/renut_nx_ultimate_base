@@ -493,6 +493,13 @@ void RuntimeCensusReport(int seconds) {
               "objects looked up {:.0f}; timestamp ticks {:.0f}",
               clock, clock_blocked, enter, recursive, try_enter, cs_wait, set, sem, wait, lookup, lookup_blocked,
               native, stamp);
+  // renut-ultimate (2026-11-30, port 405): what ports 403 and 404 act on (401 and 402: the handle lookups and the
+  // critical-section waits above; the Switch's own case of 404 is its profiler's system line).
+  const double mutant_wait = per_s(kCensusMutantWait), mutant_release = per_s(kCensusMutantRelease);
+  const double pulse = per_s(kCensusEventPulse), sigwait_event = per_s(kCensusSignalWaitEvent);
+  REXLOG_INFO("[census] threading per second: mutant waits {:.0f}, releases {:.0f} (thread_mutant_acquire_fast); "
+              "PulseEvent {:.1f}, SignalObjectAndWait on an event {:.1f} (thread_event_pulse_exact)",
+              mutant_wait, mutant_release, pulse, sigwait_event);
 }
 
 }  // namespace

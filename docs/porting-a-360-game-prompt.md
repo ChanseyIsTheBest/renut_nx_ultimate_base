@@ -127,6 +127,9 @@ The work, in order
      app/indirect_promotions.txt (Katamari's was taken out above; step 6).
    - The audio: "[audio] channels with sound" (step 5's stereo check, its first half: which of the six channels the
      game fills).
+   - The threading keys (ports 401-404): the script's "Threading keys" line, from the "[census] runtime calls" and
+     "[census] threading" lines (handle lookups, critical-section waits, mutant waits, PulseEvent and
+     SignalObjectAndWait on an event); step 7 k turns on each whose census is fine.
    Beautiful Katamari's run of this command (2026-11-28, 300 s): CG-13 0 in 26 windows; denormal singles through
    float copies 0; 17,120 of 31.6 M single operations with an input that is not a single; the guard retired after 32
    looks (188 changed groups, all marked); the verify 0 of 1,472 draws differ; no staged draw with a state tag; FL FR C
@@ -279,6 +282,36 @@ The work, in order
       Less work on the PC is not a console gain: ssasr-nx's exact host changes (port 385: the capture pool's rounded
       growth, relaxed hook counters, SsFilter's lookup) with N18 measured 30.6 against 30.5 ms over four console races
       each, nothing. Keep them for exactness and consistency; spend the effort on what the console's profile samples.
+   k. The threading keys (ports 400-404): off in the base; TURN EACH ON FOR THIS GAME WHEN ITS CENSUS IS FINE. Step 1's
+      census run sums up what each acts on (the script's "Threading keys" line, from the "[census] runtime calls" and
+      "[census] threading" lines). Fine means both: the game uses it (the numbers below), and a check run with it on is
+      clean (the census scenes on the PC, then in Ryujinx: 0 errors, no guest thread stuck in a wait, the same
+      picture). Then it goes on in this game's toml, and stays on; the console A/B afterwards only confirms it is not
+      slower there (off again only if it is, with the numbers in the report). Write each key's numbers and verdict in
+      the table.
+      - kernel_handle_lookup_striped (port 401): handle lookups about 10,000 a second or more, or any that found the
+        lock taken.
+      - kernel_critsec_direct_futex (port 402; the Switch only): critical-section waits about 100 a second or more.
+      - thread_mutant_acquire_fast (port 403): mutant waits about 1,000 a second or more (Tekken 6's console: 0.7 ->
+        0.09 ms a frame).
+      - thread_event_pulse_exact (port 404): PulseEvent and SignalObjectAndWait on an event both above 0 (condition
+        variables built on events, as in Tekken 6). Here it is a fix, not only speed: the base's own wait on the Switch
+        can lose such a wake (tools/tests/pulse_event_test.cpp parks both threads of its ping-pong), and nothing proves
+        a game safe from it (a Set landing between a SignalObjectAndWait's signal and its wait leaves no count), so the
+        two census calls are enough to turn it on. A Ryujinx run of the census scenes with it off shows, per window, in
+        the profiler's "system per second" line, "event releases taken by a thread that began waiting after them":
+        above 0 with those calls, it confirms the case. Above 0 without them (Beautiful Katamari: 8-30 in 3 of 13
+        windows) is the base handing a Set to a later waiter, usually the higher-priority one Horizon wakes first:
+        harmless for a job queue, so it stays off unless a guest thread is seen stuck in a wait. With more than one
+        thread blocked a release wakes them all: the console A/B checks that costs nothing.
+      - CMake REX_THREADING_HORIZON_WAITS (port 400, sleeping-dogs-nx's whole threading file; a build option): no
+        census line of its own. On when the profile shows the game's threads in waits (WaitMultiple, alertable sleeps)
+        and a Ryujinx run of the build with it is clean; the console ABBA of the two builds confirms.
+      A key whose numbers are below these has nothing to act on and changes nothing: leave it off. Beautiful Katamari's
+      census (2026-11-30, 200 s): handle lookups 28,667 a second (43 found the lock taken) and critical-section waits
+      433, so its census is fine for kernel_handle_lookup_striped and kernel_critsec_direct_futex (their check runs
+      clean: the PC and Ryujinx runs of ports 401-402); mutant waits 0, PulseEvent and SignalObjectAndWait on an event
+      0, so the other two stay off.
    Run step 1's census run (CG-13, the float and delta lines) and these again after any large change to the code
    generation, and note in the report which forms are on.
 8. Smaller game files: the movies to H.265 and the audio to Opus (docs/media-compression.md, all of it, before any

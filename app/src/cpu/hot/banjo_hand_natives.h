@@ -55,10 +55,14 @@
 #include <rex/ppc/diet_ops.h>  // katamari-nx: rex::ppc::SingleToDoublePure
 
 // katamari-nx: the in-run A/B's target in its off half (renut_engine/gpu/banjo_renut_tuning.cpp).
+#if defined(SSASR_NO_AB)
+#include "renut_engine/gpu/ssasr_no_ab.h"
+#else
 #include <atomic>
 namespace banjo::renut_gpu {
 extern std::atomic<int> g_ab_off;
 }  // namespace banjo::renut_gpu
+#endif
 
 namespace banjo::hand {
 

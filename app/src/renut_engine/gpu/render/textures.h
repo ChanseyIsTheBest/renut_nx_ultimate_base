@@ -98,6 +98,7 @@ struct HostTexture {
   uint64_t last_hash = 0;
   uint64_t hash_interval = UINT64_MAX;
   uint64_t read_interval = UINT64_MAX;
+  uint64_t lock_seen = 0;  // port 407: the CPU lock serial its last check saw (LockedSinceCheck)
   uint64_t trace_frame = UINT64_MAX;  // banjo-nx: banjo_renut_diag_resolve_trace's frame
   bool uploaded = false;
   uint64_t content_hash = 0;
@@ -229,6 +230,14 @@ inline uint64_t TextureFrameLocked() { return g_texture_frame; }
 // D3D::UnlockResource: the CPU has written the resource at 'resource_va'. Any
 // thread; does not need State().mutex.
 void NoteTextureUnlocked(u32 resource_va);
+
+// Port 407 (Fable 2 NX's of 2026-11-14; renut_lock_whole_hash): a texture or surface lock's guest range, by serial. A
+// tiled texture whose guest extent a lock overlapped since its last check is hashed whole (ContentHash) instead of by
+// SampleHash's ends and probes, which missed a video decoder's new frames (most of the bright frames' texels are the
+// same white): the older frame was drawn again. Any thread. The unlock notes the same range again, so a check that
+// ran between the lock and the end of the writes is followed by a whole hash of the finished data.
+void NoteTextureLockRange(u32 resource, u32 guest_address, u32 size);
+void NoteTextureUnlockRange(u32 resource);
 
 // Reads the guest data of uploads recorded with a deferred read (linear
 // textures) into their staging memory. Before the command list is submitted.

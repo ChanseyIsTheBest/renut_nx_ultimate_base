@@ -2129,108 +2129,15 @@ void CountDeviceSwizzle(uint32_t frame) {
 
 namespace {
 template <int kTarget>
-[[gnu::always_inline]] inline bool KeyOn(bool key) {
+[[maybe_unused, gnu::always_inline]] inline bool KeyOn(bool key) {
   return key && g_ab_off.load(std::memory_order_relaxed) != kTarget;
 }
 }  // namespace
-bool ColorHandOverOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_color_handover);
-  return KeyOn<73>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 211): ResolvedAlias's EXPAND / FLOAT pairs (render/textures.cpp).
-bool ExpandAliasOn() {
-  static const bool on = REXCVAR_GET(blur_renut_expand_alias);
-  return KeyOn<211>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 212): ResolveTarget's kept destination and the converting draw (textures.cpp,
-// draw.cpp).
-bool ResolveKeepDestOn() {
-  static const bool on = REXCVAR_GET(blur_renut_resolve_keep_dest);
-  return KeyOn<212>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 213): D3DQuery_GetData's answer (d3d/hooks/state.cpp AnswerOcclusionQuery).
-bool OcclusionQueriesOn() {
-  static const bool on = REXCVAR_GET(blur_renut_occlusion_queries);
-  return KeyOn<213>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 215): render/surfaces.cpp CaptureStackHeaders, NoteSurfaceHeader.
-bool StackSurfaceHeadersOn() {
-  static const bool on = REXCVAR_GET(blur_renut_stack_surface_headers);
-  return KeyOn<215>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 216): render/draw.cpp's sample-grid resolve.
-bool SampleGridResolveOn() {
-  static const bool on = REXCVAR_GET(blur_renut_sample_grid_resolve);
-  return KeyOn<216>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 217): render/surfaces.cpp GetHostSurfaceSlow.
-bool SurfaceSizeGuardOn() {
-  static const bool on = REXCVAR_GET(blur_renut_surface_size_guard);
-  return KeyOn<217>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 218): render/draw.cpp ResolveStateLocked's EDRAM wipe, surfaces.cpp
-// ColorEdramWipedLocked.
-bool WipeOverwrittenOn() {
-  static const bool on = REXCVAR_GET(blur_renut_wipe_overwritten);
-  return KeyOn<218>(on);
-}
-// blur-nx (2026-11-10, port 76; its key 219): render/draw.cpp ResolveStateLocked's exponent bias.
-bool ResolveExpBiasOn() {
-  static const bool on = REXCVAR_GET(blur_renut_resolve_exp_bias);
-  return KeyOn<219>(on);
-}
-bool DepthSlicesOn() {
-  static const bool on = REXCVAR_GET(ssasr_renut_depth_slices);
-  return on;
-}
-// blur-nx (2026-11-11, port 76; its key 221): render/draw.cpp ResolveStateLocked's multisampled slice resolves.
-bool MsSliceResolveOn() {
-  static const bool on = REXCVAR_GET(blur_renut_ms_slice_resolve);
-  return KeyOn<221>(on);
-}
-// blur-nx (2026-11-11, port 76; its key 220): render/draw.cpp InheritEdramBeforeDrawLocked.
-bool EdramInheritOn() {
-  static const bool on = REXCVAR_GET(blur_renut_edram_inherit);
-  return KeyOn<220>(on);
-}
-bool ScanOutHandOverOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_scanout_handover);
-  return KeyOn<74>(on);
-}
-bool DepthHandOverSampledOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_handover_sampled);
-  return KeyOn<75>(on);
-}
-bool DepthReadLayoutOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_read_layout);
-  return KeyOn<76>(on);
-}
-bool ResolveKeepsTargetOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_resolve_keeps_target);
-  return KeyOn<77>(on);
-}
-bool PresentNoPowOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_present_no_pow);
-  return KeyOn<78>(on);
-}
-bool PresentTexelLoadOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_present_texel_load);
-  return KeyOn<79>(on);
-}
-bool GammaUploadOnceOn() {
-  static const bool on = REXCVAR_GET(banjo_renut_gamma_upload_once);
-  return on;
-}
 void CountColorNotLeft(int why) {
   g_color_not_left[why].store(g_color_not_left[why].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 void CountColorHandOver(int what) {
   g_color_handover[what].store(g_color_handover[what].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-}
-
-bool DepthHandOverReadOnlyOn() {
-  static const bool on = REXCVAR_GET(banjo_deko3d_depth_handover_readonly);
-  return on && g_ab_off.load(std::memory_order_relaxed) != 64;
 }
 
 void CountHandOver(int what) {
@@ -2246,14 +2153,6 @@ void CountSkippedResolve(bool depth) {
 }
 
 // (CountDepthWords: inline in the header since 2026-11-20)
-
-
-
-// vivapinata-nx (2026-11-12, port 115): vivapinata_depth_resolve_skip_unread, but in A/B 156's off half.
-bool DepthResolveSkipUnreadOn() {
-  static const bool on = REXCVAR_GET(vivapinata_depth_resolve_skip_unread);
-  return on && g_ab_off.load(std::memory_order_relaxed) != 156;
-}
 
 void CountDepthResolveSkip(int what) {
   Bump(g_depth_resolve_skip[what], 1);
@@ -2973,6 +2872,8 @@ Latched g_latched;
 std::atomic<bool> g_latched_ready{false};
 
 void LatchTuning() {
+  static std::once_flag once;
+  std::call_once(once, [] {
   g_latched.bool_spec = ::renut::gpu::UsesVulkanBindings() && EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_bool_spec));
   g_latched.tess_grid = EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_tess_grid));
   g_latched.depth_only = EnhancementActive(EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_depth_only));
@@ -3018,9 +2919,31 @@ void LatchTuning() {
   g_latched.small_captures = REXCVAR_GET(banjo_renut_small_captures);
   g_latched.delta_masks = REXCVAR_GET(banjo_renut_delta_masks);
   g_latched.delta_prefetch = REXCVAR_GET(banjo_renut_delta_prefetch);
+  g_latched.color_handover = REXCVAR_GET(banjo_deko3d_color_handover);
+  g_latched.expand_alias = REXCVAR_GET(blur_renut_expand_alias);
+  g_latched.resolve_keep_dest = REXCVAR_GET(blur_renut_resolve_keep_dest);
+  g_latched.occlusion_queries = REXCVAR_GET(blur_renut_occlusion_queries);
+  g_latched.stack_surface_headers = REXCVAR_GET(blur_renut_stack_surface_headers);
+  g_latched.sample_grid_resolve = REXCVAR_GET(blur_renut_sample_grid_resolve);
+  g_latched.surface_size_guard = REXCVAR_GET(blur_renut_surface_size_guard);
+  g_latched.wipe_overwritten = REXCVAR_GET(blur_renut_wipe_overwritten);
+  g_latched.resolve_exp_bias = REXCVAR_GET(blur_renut_resolve_exp_bias);
+  g_latched.depth_slices = REXCVAR_GET(ssasr_renut_depth_slices);
+  g_latched.ms_slice_resolve = REXCVAR_GET(blur_renut_ms_slice_resolve);
+  g_latched.edram_inherit = REXCVAR_GET(blur_renut_edram_inherit);
+  g_latched.scanout_handover = REXCVAR_GET(banjo_deko3d_scanout_handover);
+  g_latched.depth_handover_sampled = REXCVAR_GET(banjo_deko3d_depth_handover_sampled);
+  g_latched.depth_read_layout = REXCVAR_GET(banjo_deko3d_depth_read_layout);
+  g_latched.resolve_keeps_target = REXCVAR_GET(banjo_deko3d_resolve_keeps_target);
+  g_latched.present_no_pow = REXCVAR_GET(banjo_renut_present_no_pow);
+  g_latched.present_texel_load = REXCVAR_GET(banjo_renut_present_texel_load);
+  g_latched.gamma_upload_once = REXCVAR_GET(banjo_renut_gamma_upload_once);
+  g_latched.depth_handover_readonly = REXCVAR_GET(banjo_deko3d_depth_handover_readonly);
+  g_latched.depth_resolve_skip_unread = REXCVAR_GET(vivapinata_depth_resolve_skip_unread);
   g_latched.counts = REXCVAR_GET(log_level) != "off" && REXCVAR_GET(banjo_renut_draw_counts);  // banjo-nx (2026-11-20, batch #4)
   g_latched.ready = true;  // banjo-nx (2026-11-20, batch #3): Latch() reads this one
   g_latched_ready.store(true, std::memory_order_release);
+  });
 }
 
 }  // namespace banjo::renut_gpu

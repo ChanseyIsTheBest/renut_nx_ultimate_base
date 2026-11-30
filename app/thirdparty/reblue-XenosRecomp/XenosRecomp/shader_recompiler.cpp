@@ -152,6 +152,197 @@ static bool DoWhileOn()
     return on;
 }
 
+#ifdef RENUT_RECOMP
+// renut-ultimate (itc-nx): Xbox 360 shader compiler outlines cold branches inside a LoopStart..LoopEnd past
+// ExecEnd and jumps unconditionally back to the merge point inside the loop. Without splicing them back in,
+// the backward jump defeats structure() and forces a switch(pc) state machine (255 GPRs / 34 KB scratch in uam).
+static bool SpliceOutlinedOn()
+{
+    static const bool on = [] { const char* v = std::getenv("RENUT_RECOMP_SPLICE_OUTLINED"); return !(v && v[0] == '0'); }();
+    return on;
+}
+
+static void SpliceOutlinedBranches(std::vector<ControlFlowInstruction>& cfs)
+{
+    const uint32_t n = uint32_t(cfs.size());
+    for (uint32_t pass = 0; pass < n; ++pass)
+    {
+        std::vector<int32_t> bodyLoop(n, -1);
+        std::vector<uint32_t> loopEndAt(n, 0);
+        {
+            std::vector<uint32_t> stack;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                if (cfs[i].opcode == ControlFlowOpcode::LoopStart)
+                {
+                    if (!stack.empty())
+                        bodyLoop[i] = int32_t(stack.back());
+                    stack.push_back(i);
+                }
+                else if (cfs[i].opcode == ControlFlowOpcode::LoopEnd)
+                {
+                    if (stack.empty())
+                        return;
+                    const uint32_t ls = stack.back();
+                    stack.pop_back();
+                    loopEndAt[ls] = i;
+                    bodyLoop[i] = int32_t(ls);
+                }
+                else if (!stack.empty())
+                {
+                    bodyLoop[i] = int32_t(stack.back());
+                }
+            }
+            if (!stack.empty())
+                return;
+        }
+
+        bool spliced = false;
+        for (uint32_t c = 0; c < n && !spliced; ++c)
+        {
+            if (cfs[c].opcode != ControlFlowOpcode::CondJmp ||
+                cfs[c].condJmp.isUnconditional ||
+                cfs[c].condJmp.direction)
+                continue;
+
+            const int32_t loopId = bodyLoop[c];
+            if (loopId < 0)
+                continue;
+            const uint32_t le = loopEndAt[uint32_t(loopId)];
+            const uint32_t t = uint32_t(cfs[c].condJmp.address);
+            if (!(c < le && le < t && t < n))
+                continue;
+            if (cfs[t - 1].opcode != ControlFlowOpcode::ExecEnd)
+                continue;
+
+            uint32_t uFound = n;
+            uint32_t mFound = 0;
+            for (uint32_t u = t; u < n; ++u)
+            {
+                if (cfs[u].opcode == ControlFlowOpcode::CondJmp && cfs[u].condJmp.isUnconditional)
+                {
+                    const uint32_t target = uint32_t(cfs[u].condJmp.address);
+                    if (c < target && target <= le && bodyLoop[target] == loopId)
+                    {
+                        uFound = u;
+                        mFound = target;
+                        break;
+                    }
+                }
+            }
+            if (uFound >= n)
+                continue;
+
+            // Require single-entry [t, uFound] (via c -> t) with balanced loops and self-contained inner jumps.
+            bool safe = true;
+            uint32_t coldLoopDepth = 0;
+            for (uint32_t k = t; k < uFound && safe; ++k)
+            {
+                const auto op = cfs[k].opcode;
+                if (op == ControlFlowOpcode::CondCall || op == ControlFlowOpcode::Return)
+                    safe = false;
+                else if (op == ControlFlowOpcode::LoopStart)
+                    ++coldLoopDepth;
+                else if (op == ControlFlowOpcode::LoopEnd)
+                {
+                    if (coldLoopDepth == 0)
+                        safe = false;
+                    else
+                        --coldLoopDepth;
+                    if (uint32_t(cfs[k].loopEnd.address) < t || uint32_t(cfs[k].loopEnd.address) > uFound)
+                        safe = false;
+                }
+                else if (op == ControlFlowOpcode::CondJmp)
+                {
+                    const uint32_t tgt = uint32_t(cfs[k].condJmp.address);
+                    if (tgt < t || tgt > uFound)
+                        safe = false;
+                }
+            }
+            if (coldLoopDepth != 0)
+                safe = false;
+
+            for (uint32_t k = 0; k < n && safe; ++k)
+            {
+                if ((k >= t && k <= uFound) || k == c)
+                    continue;
+                const auto op = cfs[k].opcode;
+                if (op == ControlFlowOpcode::CondCall || op == ControlFlowOpcode::Return)
+                    safe = false;
+                else if (op == ControlFlowOpcode::CondJmp)
+                {
+                    const uint32_t tgt = uint32_t(cfs[k].condJmp.address);
+                    if (tgt >= t && tgt <= uFound)
+                        safe = false;
+                }
+                else if (op == ControlFlowOpcode::LoopEnd)
+                {
+                    const uint32_t tgt = uint32_t(cfs[k].loopEnd.address);
+                    if (tgt >= t && tgt <= uFound)
+                        safe = false;
+                }
+            }
+            if (!safe)
+                continue;
+
+            // Splice [t..uFound] directly after c: [0..c] + [t..uFound] + [c+1..mFound-1] + [mFound..t-1] + [uFound+1..n-1].
+            const uint32_t coldLen = uFound - t + 1;
+            const uint32_t uNew = c + coldLen;
+            std::vector<uint32_t> remap(n + 1, n);
+            for (uint32_t i = 0; i <= c; ++i)
+                remap[i] = i;
+            for (uint32_t i = c + 1; i < t; ++i)
+                remap[i] = i + coldLen;
+            for (uint32_t i = t; i <= uFound; ++i)
+                remap[i] = (c + 1) + (i - t);
+            for (uint32_t i = uFound + 1; i < n; ++i)
+                remap[i] = i;
+
+            std::vector<ControlFlowInstruction> reordered(n);
+            for (uint32_t i = 0; i < n; ++i)
+                reordered[remap[i]] = cfs[i];
+
+            for (uint32_t newIdx = 0; newIdx < n; ++newIdx)
+            {
+                auto& cf = reordered[newIdx];
+                if (newIdx == c)
+                {
+                    cf.condJmp.condition ^= 1;
+                    cf.condJmp.address = uNew + 1;
+                    cf.condJmp.direction = 0;
+                }
+                else if (newIdx == uNew)
+                {
+                    cf.condJmp.address = remap[mFound];
+                    cf.condJmp.direction = 0;
+                }
+                else if (cf.opcode == ControlFlowOpcode::CondJmp)
+                {
+                    const uint32_t oldTgt = uint32_t(cf.condJmp.address);
+                    if (oldTgt <= n)
+                    {
+                        const uint32_t newTgt = remap[oldTgt];
+                        cf.condJmp.address = newTgt;
+                        cf.condJmp.direction = (newTgt <= newIdx) ? 1u : 0u;
+                    }
+                }
+                else if (cf.opcode == ControlFlowOpcode::LoopEnd)
+                {
+                    const uint32_t oldTgt = uint32_t(cf.loopEnd.address);
+                    if (oldTgt <= n)
+                        cf.loopEnd.address = remap[oldTgt];
+                }
+            }
+
+            cfs = std::move(reordered);
+            spliced = true;
+        }
+        if (!spliced)
+            break;
+    }
+}
+#endif
+
 static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
 {
     { DeclUsage::TexCoord, 0 },
@@ -2790,7 +2981,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     std::unordered_map<uint32_t, uint32_t> loopEndFor;
     // ssasr-nx (2026-11-25): a do-while's head (the back edge's target) -> its back edge.
     std::unordered_map<uint32_t, uint32_t> doWhileEndFor;
-    uint32_t cfIndex = 0;
+    std::vector<ControlFlowInstruction> cfs;
 
     while (instrAddress < instrSize)
     {
@@ -2822,81 +3013,126 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 address = cfInstr.condExecPred.address;
                 break;
 
-            case ControlFlowOpcode::LoopStart:
-                loopStarts.push_back(cfIndex);
-                cfSummaries.push_back({ CfKind::LoopStart, 0 });
+            default:
                 break;
-
-            case ControlFlowOpcode::LoopEnd:
-                if (loopStarts.empty())
-                    simpleControlFlow = false;
-                else
-                {
-                    loopEndFor[loopStarts.back()] = cfIndex;
-                    loopStarts.pop_back();
-                }
-                cfSummaries.push_back({ CfKind::LoopEnd, 0 });
-                break;
-
-            case ControlFlowOpcode::CondJmp:
-            {
-                // ssasr-nx (2026-11-25): a conditional jump back to an earlier instruction closes a do-while loop
-                // [target, this jump] (the compiler's lowering of a loop the Xenos loop instructions do not
-                // carry). Sonic & SEGA All-Stars Racing has 12 pixel shaders with two such loops each; as switch(pc)
-                // state machines their SPIR-V copies thousands of phi values per iteration and uam (deko3d) did not
-                // finish compiling them in 30 minutes (5-13 GB each). One back edge per head; anything else still
-                // falls back to the state machine.
-                if (DoWhileOn() && !cfInstr.condJmp.isUnconditional && cfInstr.condJmp.address <= cfIndex)
-                {
-                    const uint32_t head = uint32_t(cfInstr.condJmp.address);
-                    if (doWhileEndFor.count(head) != 0)
-                        simpleControlFlow = false;
-                    else
-                        doWhileEndFor[head] = cfIndex;
-                    cfSummaries.push_back({ CfKind::BackCond, head });
-                    break;
-                }
-                if (cfInstr.condJmp.direction || cfInstr.condJmp.address <= cfIndex)
-                    simpleControlFlow = false;
-
-                cfSummaries.push_back({
-                    cfInstr.condJmp.isUnconditional ? CfKind::Uncond : CfKind::Cond,
-                    uint32_t(cfInstr.condJmp.address) });
-                if (!cfInstr.condJmp.isUnconditional)
-                    cfJumpTests[cfIndex] = { bool(cfInstr.condJmp.isPredicated), uint32_t(cfInstr.condJmp.boolAddress),
-                                             uint32_t(cfInstr.condJmp.condition) };
-                break;
-            }
-            }
-
-            if (cfSummaries.size() == cfIndex)
-                cfSummaries.push_back({});
-            if (address != 0)  // fable2-nx: an exec block; does it write the predicate?
-            {
-                const uint32_t execCount = cfInstr.exec.count, execSequence = cfInstr.exec.sequence;
-                for (uint32_t n = 0; n < execCount; ++n)
-                {
-                    if ((execSequence >> (2 * n)) & 1)
-                        continue;  // a fetch
-                    const be<uint32_t>* alu = code + (address + n) * 3;
-                    const uint32_t scalarOp = uint32_t(alu[0]) >> 26, vectorOp = (uint32_t(alu[2]) >> 24) & 31;
-                    if ((scalarOp >= uint32_t(AluScalarOpcode::SetpEq) && scalarOp <= uint32_t(AluScalarOpcode::SetpRstr)) ||
-                        (vectorOp >= uint32_t(AluVectorOpcode::SetpEqPush) && vectorOp <= uint32_t(AluVectorOpcode::SetpGePush)))
-                    {
-                        cfWritesPredicate.insert(cfIndex);
-                        break;
-                    }
-                }
             }
 
             if (address != 0)
                 instrSize = std::min<uint32_t>(instrSize, address * 12);
 
-            ++cfIndex;
+            cfs.push_back(cfInstr);
         }
 
         controlFlowCode += 3;
         instrAddress += 12;
+    }
+
+    const uint32_t instrCount = (instrSize / 12) * 2;
+    if (cfs.size() > instrCount)
+        cfs.resize(instrCount);
+
+    if (SpliceOutlinedOn())
+        SpliceOutlinedBranches(cfs);
+
+    // renut-ultimate (port 409): the summaries, jump tests and predicate writers in the spliced order.
+    const uint32_t cfCount = std::min<uint32_t>(instrCount, uint32_t(cfs.size()));
+    for (uint32_t cfIndex = 0; cfIndex < cfCount; ++cfIndex)
+    {
+        const auto& cfInstr = cfs[cfIndex];
+
+        switch (cfInstr.opcode)
+        {
+        case ControlFlowOpcode::LoopStart:
+            loopStarts.push_back(cfIndex);
+            cfSummaries.push_back({ CfKind::LoopStart, 0 });
+            break;
+
+        case ControlFlowOpcode::LoopEnd:
+            if (loopStarts.empty())
+                simpleControlFlow = false;
+            else
+            {
+                loopEndFor[loopStarts.back()] = cfIndex;
+                loopStarts.pop_back();
+            }
+            cfSummaries.push_back({ CfKind::LoopEnd, 0 });
+            break;
+
+        case ControlFlowOpcode::CondJmp:
+        {
+            // ssasr-nx (2026-11-25): a conditional jump back to an earlier instruction closes a do-while loop
+            // [target, this jump] (the compiler's lowering of a loop the Xenos loop instructions do not
+            // carry). Sonic & SEGA All-Stars Racing has 12 pixel shaders with two such loops each; as switch(pc)
+            // state machines their SPIR-V copies thousands of phi values per iteration and uam (deko3d) did not
+            // finish compiling them in 30 minutes (5-13 GB each). One back edge per head; anything else still
+            // falls back to the state machine.
+            if (DoWhileOn() && !cfInstr.condJmp.isUnconditional && cfInstr.condJmp.address <= cfIndex)
+            {
+                const uint32_t head = uint32_t(cfInstr.condJmp.address);
+                if (doWhileEndFor.count(head) != 0)
+                    simpleControlFlow = false;
+                else
+                    doWhileEndFor[head] = cfIndex;
+                cfSummaries.push_back({ CfKind::BackCond, head });
+                break;
+            }
+            if (cfInstr.condJmp.direction || cfInstr.condJmp.address <= cfIndex)
+                simpleControlFlow = false;
+
+            cfSummaries.push_back({
+                cfInstr.condJmp.isUnconditional ? CfKind::Uncond : CfKind::Cond,
+                uint32_t(cfInstr.condJmp.address) });
+            if (!cfInstr.condJmp.isUnconditional)
+                cfJumpTests[cfIndex] = { bool(cfInstr.condJmp.isPredicated), uint32_t(cfInstr.condJmp.boolAddress),
+                                         uint32_t(cfInstr.condJmp.condition) };
+            break;
+        }
+
+        default:
+            break;
+        }
+
+        if (cfSummaries.size() == cfIndex)
+            cfSummaries.push_back({});
+
+        // fable2-nx (port 397): an exec block; does it write the predicate?
+        uint32_t execAddress = 0;
+        switch (cfInstr.opcode)
+        {
+        case ControlFlowOpcode::Exec:
+        case ControlFlowOpcode::ExecEnd:
+            execAddress = cfInstr.exec.address;
+            break;
+        case ControlFlowOpcode::CondExec:
+        case ControlFlowOpcode::CondExecEnd:
+        case ControlFlowOpcode::CondExecPredClean:
+        case ControlFlowOpcode::CondExecPredCleanEnd:
+            execAddress = cfInstr.condExec.address;
+            break;
+        case ControlFlowOpcode::CondExecPred:
+        case ControlFlowOpcode::CondExecPredEnd:
+            execAddress = cfInstr.condExecPred.address;
+            break;
+        default:
+            break;
+        }
+        if (execAddress != 0)
+        {
+            const uint32_t execCount = cfInstr.exec.count, execSequence = cfInstr.exec.sequence;
+            for (uint32_t n = 0; n < execCount; ++n)
+            {
+                if ((execSequence >> (2 * n)) & 1)
+                    continue;  // a fetch
+                const be<uint32_t>* alu = code + (execAddress + n) * 3;
+                const uint32_t scalarOp = uint32_t(alu[0]) >> 26, vectorOp = (uint32_t(alu[2]) >> 24) & 31;
+                if ((scalarOp >= uint32_t(AluScalarOpcode::SetpEq) && scalarOp <= uint32_t(AluScalarOpcode::SetpRstr)) ||
+                    (vectorOp >= uint32_t(AluVectorOpcode::SetpEqPush) && vectorOp <= uint32_t(AluVectorOpcode::SetpGePush)))
+                {
+                    cfWritesPredicate.insert(cfIndex);
+                    break;
+                }
+            }
+        }
     }
 
     if (!loopStarts.empty())
@@ -3186,9 +3422,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += "\t\t{\n";
     }
 
+    uint32_t pc = 0;
+
+#ifdef RENUT_RECOMP
+    for (const auto& cfInstr : cfs)
+    {
+#else
     controlFlowCode = code;
     instrAddress = 0;
-    uint32_t pc = 0;
 
     while (instrAddress < instrSize)
     {
@@ -3199,6 +3440,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
         for (auto& cfInstr : controlFlow)
         {
+#endif
             if (!simpleControlFlow)
             {
                 indentation = 3;
@@ -3663,11 +3905,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 indent();
                 out += "}\n";
             }
+#ifdef RENUT_RECOMP
+    }
+#else
         }
 
         controlFlowCode += 3;
         instrAddress += 12;
     }
+#endif
 
     if (!simpleControlFlow)
     {

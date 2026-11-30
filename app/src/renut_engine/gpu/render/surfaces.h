@@ -263,9 +263,11 @@ HostSurface *SampleGridAliasLocked(const HostSurface *surface);
 bool OverlapWrittenSinceLocked(const HostSurface *surface, uint64_t seq);
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_chain_reuse): banjo-nx's surface epoch (bumped by every target built, retired,
 // unused or rebound, the resolution scale latched and the tiling extent set).
-uint64_t SurfaceEpochLocked();
+extern uint64_t g_surface_epoch;
+[[gnu::always_inline]] inline uint64_t SurfaceEpochLocked() { return g_surface_epoch; }
 // banjo-nx (2026-10-20, from sa2-nx): banjo-nx's framebuffer epoch (bumped when a framebuffer is retired).
-uint64_t FramebufferEpochLocked();
+extern uint64_t g_framebuffer_epoch;
+[[gnu::always_inline]] inline uint64_t FramebufferEpochLocked() { return g_framebuffer_epoch; }
 
 // Only if one exists already.
 HostSurface *FindHostSurfaceLocked(u32 surface_va);

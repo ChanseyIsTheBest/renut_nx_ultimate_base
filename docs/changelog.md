@@ -502,3 +502,26 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   register, the message box with the controller.
 - Port 399 (sleeping-dogs-nx 1.0.3): a NaN-safe stereo fold, preferred cores, a thread-name race, the guest backtrace
   in crash reports, mismatched title updates rejected.
+- Port 400 (sleeping-dogs-nx's kernel waits): its whole threading file as a build-time alternative (CMake
+  REX_THREADING_HORIZON_WAITS, off); the address wait's signal stores ordered.
+- Port 401 (sleeping-dogs-nx): handle lookups without the table's lock, in reader stripes (off), the writer's wait
+  bounded.
+- Port 402 (sleeping-dogs-nx): guest critical sections on Horizon's address wait (off); its spin-count cap left out.
+- Port 403 (tekken6-nx): the fast mutant acquire, one compare-and-swap for a free or own mutant (off), with its test.
+- Port 404 (tekken6-nx): PulseEvent and SignalObjectAndWait as the 360 does them, and strict grants on the address
+  wait (off), with their test.
+- Port 405: the census of ports 400-404 in the porting and rebasing prompts' census run (a threading census line,
+  the Switch profiler's late releases); each key turned on for a game when its census is fine.
+- Port 406 (Fable 2 NX): a vertex fetch at a small negative index reads the guest memory before its buffer, as the
+  console does (its particle trails' "laser beams").
+- Port 407 (Fable 2 NX): a tiled texture a CPU lock wrote is hashed whole at its next check (a video frame the
+  sampled hash missed).
+- Port 408 (Fable 2 NX): a memory export writes back only the words the GPU changed from its seed (CPU writes in the
+  range kept: its heap corruption).
+- Port 409 (itc-nx): XenosRecomp splices a loop's outlined cold branch back in, so such shaders leave the switch(pc)
+  state machine (Import Tuner Challenge: 198 pixel shaders, 0-2 fps scenes on the console fixed).
+- Port 410 (itc-nx): the rectangle list geometry shader's position parameter; the shader dump takes XDK 2.0.3215's
+  containers.
+- Port 411 (itc-nx): the renderer's latched switches and hot draw helpers inline; two build fixes for its options.
+- Port 412 (tekken6-nx): post_codegen takes the executable the manifest names (ro_constants kept the import records'
+  loads as loads for a game folder outside the repository).

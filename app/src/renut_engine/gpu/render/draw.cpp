@@ -986,7 +986,7 @@ inline bool S4ep2MergeShaderInputsOn() {
   return on;
 }
 
-bool SameReference(const plume::RenderBufferReference &a, const plume::RenderBufferReference &b) {
+inline bool SameReference(const plume::RenderBufferReference &a, const plume::RenderBufferReference &b) {
   return a.ref == b.ref && a.offset == b.offset;
 }
 
@@ -1015,8 +1015,8 @@ bool SasrtExpNoExports() {
   return on;
 }
 
-void SetViewport(plume::RenderCommandList *cmd, const plume::RenderViewport &viewport,
-                 const plume::RenderRect &scissor_in, uint32_t color_count) {
+inline void SetViewport(plume::RenderCommandList *cmd, const plume::RenderViewport &viewport,
+                        const plume::RenderRect &scissor_in, uint32_t color_count) {
   plume::RenderRect scissor = scissor_in;
   if (SasrtExpShadowNofill() && color_count == 0 && viewport.width == 1024.0f && viewport.height == 1024.0f) [[unlikely]]
     scissor = plume::RenderRect(0, 0, 1, 1);
@@ -1029,25 +1029,25 @@ void SetViewport(plume::RenderCommandList *cmd, const plume::RenderViewport &vie
   const bool more = count > g_bound.viewport_count;
   if (!g_bound.viewport_set || more || v.x != viewport.x || v.y != viewport.y ||
       v.width != viewport.width || v.height != viewport.height ||
-      v.minDepth != viewport.minDepth || v.maxDepth != viewport.maxDepth) {
+      v.minDepth != viewport.minDepth || v.maxDepth != viewport.maxDepth) [[unlikely]] {
     const plume::RenderViewport viewports[d3d::kMaxRenderTargets] = {viewport, viewport, viewport,
                                                                      viewport};
     cmd->setViewports(viewports, count);
     g_bound.viewport = viewport;
   }
   if (!g_bound.viewport_set || more || r.left != scissor.left || r.top != scissor.top ||
-      r.right != scissor.right || r.bottom != scissor.bottom) {
+      r.right != scissor.right || r.bottom != scissor.bottom) [[unlikely]] {
     const plume::RenderRect scissors[d3d::kMaxRenderTargets] = {scissor, scissor, scissor, scissor};
     cmd->setScissors(scissors, count);
     g_bound.scissor = scissor;
   }
-  if (!g_bound.viewport_set || more)
+  if (!g_bound.viewport_set || more) [[unlikely]]
     g_bound.viewport_count = count;
   g_bound.viewport_set = true;
 }
 
-void SetRootDescriptor(plume::RenderCommandList *cmd, const plume::RenderBufferReference &ref,
-                       uint32_t index) {
+inline void SetRootDescriptor(plume::RenderCommandList *cmd, const plume::RenderBufferReference &ref,
+                              uint32_t index) {
   if (g_bound.root_set[index] && SameReference(g_bound.roots[index], ref))
     return;
   cmd->setGraphicsRootDescriptor(ref, index);
@@ -1055,8 +1055,8 @@ void SetRootDescriptor(plume::RenderCommandList *cmd, const plume::RenderBufferR
   g_bound.root_set[index] = true;
 }
 
-void SetVertexBuffer(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
-                     const plume::RenderInputSlot &slot) {
+inline void SetVertexBuffer(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
+                            const plume::RenderInputSlot &slot) {
   Bound::Stream &b = g_bound.streams[slot.index];
   if (b.set && SameReference(b.view.buffer, view.buffer) && b.view.size == view.size &&
       b.slot.stride == slot.stride && b.slot.classification == slot.classification)
@@ -1067,7 +1067,7 @@ void SetVertexBuffer(plume::RenderCommandList *cmd, const plume::RenderVertexBuf
   b.slot = slot;
 }
 
-void SetIndexBuffer(plume::RenderCommandList *cmd, const plume::RenderIndexBufferView &view) {
+inline void SetIndexBuffer(plume::RenderCommandList *cmd, const plume::RenderIndexBufferView &view) {
   const plume::RenderIndexBufferView &b = g_bound.index;
   if (g_bound.index_set && SameReference(b.buffer, view.buffer) && b.size == view.size &&
       b.format == view.format)
@@ -1856,7 +1856,7 @@ bool LogLimited(uint32_t &counter, uint32_t limit);
 
 // The cards: the guest window's first MB (rex::memory::g_store_cards, a runtime variable this file cannot link to on
 // Windows, where the runtime is a DLL).
-u8 *StoreCards() {
+[[gnu::always_inline]] inline u8 *StoreCards() {
   static u8 *const cards = REX_KERNEL_MEMORY()->virtual_membase();
   return cards;
 }
@@ -1864,7 +1864,7 @@ u8 *StoreCards() {
 // The physical address of the guest memory at 'data' (a pointer into the raw physical view, or into the guest window at
 // a guest address of one of the views of physical memory: a vertex or index buffer's CPU address, where the game wrote
 // it), or UINT32_MAX for anything else.
-u32 PhysicalOf(const u8 *data) {
+[[gnu::always_inline]] inline u32 PhysicalOf(const u8 *data) {
   static const u8 *const physical = GuestPhysicalPtr<const u8>(0);
   const uintptr_t raw = uintptr_t(data) - uintptr_t(physical);
   if (raw < 0x20000000u)
@@ -4552,12 +4552,12 @@ inline void SetLoopConstants(SharedConstants &sc, const d3d::Device &dev) {
 bool g_draw_sc_clip_plane = false;
 inline void SetUserClipPlane(SharedConstants &sc, const d3d::Device &dev, uint64_t vs_hash) {
   static const bool skip = REXCVAR_GET(deadpool_clip_plane_skip);
-  float plane[4] = {};
   const u32 clip_control = dev.m_ControlPacket.ClipControl;
   const u32 bits = clip_control & 0x3Fu;
   const bool active = bits && !(clip_control & 0x10000u) && banjo::renut_gpu::UserClipPlaneOn();
   if (skip && !active && &sc == &g_draw_sc && !g_draw_sc_clip_plane)
     return;  // deadpool-nx: zeros there already
+  float plane[4] = {};
   if (active) {
     if (bits & 1u) {
       for (u32 i = 0; i < 4; ++i)
@@ -4680,12 +4680,7 @@ TextureFetch DeviceTextureFetch(const d3d::Device &dev, u32 r) {
 // device's pointer, and SetTexture(NULL) leaves the fetch constant as it was, so a draw after it still samples that texture.
 // The slot's last texture is the one those fetch words came from.
 u32 g_fetch_owner[d3d::kTextureFetchSlots] = {};
-inline u32 SlotTextureVa(const GuestDevice &device, u32 r) {
-  const u32 va = device.U32(d3d::kDeviceOffsetTextures + r * 4);
-  if (va) {
-    g_fetch_owner[r] = va;
-    return va;
-  }
+[[gnu::noinline]] u32 SlotTextureVaSlow(const GuestDevice &device, u32 r) {
   if (!g_fetch_owner[r] || !banjo::renut_gpu::FetchOverPointerOn())
     return 0;
   const TextureFetch fetch = DeviceTextureFetch(device.dev(), r);
@@ -4712,6 +4707,15 @@ inline u32 SlotTextureVa(const GuestDevice &device, u32 r) {
     }
   }
   return g_fetch_owner[r];
+}
+
+[[gnu::always_inline]] inline u32 SlotTextureVa(const GuestDevice &device, u32 r) {
+  const u32 va = device.U32(d3d::kDeviceOffsetTextures + r * 4);
+  if (va) [[likely]] {
+    g_fetch_owner[r] = va;
+    return va;
+  }
+  return SlotTextureVaSlow(device, r);
 }
 
 // banjo-nx (deko3d renderer, docs/deko3d-renderer.md): the sampler words hold the sampler id where a texture handle has
@@ -5115,7 +5119,7 @@ void BindingWords(const TextureBinding &binding, const TextureFetch &fetch, u32 
 // sasrt-nx (2026-10-29, sasrt_renut_texture_memo_fetch_only): a slot's guest header, or for a slot bound by its fetch
 // constant alone a zero header standing in for it: the memo, the slot's last answer, the recorded draw's and the chain's
 // reuse checks answer it by its fetch words, which every one of them compares too.
-const d3d::BaseTexture *SlotHeader(u32 va) {
+[[gnu::always_inline]] inline const d3d::BaseTexture *SlotHeader(u32 va) {
   static const d3d::BaseTexture kNone{};
   return va ? GuestPtr<const d3d::BaseTexture>(va) : banjo::renut_gpu::TextureMemoFetchOnlyOn() ? &kNone : nullptr;
 }
@@ -6612,8 +6616,8 @@ inline uint64_t HashMix(uint64_t h, uint64_t v) {
   return h;
 }
 
-void BindHashed(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
-                const plume::RenderInputSlot &slot) {
+inline void BindHashed(plume::RenderCommandList *cmd, const plume::RenderVertexBufferView &view,
+                       const plume::RenderInputSlot &slot) {
   if (g_bound_stream_count < kMaxVertexStreams) {
     g_bound_stream_list[g_bound_stream_count++] = {view.buffer.ref, view.buffer.offset,
                                                    uint64_t(view.size) << 32 | slot.stride,
@@ -8130,6 +8134,19 @@ bool EnsureBuffer(std::unique_ptr<plume::RenderBuffer> &buffer, uint64_t &capaci
 // shader; UploadVertexFetchData then logs its fetch copies.
 bool g_dump_fetch = false;
 
+// Port 406 (2026-11-30; Fable 2 NX, github.com/Ad0ky/Fable-2-Recomp Fable2NX c9217e51, its fix of 2026-11-25 for the
+// "laser beams" from Bowerstone's candles and braziers): the 256 bytes of guest memory before a fetch constant's
+// buffer are copied with it and the fetch slot is moved past them, so a vertex fetch at a small negative index reads
+// what the console reads there. Fable 2's particle trails read four points a segment, the one before included
+// (vfetchBound at index q - 1): for the first segment that is before the buffer, and the address wrapped below the
+// copy to some other buffer's data, the trail's first point stretched out to it in a thin bright line. Not for a Draw*UP
+// stream, an export's window or the control points' index fetch. false: the buffer alone, as before.
+REXCVAR_DEFINE_BOOL(renut_fetch_lead_bytes, true, "Renut",
+                    "A vertex fetch buffer is copied with the 256 bytes of guest memory before it and its slot moved "
+                    "past them, so a fetch at a small negative index reads what the console reads (Fable 2 NX's "
+                    "particle trails). false: the buffer alone, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall &call, u32 mask,
                                        SharedConstants &sc) {
   struct Copy {
@@ -8140,15 +8157,17 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
     bool exported;        // from the export window below
     u32 export_slot;
     uint64_t export_offset;
+    u32 lead;             // port 406: bytes before the buffer copied with it (the slot is moved past them)
   };
   Copy copies[32];
   u32 copy_count = 0;
   u32 total = 16;
   bool any_exported = false;
+  static const bool fetch_lead = REXCVAR_GET(renut_fetch_lead_bytes);  // port 406
   const u32 up_fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(0);
   for (u32 bits = mask; bits; bits &= bits - 1) {  // banjo-nx (2026-10-23): the set bits, in the same order
     const u32 index = 64 + u32(std::countr_zero(bits));
-    Copy c{index, nullptr, 0, 0, false, 0, 0};
+    Copy c{index, nullptr, 0, 0, false, 0, 0, 0};
     const bool cp_fetch = call.tessellation && index == g_cp_fetch_index;  // vivapinata-nx: the control points' index buffer
     if (cp_fetch) {
       c.src = g_cp_fetch.src;
@@ -8177,6 +8196,17 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
     }
     if (c.size && !cp_fetch && FetchFromExportWindow(device, call, index, c.export_slot, c.export_offset))
       any_exported = c.exported = true;
+    // Port 406 (renut_fetch_lead_bytes): the guest memory just before the buffer too (guest physical memory is one
+    // mapping, so the 256 bytes below an address of 256 or more are there to read).
+    if (fetch_lead && c.size && !c.exported && !cp_fetch && !(index == up_fetch_index && call.up_vertices)) {
+      constexpr u32 kFetchLeadBytes = 256;
+      const u32 guest = device.VertexFetchWord(index, 0) & ~3u;
+      if (guest >= kFetchLeadBytes && c.size + kFetchLeadBytes <= kMaxFetchCopyBytes) {
+        c.src -= kFetchLeadBytes;
+        c.size += kFetchLeadBytes;
+        c.lead = kFetchLeadBytes;
+      }
+    }
     copies[copy_count++] = c;
     total += (c.size + 15u) & ~15u;
   }
@@ -8226,7 +8256,7 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
       u32 bytes = 0;
       for (u32 i = 0; i < copy_count; ++i) {
         const Copy &c = copies[i];
-        sc.vertex_fetch_slots[c.index] = offsets[i] | c.endian;
+        sc.vertex_fetch_slots[c.index] = (offsets[i] + c.lead) | c.endian;  // port 406: past the lead bytes
         bytes += c.size;
         if (verify && std::memcmp(chunk_cpu + offsets[i], c.src, c.size) != 0) {
           ++g_fetch_pool_differ;
@@ -8290,7 +8320,7 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
     u32 at = u32(chunk_offset) + offset;
     if (reused[i]) {
       // Queued in this chunk by an earlier draw: read there, no room here.
-      sc.vertex_fetch_slots[c.index] = reused_offset[i] | c.endian;  // port 56: as found (see reused_offset)
+      sc.vertex_fetch_slots[c.index] = (reused_offset[i] + c.lead) | c.endian;  // port 56: as found; 406: the lead
       continue;
     }
     if (c.size && !c.exported) {
@@ -8309,7 +8339,7 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
         g_copy_fills.push_back({c.src, dst, c.size});
       }
     }
-    sc.vertex_fetch_slots[c.index] = at | c.endian;
+    sc.vertex_fetch_slots[c.index] = (at + c.lead) | c.endian;  // port 406: past the lead bytes
     if (g_dump_fetch) {
       static uint32_t logged = 0;
       if (logged++ < 48) {
@@ -9126,6 +9156,52 @@ struct SlotExports {
 };
 SlotExports g_exports[kFramesInFlight];
 
+// Port 408 (2026-11-30; Fable 2 NX, github.com/Ad0ky/Fable-2-Recomp Fable2NX c9217e51, its heap corruption fixes of
+// 2026-11-20; renut_export_changed_words): a memory export window is the game's whole stream (its element count times
+// the element size), seeded when the export is recorded and written back a frame or more later. Written back whole, it
+// put the seed's bytes back over whatever the CPU wrote inside the range in between (Fable 2's heap allocated blocks
+// there: their headers overwritten, a crash). Here each fresh window's seed is kept (by its offset in the slot's export
+// buffer) and the write-back writes only the words the GPU changed from it; the others keep what the CPU put there, as
+// on the console, where an export writes only the words it writes. The seed is the one the GPU starts from: guest
+// memory now with the still-pending windows that cover it laid over (SeedFromPendingExportsLocked seeds from those on
+// the GPU; comparing with guest memory alone took the older window's stale bytes for the GPU's and wrote them back).
+// A window with no kept seed (one rewritten in place) is written whole, as before.
+REXCVAR_DEFINE_BOOL(renut_export_changed_words, true, "Renut",
+                    "A memory export's write-back to guest memory writes only the words the GPU changed from the "
+                    "window's seed, keeping what the CPU wrote in the range since (Fable 2 NX's heap corruption). "
+                    "false: the whole window, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool ExportChangedWordsOn() {
+  static const bool on = REXCVAR_GET(renut_export_changed_words);
+  return on;
+}
+std::unordered_map<uint64_t, std::vector<u8>> g_export_snapshots[kFramesInFlight];
+uint64_t g_export_bytes_kept = 0, g_export_bytes_written = 0, g_export_whole_writes = 0;
+
+// Port 408: the seed of a fresh window as the GPU will have it: guest memory now, then every pending window's own
+// seed that covers part of it laid over, oldest first so the newest one wins where they overlap (as
+// SeedFromPendingExportsLocked takes the newest).
+static void ExportSeedSnapshot(const VideoState &s, const MemExportStream &stream, std::vector<u8> &snap) {
+  snap.clear();
+  const u8 *now = GuestPhysicalPtr<const u8>(stream.base);
+  if (!now)
+    return;
+  snap.assign(now, now + stream.size);
+  const u32 begin0 = stream.base, end0 = stream.base + stream.size;
+  for (u32 k = 1; k <= kFramesInFlight; ++k) {  // oldest slot first; the current frame's (k = kFramesInFlight) last
+    const u32 slot = (s.frame + k) % kFramesInFlight;
+    for (const PendingExport &p : g_exports[slot].pending) {  // older first within a slot
+      const u32 b = std::max(p.base, begin0), e = std::min(p.base + p.size, end0);
+      if (b >= e)
+        continue;
+      const auto it = g_export_snapshots[slot].find(p.offset);
+      if (it == g_export_snapshots[slot].end() || it->second.size() < p.size)
+        continue;
+      std::memcpy(snap.data() + (b - begin0), it->second.data() + (b - p.base), e - b);
+    }
+  }
+}
+
 // The 64 KiB granules of physical memory any pending export writes: most
 // ranges a draw reads touch none, and skip the lists (PendingExportSlots runs
 // for every draw's streams and textures while exports are pending, which is
@@ -9888,6 +9964,14 @@ bool PrepareMemExportLocked(VideoState &s, const MemExportStream *streams, u32 c
     fresh[fresh_count] = streams[i];
     fresh_offsets[fresh_count++] = offsets[i];
     total += (streams[i].size + 255u) & ~255u;
+  }
+  // Port 408 (renut_export_changed_words): each fresh window's seed as the GPU will have it.
+  if (ExportChangedWordsOn()) {
+    for (u32 k = 0; k < fresh_count; ++k) {
+      static std::vector<u8> snap;
+      ExportSeedSnapshot(s, fresh[k], snap);
+      g_export_snapshots[s.frame][fresh_offsets[k]].assign(snap.begin(), snap.end());
+    }
   }
   plume::RenderBuffer *buffer = MemExportBufferLocked(s, total);
   // banjo-nx (2026-10-23, batch 6): CPU-cached (plume's deko3d buffer drops the read range's lines at map).
@@ -17505,8 +17589,11 @@ void CompleteMemExportsLocked(uint32_t slot) {
   S4CaptureCompleteLocked(slot);  // S4ep2-XBLA-nx: the frame captures' readbacks to their writer
   CompleteResolveReadbacksLocked(slot);  // sasrt-nx (2026-10-30): before the exports' early return
   SlotExports &exports = g_exports[slot];
-  if (exports.pending.empty())
+  if (exports.pending.empty()) {
+    for (auto &e : g_export_snapshots[slot])  // port 408: emptied, their memory kept for the next frames
+      e.second.clear();
     return;
+  }
   auto &s = State();
   plume::RenderBuffer *readback = s.memexport_readback[slot].get();
   // banjo-nx (2026-10-23, batch 6): the slot's windows only (the readback buffer is CPU-cached: map drops the lines read).
@@ -17516,7 +17603,32 @@ void CompleteMemExportsLocked(uint32_t slot) {
       if (banjo::renut_gpu::ExportsHeldOn())  // sasrt-nx (2026-10-21, sasrt_renut_exports_held)
         HoldExport(p.base & 0x1FFFFFFFu, data + p.offset, p.size, g_stream_cache_frame);
       if (u8 *guest = GuestPhysicalPtr<u8>(p.base)) {
-        std::memcpy(guest, data + p.offset, p.size);
+        // Port 408 (renut_export_changed_words): only the words the GPU changed from the window's seed; the whole
+        // window when there is none.
+        const auto snap = g_export_snapshots[slot].find(p.offset);
+        if (snap != g_export_snapshots[slot].end() && snap->second.size() >= p.size) {
+          const u8 *gpu = data + p.offset, *was = snap->second.data();
+          u32 written = 0;
+          for (u32 at = 0; at < p.size;) {
+            const u32 n = std::min<u32>(64, p.size - at);
+            if (std::memcmp(gpu + at, was + at, n) != 0) {
+              for (u32 w = at; w < at + n; w += 4) {
+                const u32 len = std::min<u32>(4, at + n - w);
+                if (std::memcmp(gpu + w, was + w, len) != 0) {
+                  std::memcpy(guest + w, gpu + w, len);
+                  written += len;
+                }
+              }
+            }
+            at += n;
+          }
+          g_export_bytes_written += written;
+          g_export_bytes_kept += p.size - written;
+        } else {
+          if (ExportChangedWordsOn())
+            ++g_export_whole_writes;
+          std::memcpy(guest, data + p.offset, p.size);
+        }
         rex::memory::MarkStoreCardsAt(StoreCards(), 0xA0000000u + (p.base & 0x1FFFFFFFu), p.size);  // store cards
       }
     }
@@ -17524,6 +17636,10 @@ void CompleteMemExportsLocked(uint32_t slot) {
   }
   g_pending_export_count -= u32(exports.pending.size());
   exports.pending.clear();
+  if (g_export_snapshots[slot].size() > 256)  // port 408: many windows: let their memory go
+    g_export_snapshots[slot].clear();
+  for (auto &e : g_export_snapshots[slot])  // port 408: emptied, their memory kept for the next frames
+    e.second.clear();
   exports.used = 0;
   RebuildExportGranules();
   // banjo-nx (2026-10-17): guest memory changed under the draws: cached copies are proven again
@@ -17730,13 +17846,18 @@ std::string ConvertReuseReport() {
   const uint64_t reused = m.reused, dispatched = m.dispatched, draws = g_memexport_draws, groups = g_readback_groups;
   const double seed_kb = double(g_seed_bytes) / 1024.0;
   const uint64_t in_place = g_exports_in_place;
+  // Port 408 (renut_export_changed_words): what the write-backs wrote and kept.
+  const double written_kb = double(g_export_bytes_written) / 1024.0, kept_kb = double(g_export_bytes_kept) / 1024.0;
+  const uint64_t whole = g_export_whole_writes;
+  g_export_bytes_written = g_export_bytes_kept = g_export_whole_writes = 0;
   m.reused = m.dispatched = 0;
   g_memexport_draws = g_readback_groups = g_seed_bytes = g_exports_in_place = 0;
   return fmt::format("memexport GPU work: {} memexport draws ({:.0f} KB of seeds from guest memory, {} streams written in place, "
                      "banjo_renut_export_in_place), {} readback copy "
                      "groups (banjo_renut_batched_readbacks); exported stream conversions {} dispatched, {} used again "
-                     "(banjo_renut_convert_reuse)",
-                     draws, seed_kb, in_place, groups, dispatched, reused);
+                     "(banjo_renut_convert_reuse); written back {:.0f} KB the GPU changed, {:.0f} KB kept as the CPU "
+                     "left them, {} windows whole (renut_export_changed_words)",
+                     draws, seed_kb, in_place, groups, dispatched, reused, written_kb, kept_kb, whole);
 }
 
 // bangaio-nx (2026-10-29): WholeBuffersReport's "kind" split (CountKindWhy) and the ranges drawn without an entry

@@ -66,6 +66,8 @@ void rex::system::waitreg::WaitGuestCallers(uint32_t out[5]) {
   }
 }
 
+REXCVAR_DECLARE(bool, kernel_handle_lookup_striped);  // port 401: system/util/object_table.cpp
+
 namespace rex::system {
 
 void ApplyGuestCoreLayoutAtWait();  // dishonored-nx (sa2-nx's; port 103): xthread.cpp, RexSetGuestThreadCoreLayout
@@ -243,6 +245,7 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode, uint32_t a
                        uint64_t* opt_timeout) {
   ApplyGuestCoreLayoutAtWait();  // dishonored-nx (sa2-nx's; port 103)
   REX_SYS_CENSUS(rex::syscount::kCensusWait, 1);
+  if (type_ == Type::Mutant) REX_SYS_CENSUS(rex::syscount::kCensusMutantWait, 1);  // port 405
   auto wait_handle = GetWaitHandle();
   if (!wait_handle) {
     // Object doesn't support waiting.
@@ -286,6 +289,10 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object, ui
                                 uint32_t processor_mode, uint32_t alertable,
                                 uint64_t* opt_timeout) {
   ApplyGuestCoreLayoutAtWait();  // dishonored-nx (sa2-nx's; port 103)
+  if (wait_object->type() == Type::Event) {  // port 405: thread_event_pulse_exact's arm acts on these
+    REX_SYS_CENSUS(rex::syscount::kCensusSignalWaitEvent, 1);
+    REX_SYS_SWITCH_COUNT(rex::syscount::kSwitchSignalWaitEvent, 1);
+  }
   auto timeout_ms = opt_timeout ? std::chrono::milliseconds(chrono::Clock::ScaleGuestDurationMillis(
                                       TimeoutTicksToMs(*opt_timeout)))
                                 : std::chrono::milliseconds::max();
@@ -454,9 +461,29 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   // We identify this by setting wait_list_flink to a magic value. When set,
   // wait_list_blink will hold a handle to our object.
 
-  auto global_lock = AcquireGlobalSpin(rex::thread::global_critical_region::mutex());
-
   auto header = reinterpret_cast<X_DISPATCH_HEADER*>(native_ptr);
+  // Port 401 (sleeping-dogs-nx; with kernel_handle_lookup_striped, off): a header that already carries the stashed
+  // handle's signature (StashHandle publishes it with a release store after the handle) is answered without the global
+  // critical region.
+  static const bool lock_free = REXCVAR_GET(kernel_handle_lookup_striped);
+  constexpr uint32_t kSigBe = rex::byte_swap(static_cast<uint32_t>(kXObjSignature));
+  if (lock_free && (reinterpret_cast<uintptr_t>(header) & 3u) == 0u) {
+#if defined(__GNUC__) || defined(__clang__)
+    const uint32_t flink_be =
+        __atomic_load_n(reinterpret_cast<const uint32_t*>(&header->wait_list_flink),
+                        __ATOMIC_ACQUIRE);
+#else
+    const uint32_t flink_be =
+        std::atomic_ref<const uint32_t>(*reinterpret_cast<const uint32_t*>(&header->wait_list_flink))
+            .load(std::memory_order_acquire);
+#endif
+    if (flink_be == kSigBe) {
+      uint32_t handle = header->wait_list_blink;
+      return kernel_state->object_table()->LookupObject<XObject>(handle);
+    }
+  }
+
+  auto global_lock = AcquireGlobalSpin(rex::thread::global_critical_region::mutex());
 
   if (as_type == -1) {
     as_type = header->type;
