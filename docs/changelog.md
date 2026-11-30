@@ -576,3 +576,11 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   unlock scan only for textures; perf counter adds off when no report is written.
 - Port 460: the porting and rebasing prompts check what ports 413-459 added (the merged loads' check run, the new
   count lines, the stencil restore and stage fallback decisions).
+- Port 461: ssasr-nx's shader-cost batch 1 (A/B 306-316, on): fetch constants 8-15's conversion words, every fetch's
+  resolution scale code, the texel step's size round trip where the scale is 1, the pixel origin (0, 0), and a vertex
+  shader's bound fetches (index, layout, byte order, types 4-15, the host index offset 0) as constants of the draw;
+  port 419's fetch types 4-8 and ssasr-nx's 4-15 in one key field; pipeline list version 9; the shader census tools.
+- Port 462: ssasr-nx's shader-cost batch 2: a colour resolve copies only what changed since the same resolve
+  (ssasr_resolve_dirty_rect, A/B 317, on); the frame's last resolve into a shorter front buffer is scanned out from the
+  target's rows (ssasr_scanout_rows_handover, A/B 318, on); the UI depth target filled in parts (ssasr_ui_depth_partial,
+  A/B 319, off); diagnostics (off) and the GPU profile by A/B half.

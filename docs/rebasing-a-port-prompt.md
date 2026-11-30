@@ -310,7 +310,9 @@ The work, in order
         - "[renut] renut_fetch_spec_hi_fallback: N lookups took the four-slot pipeline" (port 445): in Ryujinx or on the
           console with the DKSH cache, any count means the cache lacks the variants for draws with more than four
           vertex fetches (port 419's nine slots): make the DKSH cache again (tools/deko3d_variant_cache.py reads the
-          pipeline list's version 8), then the count is 0.
+          pipeline list's version 8 or 9; port 461 made it 9 and added constants, so a base sync past port 461 means
+          the shader package and the DKSH cache made again; `--census-halves` adds the off halves of A/B 306-315 for a
+          console A/B of them), then the count is 0.
         - "[renut] texture checks after a CPU lock: N with the bytes as at the last one, M changed or first" (ports 407,
           447): a game that locks textures it does not change shows N; nothing to decide.
         - "Record heap: N MiB (the 64 MiB could not be reserved)" (port 441): the game's guest physical memory is short.
