@@ -19970,6 +19970,50 @@ void UnhandLocked(HostTexture &d) {
   std::erase(g_handed, &d);
 }
 
+// Port 466 (2026-12-01; the user: "harden them to fix the issue without turning the optimisation off by default"): the
+// colour hand-over made safe against a lost resolve. S4ep2-XBLA-nx (GitHub issue 1, its 1753fa18) turned the deko3d
+// resolve shortcuts off for its special-stage pause and results backgrounds, which were noise, solid green and black
+// blocks: every colour resolve of the pause's blur chain was left in its target's image (5 a frame), on a renderer
+// before the base's ports 279 and 281, which fixed two ways such a resolve is lost (several resolves taken at one whole
+// clear; the UI scale pass). A lost resolve is one whose target was written before it was drawn out
+// (MaterialiseLocked: "hand-over lost"): the destination then shows its own image, and a destination made for the
+// resolve has never been written: uninitialised memory, the noise and blocks. Two guards, both exact (a resolve drawn
+// gives the same texels as one left and drawn out later):
+//   renut_handover_quarantine: a target one of whose resolves was lost has its later resolves drawn for the rest of the
+//   run (HostSurface::handover_lost). Whatever wrote it unseen costs one frame, not every frame.
+//   renut_handover_seed_dest: a colour destination no resolve has written yet (HostTexture::handover_seeded) gets its
+//   first resolve drawn; after that a lost resolve shows the destination's last content, never memory nothing wrote.
+// renut_handover_test_lose (test only, 0 = off): every Nth colour resolve left in a target's image is marked lost on
+// purpose (the target's write count moved, as an unaccounted write would): the quarantine's own check.
+REXCVAR_DEFINE_BOOL(renut_handover_quarantine, true, "Renut",
+                    "deko3d renderer: a target one of whose resolves left in its image was lost (written before it was "
+                    "drawn out) has its later resolves drawn, not left, for the rest of the run (exact; port 466). "
+                    "false: left as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_handover_seed_dest, true, "Renut",
+                    "deko3d renderer: a colour resolve is left in its target's image only for a destination a resolve "
+                    "has written before; the first one is drawn, so a lost resolve never shows memory nothing wrote "
+                    "(exact; port 466). false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(renut_handover_test_lose, 0, "Renut",
+                     "Test only (port 466): every Nth colour resolve left in a target's image is marked lost on purpose "
+                     "(the target's write count moved). 0: off. Never in a player's toml")
+    .range(0, 1 << 20)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct HandOverSafety {
+  uint64_t quarantined_targets = 0, drawn_quarantined = 0, drawn_seeding = 0, test_lost = 0;
+} g_hos;
+[[gnu::noinline]] void HandOverSafetyReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (const auto now = std::chrono::steady_clock::now(); now >= next) {
+    next = now + std::chrono::seconds(10);
+    RGPU_INFO("[renut] hand-over safety (port 466, so far): {} targets quarantined after a lost resolve, {} of their "
+              "resolves drawn since; {} first resolves into a new destination drawn (renut_handover_seed_dest); {} "
+              "marked lost by renut_handover_test_lose", g_hos.quarantined_targets, g_hos.drawn_quarantined,
+              g_hos.drawn_seeding, g_hos.test_lost);
+  }
+}
+
 // Draws the resolve left out into the destination's own targets, from where its content is.
 bool MaterialiseLocked(HostTexture &d, bool words) {
   ++g_texture_epoch;
@@ -19981,11 +20025,25 @@ bool MaterialiseLocked(HostTexture &d, bool words) {
     UnhandLocked(d);
     if (same && DrawHandedResolveLocked(source, d, src, words)) {
       d.words_current = words;
+      d.handover_seeded = d.handover_seeded || d.handed_color;  // port 466: 'texture' written
       CountHanded(d, 3);
       CountHanded(d, g_materialise_cause);  // banjo-nx (2026-10-28, diagnostic)
       return true;
     }
     CountHanded(d, 5);
+    // Port 466 (renut_handover_quarantine): this target's resolves are drawn from now on.
+    if (source->handover_lost++ == 0) {
+      static const bool quarantine = REXCVAR_GET(renut_handover_quarantine);
+      if (quarantine) {
+        ++g_hos.quarantined_targets;
+        static u32 logged = 0;
+        if (LogLimited(logged, 16))
+          RGPU_WARN("[renut] hand-over safety (port 466): target {:08X} {}x{} base {:03X} lost a {} resolve; its "
+                    "resolves are drawn from now on (renut_handover_quarantine)", source->guest_va, source->width,
+                    source->height, u32(source->color_info_word) & 0xFFF, d.handed_color ? "colour" : "depth");
+        HandOverSafetyReport();
+      }
+    }
     // banjo-nx (2026-11-24, diagnostic: N&B's lost colour resolves after the base's port 279): the first 48 named,
     // with what of the target changed since the resolve was left in its image, and the code asking.
     static u32 lost_logged = 0;
@@ -20091,14 +20149,28 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
                            bool words) {
   const bool whole = src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(s->height) &&
                      dest_x == 0 && dest_y == 0;
-  const bool kind_on = s->depth ? banjo::renut_gpu::DepthHandOverOn() && !words
-                                : banjo::renut_gpu::ColorHandOverOn() &&
+  bool kind_on = s->depth ? banjo::renut_gpu::DepthHandOverOn() && !words
+                          : banjo::renut_gpu::ColorHandOverOn() &&
                                       (!banjo::renut_gpu::SmaaOn() ||  // sasrt-nx (2026-11-08, sasrt_gpu_handover_with_smaa)
                                        sasrt::gpu_round::On(sasrt::gpu_round::kHandoverSmaa)) &&
                                       ResolveCopyPossible(s, d) &&
                                       !(IsFixed16Surface(s) && banjo::renut_gpu::Fixed16ClampOn()) &&  // its resolve clamps
                                       !(S4ep2ResolveClamp7e3On() && S4ep2Is7e3Surface(s)) &&  // S4ep2-XBLA-nx: so does this
                                       !detail::ReadbackDestination(d);  // the CPU reads it (sasrt_renut_resolve_readback)
+  // Port 466: a target that lost one is drawn from now on (colour and depth); a colour destination no resolve has
+  // written yet is drawn once first.
+  if (kind_on) {
+    static const bool quarantine = REXCVAR_GET(renut_handover_quarantine), seed = REXCVAR_GET(renut_handover_seed_dest);
+    if (quarantine && s->handover_lost) [[unlikely]] {
+      kind_on = false;
+      ++g_hos.drawn_quarantined;
+      HandOverSafetyReport();
+    } else if (seed && !s->depth && !d->handover_seeded) [[unlikely]] {
+      kind_on = false;
+      ++g_hos.drawn_seeding;
+      HandOverSafetyReport();
+    }
+  }
   bool can = IsDeko3D() && kind_on && whole && s->texture &&
              s->samples == plume::RenderSampleCount::COUNT_1 && d->width == s->width &&
              d->height == s->height && d->scale == s->scale && d->alloc_width == s->scale.Size(s->width) &&
@@ -20196,6 +20268,16 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
   ++g_texture_epoch;
   BumpTextureBindings(*d);  // banjo-nx (2026-10-27)
   CountHanded(*d, 0);
+  // Port 466 (renut_handover_test_lose, test only): this one marked lost, as an unaccounted write of the target would.
+  static const uint32_t test_lose = uint32_t(REXCVAR_GET(renut_handover_test_lose));
+  if (test_lose && !s->depth) [[unlikely]] {
+    static uint64_t n = 0;
+    if (++n % test_lose == 0) {
+      ++s->writes;
+      ++g_hos.test_lost;
+      HandOverSafetyReport();
+    }
+  }
   return true;
 }
 
@@ -22038,6 +22120,13 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
         // pass the destination's host size by a texel.
         rect.right = std::min(rect.right, rect.left + int32_t(dest->alloc_width - host_x));
         rect.bottom = std::min(rect.bottom, rect.top + int32_t(dest->alloc_height - host_y));
+        // Port 466: nor read past the source's own image (a drawn resolve sampled its clamped edge there, a copy read
+        // outside the image).
+        rect.right = std::min(rect.right, int32_t(surface->scale.Size(surface->width)));
+        rect.bottom = std::min(rect.bottom, int32_t(surface->scale.Size(surface->height)));
+        rect.right = std::max(rect.right, rect.left);
+        rect.bottom = std::max(rect.bottom, rect.top);
+        dest->handover_seeded = true;  // port 466 (renut_handover_seed_dest): this resolve writes 'texture
         const plume::RenderRect dest_rect(int32_t(host_x), int32_t(host_y),
                                           int32_t(host_x) + (rect.right - rect.left),
                                           int32_t(host_y) + (rect.bottom - rect.top));

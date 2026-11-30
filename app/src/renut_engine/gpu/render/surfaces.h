@@ -155,6 +155,9 @@ struct HostSurface {
   plume::RenderRect pp_strip_rect{};
   uint64_t pp_strip_writes = 0;
   uint32_t handed = 0;
+  // Port 466 (2026-12-01, renut_handover_quarantine; render/draw.cpp): resolves of this target left in its image that
+  // were lost (the target written before they were drawn out). Once one is, its later resolves are drawn, not left.
+  uint32_t handover_lost = 0;
   bool stencil_used = false;
   // banjo-nx (2026-10-28, banjo_renut_clear_repeat; from sa2-nx's sa2_renut_clear_repeat, credit sa2-nx; render/draw.cpp
   // ClearTargets): the last whole clear's values and the image (generation) and writes it left; a whole clear of the same

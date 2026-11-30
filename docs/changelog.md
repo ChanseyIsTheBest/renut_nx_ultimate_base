@@ -590,3 +590,6 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   first element came out positive; Beautiful Katamari has four such sites).
 - Port 465: a clear with a depth target smaller than its colour target made one target at a time (Vulkan lost the
   device).
+- Port 466: the colour hand-over and the drawn resolves hardened, keys on (Sonic 4 Episode II's pause garbage): a
+  target that loses a left-in-the-image resolve has its later ones drawn (renut_handover_quarantine), a new
+  destination's first resolve is drawn (renut_handover_seed_dest), a resolve's rect cut to the source's image.

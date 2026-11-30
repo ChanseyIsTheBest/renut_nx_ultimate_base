@@ -250,7 +250,7 @@ so the base's default stays; a port that sees the same turns the key off in its 
 | `rr6_frames_ahead` (1) | ilomilo-nx (b2594c77, 2026-11-25): 0. Vertex explosions in the animated backdrop behind its menus and loading cards, on the console every time and in Ryujinx under load: with one frame ahead the game rewrites a dynamic vertex buffer for frame N+1 while the render thread still reads it for frame N (Renut reads a draw's vertices when the render thread reaches it). sasrt-nx's skinned models exploded the same way. The fix that keeps a frame ahead (copy such buffers when the draw is queued) is not written | The user on the console: "Frames ahead 0 fixes it performance is still good" |
 | `blur_guest_cas_relaxed`, `blur_guest_fences_split`, `banjo_deko3d_compile_wait_boost` (on) | deadpool-nx (v1.0.1-1.0.2): off for Deadpool | None given |
 | `kernel_scatter_read_offset_zero` (off) | deadpool-nx: on for Deadpool | None given |
-| `banjo_deko3d_color_handover`, `banjo_deko3d_scanout_handover`, `banjo_deko3d_depth_handover`, `banjo_deko3d_draw_resolves` (on) | S4ep2-XBLA-nx (1753fa18, 0.5.1): all four off together for the special-stage pause and results screens' garbage (GitHub issue 1), on a renderer older than ports 198-318; which one was never isolated | Its own console and frame captures, before the base's hand-over fixes (ports 279, 281) |
+| `banjo_deko3d_color_handover`, `banjo_deko3d_scanout_handover`, `banjo_deko3d_depth_handover`, `banjo_deko3d_draw_resolves` (on) | S4ep2-XBLA-nx (1753fa18, 0.5.1): all four off together for the special-stage pause and results screens' garbage (GitHub issue 1), on a renderer older than ports 198-318; its traces put the pause through the colour hand-over and the title through the drawn resolves (the title stayed wrong with them off). Port 466 keeps them on and hardens them: a target that loses a resolve has its later ones drawn, a new destination's first resolve is drawn, no read past the source | Its own console and frame captures, before the base's hand-over fixes (ports 279, 281) and port 466 |
 
 deadpool-nx also turned on `blur_renut_edram_inherit` (off here, port 86), `audio_xma_output_done_when_drained` and
 `audio_xma_kick_wake_idle_only` (off here) for Deadpool.
@@ -313,8 +313,8 @@ deadpool-nx's TimerQueue rewrite, its streaming LZX helper (no caller without it
 On: `s4ep2_bad_call_registers` (320), CMake `S4EP2_HOT_SOURCES_WAIT_CODEGEN` (326). Not taken: S4ep2 turned off the four
 deko3d resolve shortcuts together for its special-stage pause garbage (`banjo_deko3d_color_handover`,
 `banjo_deko3d_scanout_handover`, `banjo_deko3d_depth_handover`, `banjo_deko3d_draw_resolves`: its 1753fa18) on a renderer older than
-ports 198-318 (the hand-over fixes of ports 279 and 281 among them), never isolating which; section 7 lists it until a
-port shows which one breaks a picture on the current renderer. Its `sasrt_renut_depth_restore` on (the sun glow hidden
+ports 198-318 (the hand-over fixes of ports 279 and 281 among them), never isolating which; section 7 lists it; port 466
+keeps them on and hardens the colour hand-over and the drawn resolves instead. Its `sasrt_renut_depth_restore` on (the sun glow hidden
 by the scene again) stays a toml setting: the base keeps it off (port 202: Sonic 4 Episode I's white sky with it on).
 
 ## 11. dmc_devil-nx's fixes and options (ports 334-357), off by the same rule

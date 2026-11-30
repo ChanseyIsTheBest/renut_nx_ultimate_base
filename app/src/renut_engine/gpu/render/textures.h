@@ -195,6 +195,10 @@ struct HostTexture {
   bool held_current = false;
   // kameo-nx (2026-11-03, banjo_deko3d_color_handover): the resolve left in that image is a colour resolve.
   bool handed_color = false;
+  // Port 466 (2026-12-01, renut_handover_seed_dest; render/draw.cpp): 'texture' has been written by a resolve (copied,
+  // drawn, or a left one drawn out). A colour resolve is left in a target's image only for such a destination, so one
+  // that is lost shows what the destination held, never memory nothing wrote.
+  bool handover_seeded = false;
 };
 
 struct TextureBinding {
