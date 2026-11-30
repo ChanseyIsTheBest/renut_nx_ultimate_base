@@ -574,3 +574,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   depth, options changed at run time, plume's bound state hash).
 - Port 459: 44 hot-path keys latched without a thread-safe-static guard; critical-section settings in one word; the
   unlock scan only for textures; perf counter adds off when no report is written.
+- Port 460: the porting and rebasing prompts check what ports 413-459 added (the merged loads' check run, the new
+  count lines, the stencil restore and stage fallback decisions).

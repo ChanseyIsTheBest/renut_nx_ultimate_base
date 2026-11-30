@@ -130,6 +130,8 @@ The work, in order
    - The threading keys (ports 401-404): the script's "Threading keys" line, from the "[census] runtime calls" and
      "[census] threading" lines (handle lookups, critical-section waits, mutant waits, PulseEvent and
      SignalObjectAndWait on an event); step 7 k turns on each whose census is fine.
+   - The lines of ports 413-459 (the fast path's epoch raises, the index-list cuts, the four-slot fallback, the lock
+     checks, the record heap): step 7 l reads them, with the merged loads' own check run.
    Beautiful Katamari's run of this command (2026-11-28, 300 s): CG-13 0 in 26 windows; denormal singles through
    float copies 0; 17,120 of 31.6 M single operations with an input that is not a single; the guard retired after 32
    looks (188 changed groups, all marked); the verify 0 of 1,472 draws differ; no staged draw with a state tag; FL FR C
@@ -312,6 +314,46 @@ The work, in order
       433, so its census is fine for kernel_handle_lookup_striped and kernel_critsec_direct_futex (their check runs
       clean: the PC and Ryujinx runs of ports 401-402); mutant waits 0, PulseEvent and SignalObjectAndWait on an event
       0, so the other two stay off.
+   l. The checks of ports 413-459 (2026-11-30). Write each line's numbers and verdict in the table.
+      - The merged vector loads (port 438; ON in the base, app/CMakeLists.txt's set(THEFT4_HOT_MERGED_LOADS ON): an
+        lvlx / lvrx / vor triple of the machine copies as one 16-byte load). The code generation's line says how many
+        this game's copies have ("localize_native: merged vector loads ...: N triples in M copies"). Check them on this
+        game's own code: configure the PC build with -DRENUT_HOT_MERGED_LOADS_VERIFY=ON, then a PLAIN run (run_pc.ps1,
+        not run_pc_verify.ps1: the guard runs the copies' logged forms, which have none) of the census scenes with
+        --banjo_hot_merged_loads_verify=true: "[hot] merged loads (banjo_hot_merged_loads_verify): N checked, 0 differ".
+        0 differ: keep them, and configure the option OFF again (it adds a call to every merged load). Any difference:
+        THEFT4_HOT_MERGED_LOADS OFF (or THEFT4_LOCALIZE_MERGED_LOADS=0 for one generation), generate again, and the
+        first DIFFERENCE lines in the report. Beautiful Katamari: 339 triples in 82 copies, 29,360,128 checked, 0 differ.
+      - The guard's prefix re-run (port 439): the "[hot] native copies" summary of the verify run says "N not in 3
+        passes in a row, M more not when made again". M are races (another thread's store between the guard's two
+        runs). N are copies whose stores before a stop differ every time: look at each (the guard's first lines name
+        them) before trusting that copy. Beautiful Katamari: N 2,983, M 31,143, differences 0.
+      - From step 1's census run (each line logged at a power of two, so a count that grows fast shows):
+        - "[renut] renut_color_info_epoch: N surface epoch raises" (port 449): the game binds a target again with
+          another format or exponent bias. Each raise drops every surface's kept answers on the fast path, so thousands
+          a second cost the render thread: write it in the report with the scene.
+        - "[renut] ssasr_oob_triangles: ... kept whole, ... from the memo" (ports 394, 448): "kept whole" above 0 means
+          index lists with a triangle in range after one that reads past the vertex buffer: drawn whole, as before;
+          look at one in the draw log (it is not the particle batch the cut was made for).
+        - "[renut] renut_fetch_spec_hi_fallback: N lookups took the four-slot pipeline" (port 445): in Ryujinx or on the
+          console with the DKSH cache, any count means the cache lacks the variants for draws with more than four
+          vertex fetches (port 419's nine slots): make the DKSH cache again (tools/deko3d_variant_cache.py reads the
+          pipeline list's version 8), then the count is 0.
+        - "[renut] texture checks after a CPU lock: N with the bytes as at the last one, M changed or first" (ports 407,
+          447): a game that locks textures it does not change shows N; nothing to decide.
+        - "Record heap: N MiB (the 64 MiB could not be reserved)" (port 441): the game's guest physical memory is short.
+          renut_record_heap_mb, renut_ring_sink_mb and renut_vertices_scratch_mb (64, 4, 4) can be smaller in its
+          toml (Theft4-NX: 1 each), each after a run that shows what the game needs.
+        - On the PC, "kernel_spinlock_raw_direct: a spin-lock export reached with r13 ..." (port 422): a spin lock
+          taken with a context that is not the calling thread's own; look at the caller. None expected.
+      - Only for a game that turns sasrt_renut_depth_restore on: renut_restore_stencil (port 442, off) restores the
+        stencil with the depth from the EDRAM words, as the Xbox 360 holds them. On when the game's draws test that
+        stencil after a restore (the draw log's "sref" words of the draws after it; Theft4-NX's GTA IV lighting), by
+        the pictures with it on and off; it costs eight full-screen passes a restore ("[renut] EDRAM depth restores:
+        N, M with the stencil"; ~12.8 ms a restore on Theft4-NX's console). My decision, with the numbers.
+      - Only for a game that runs banjo_system_core 0 (a thread layout of its own): the command stage's start line
+        reads "thread on no core" and the stage never runs. renut_stage_core3_fallback (port 440, off) puts it on core 3
+        beside the game's threads there: a placement change, so only by a console A/B.
    Run step 1's census run (CG-13, the float and delta lines) and these again after any large change to the code
    generation, and note in the report which forms are on.
 8. Smaller game files: the movies to H.265 and the audio to Opus (docs/media-compression.md, all of it, before any
