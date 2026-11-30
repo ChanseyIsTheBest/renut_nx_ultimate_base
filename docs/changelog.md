@@ -584,3 +584,9 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   (ssasr_resolve_dirty_rect, A/B 317, on); the frame's last resolve into a shorter front buffer is scanned out from the
   target's rows (ssasr_scanout_rows_handover, A/B 318, on); the UI depth target filled in parts (ssasr_ui_depth_partial,
   A/B 319, off); diagnostics (off) and the GPU profile by A/B half.
+- Port 463: XMASetLoopData reads the caller's 12-byte loop data, not a whole context (rr6-nx; its looping music got a
+  loop count of 0); only the loop fields written, one atomic word at a time.
+- Port 464: the code generator's vpkd3d128 types 3-5 with the destination the source register read a copy (a negative
+  first element came out positive; Beautiful Katamari has four such sites).
+- Port 465: a clear with a depth target smaller than its colour target made one target at a time (Vulkan lost the
+  device).
