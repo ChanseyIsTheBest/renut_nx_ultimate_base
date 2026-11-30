@@ -116,8 +116,12 @@ void UploadRing::Reset() {
   }
   current_ = 0;
   offset_ = kChunkGuard;  // fable2-nx (2026-11-19)
+  // Port 453 (2026-11-30; found by the review of the day's ports): from the guard on. Nothing is ever written below
+  // kChunkGuard (every chunk's allocations start there), so once a chunk's first publish has cleaned [0, kChunkGuard)
+  // (a new chunk's written / published start at 0) its lines stay clean: publishing it again each frame cleaned 64 KB
+  // (1,024 lines) a chunk for nothing and counted it as published data. The GPU reads the same bytes.
   for (Chunk &chunk : chunks_)
-    chunk.written = chunk.published = 0;
+    chunk.written = chunk.published = kChunkGuard;
 }
 
 void UploadRing::Publish() {

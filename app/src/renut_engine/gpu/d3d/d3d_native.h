@@ -403,6 +403,11 @@ constexpr u32 BlendControl2 = 0x295C;
 constexpr u32 BlendControl3 = 0x2960;
 constexpr u32 FenceCompletion = 0x2A90;    // -> the completed-fence word
 constexpr u32 FenceTag = 0x2A9C;           // the current fence
+// Port 435 (2026-11-30; Theft4-NX's R2: its port had to find these two in SetFence by hand). SetFence's immediate
+// fences: the completion is written only while FenceNoWrite is 0, its second word is FenceRingBits' low 2 bits | m_pRing.
+constexpr u32 FenceNoWrite = 0x5404;       // katamari-nx: 0x541C->0x5404
+constexpr u32 FenceRingBits = 0x3A30;      // katamari-nx: 0x3A48->0x3A30
+static_assert(FenceNoWrite % 4 == 0 && FenceRingBits % 4 == 0, "SetFence reads them as words");
 constexpr u32 CommandBufferTagMask = 0x2AA0;  // Common bits a recorded buffer tracks
 constexpr u32 TilePredication = 0x2AB4;    // SetPredication / SetCommandBufferPredication args
 constexpr u32 RunPredication = 0x2AB8;

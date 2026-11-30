@@ -105,6 +105,13 @@ REX_IMPORT(__imp__KeQueryPerformanceFrequency, KeQueryPerformanceFrequency, u32(
 REX_IMPORT(__imp__KeGetCurrentProcessType, KeGetCurrentProcessType, u32());
 REX_IMPORT(__imp__VdGetCurrentDisplayGamma, VdGetCurrentDisplayGamma, void(u32, u32));
 
+// Port 441 (2026-11-30; Theft4-NX's R3: GTA IV ran its console runs with a 1 MiB sink, its guest physical memory short).
+REXCVAR_DEFINE_INT32(renut_ring_sink_mb, 4, "Renut",
+                     "The guest ring sink's size in MiB (where the game's inline packet writers write): 1 to 16. A port "
+                     "short of guest physical memory can take 1, as Theft4-NX did. 4: as before")
+    .range(1, 16)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace {
 
 bool g_gamma_piecewise = false;  // halo3-nx (2026-11-03): which form the device's gamma ramp is in (Video::NoteGameGamma)
@@ -113,8 +120,20 @@ bool g_gamma_piecewise = false;  // halo3-nx (2026-11-03): which form the device
 // header helpers), which reserve against m_pRingGuarantee. Large enough for
 // the biggest single reservation; the guarantee margin is what inline writers
 // assume is free without calling KickOff.
-constexpr u32 kRingSinkSize = 4u << 20;
+// Port 441 (renut_ring_sink_mb): the sink's size, read once (4 MiB by default, as before).
+// Port 455 (2026-11-30): latched in a plain word (0: not read yet), not a guarded static: RewindRing reads it at every
+// KickOff, Swap and command buffer on the game's thread.
+std::atomic<u32> g_ring_sink_size{0};
+u32 RingSinkSize() {
+  u32 size = g_ring_sink_size.load(std::memory_order_relaxed);
+  if (!size) [[unlikely]] {
+    size = u32(std::clamp(int(REXCVAR_GET(renut_ring_sink_mb)), 1, 16)) << 20;
+    g_ring_sink_size.store(size, std::memory_order_relaxed);
+  }
+  return size;
+}
 constexpr u32 kRingSinkGuaranteeMargin = 256u << 10;
+static_assert(kRingSinkGuaranteeMargin < (1u << 20), "port 441: the margin fits the smallest sink");
 // Scratch handed out for inline data (RingBufferDeviceAllocate), reused in a
 // circle: nothing reads it either.
 constexpr u32 kRingDataSize = 1u << 20;
@@ -450,7 +469,7 @@ u32 Direct3D_CreateDevice_hook(u32 /*adapter*/, u32 device_type, u32 /*unused*/,
   const u32 side_buffer_va = block_va ? device_va + d3d::kDeviceAllocSize : 0;
   const u32 fence_va = block_va ? device_va + kFenceOffset : 0;
   if (!g_ring_sink)
-    g_ring_sink = records::AllocPhysicalBlock(kRingSinkSize);
+    g_ring_sink = records::AllocPhysicalBlock(RingSinkSize());
   if (!g_ring_data)
     g_ring_data = records::AllocPhysicalBlock(kRingDataSize);
   if (!device_va || !g_ring_sink || !g_ring_data) {
@@ -458,7 +477,7 @@ u32 Direct3D_CreateDevice_hook(u32 /*adapter*/, u32 device_type, u32 /*unused*/,
     return kE_OUTOFMEMORY;
   }
   std::memset(GuestPtr<u8>(device_va), 0, kBlockSize);
-  std::memset(GuestPtr<u8>(g_ring_sink), 0, kRingSinkSize);
+  std::memset(GuestPtr<u8>(g_ring_sink), 0, RingSinkSize());
 
   const native::Device d = native::DeviceAt(device_va);
   auto *device = GuestPtr<d3d::Device>(device_va);
@@ -1337,8 +1356,8 @@ void RewindRing(Device device) {
   if (!device || !g_ring_sink)
     return;
   device.SetW(off::Ring, g_ring_sink);
-  device.SetW(off::RingLimit, g_ring_sink + kRingSinkSize);
-  device.SetW(off::RingGuarantee, g_ring_sink + kRingSinkSize - kRingSinkGuaranteeMargin);
+  device.SetW(off::RingLimit, g_ring_sink + RingSinkSize());
+  device.SetW(off::RingGuarantee, g_ring_sink + RingSinkSize() - kRingSinkGuaranteeMargin);
 }
 
 u32 KickOff(u32 device_va) {
@@ -1369,10 +1388,10 @@ void SetFence(u32 device_va) {
   if (bytes[kDeviceOffsetFlags2] & kDeviceFlagImmediateFences) {
     Device d = DeviceAt(device_va);
     const u32 fence = d.W(off::FenceTag);
-    if (!d.W(0x5404)) {  // katamari-nx: 0x541C->0x5404
+    if (!d.W(off::FenceNoWrite)) {  // port 435: named in d3d_native.h
       if (auto *completion = GuestPtr<be_u32>(d.W(off::FenceCompletion))) {
         completion[0] = fence;
-        completion[1] = (d.W(0x3A30) & 3) | d.W(off::Ring);  // katamari-nx: 0x3A48->0x3A30
+        completion[1] = (d.W(off::FenceRingBits) & 3) | d.W(off::Ring);  // port 435
       }
     }
     d.SetW(off::FenceTag, fence + 2);

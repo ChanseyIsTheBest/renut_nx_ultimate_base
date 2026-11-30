@@ -127,7 +127,10 @@ void PlaceGuestThreadByEntry(const std::string& name, uint32_t entry) {
   for (const EntryCores& e : GuestEntryCores())
     if (e.address == entry) mask = e.mask;
   if (!mask) {
-    REXLOG_INFO("[threads] guest thread {} starts at {:08X}", name, entry);
+    // Port 455 (2026-11-30): the first 64 a run (a game that keeps starting threads wrote one line each).
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 64)
+      REXLOG_INFO("[threads] guest thread {} starts at {:08X}", name, entry);
     return;
   }
   const int priority = RexSwitchCurrentThreadPriority();
@@ -168,6 +171,18 @@ static thread_local bool t_guest_wait_hook_ok = false;
 // backoff (switch_yield_backoff) turns a long run of them into short sleeps, so a spinning thread gives its core to the
 // one it waits for.
 extern "C" void rex_spin_hint(void) { rex::thread::MaybeYield(); }
+
+// Port 424 (2026-11-30; Theft4-NX's guest thread start hook, its U20 commit 0216cef0): the app sees each XThread once,
+// on that thread, before its guest code runs (XThread::Execute): entry and context are the start address and parameter
+// as the guest created the thread, base the guest memory, name the XThread's name so far, game_cpu the hardware thread
+// the game asked for (0-5, active_cpu()). Theft4's app names and places GTA IV's threads by entry there. This weak
+// empty definition stands in when the app defines none (as port 258's RenutCountShownFrame in display_sync.cpp: a
+// weak definition links with lld-link on the PC and with ld on the Switch, where an undefined weak reference would
+// not be safe on the PC's COFF), so the base and every app without one run as before: one empty call a thread start.
+// An app overrides it with its own extern "C" definition of the same signature (Theft4's links unchanged).
+extern "C" void RexAppGuestThreadStarting(uint32_t entry, uint32_t context, uint8_t* base, const char* name,
+                                          uint32_t game_cpu);
+extern "C" __attribute__((weak)) void RexAppGuestThreadStarting(uint32_t, uint32_t, uint8_t*, const char*, uint32_t) {}
 
 namespace rex::system {
 
@@ -858,6 +873,11 @@ void XThread::Execute() {
   // Required on Windows before any CreateFiber; provides the fallback handle
   // when another fiber switches back to the main execution context.
   main_fiber_ = rex::thread::Fiber::ConvertCurrentThread();
+
+  // Port 424 (Theft4-NX's U20): the app's hook (above: a weak empty one unless the app defines it), on this thread,
+  // before the guest code runs. Every XThread that runs guest code, as Theft4's: the app tells them apart by entry.
+  RexAppGuestThreadStarting(creation_params_.start_address, creation_params_.start_context, base,
+                            thread_name_.c_str(), active_cpu());
 
   // Execute the function
   REXSYS_NOISY_DEBUG("XThread::Execute - Calling function at {:08X}", address);

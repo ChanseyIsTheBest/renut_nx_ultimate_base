@@ -463,6 +463,26 @@ if(SASRT_HOT_CARD_RUNS)
         set_property(SOURCE src/cpu/banjo_hot_shard_${_shard}.cpp APPEND PROPERTY COMPILE_DEFINITIONS SASRT_HOT_CARD_RUNS)
     endforeach()
 endif()
+# Port 438 (2026-11-30; Theft4-NX's merged unaligned vector loads, its U31 c2a5bf5 and U32 3a08f6a): an lvlx / lvrx /
+# vor triple of the copies' running form as one 16-byte load when its two addresses are 16 apart at run time, both
+# halves rebuilt exactly (tools/localize_native.py, merge_vector_loads). Decided when the copies are written: the
+# generator reads this line (app/generated is shared by every build folder, so like BANJO_HOT_SHARD_COUNT it is a set()
+# here, not a folder's cached option), and THEFT4_LOCALIZE_MERGED_LOADS=1 or 0 in post-codegen's environment overrides
+# it. OFF writes the copies exactly as before, so nothing compiles again and nothing here adds a definition. ON since
+# the base's own check on Katamari (2026-11-30: 339 triples in 82 copies; a PC run with RENUT_HOT_MERGED_LOADS_VERIFY
+# and the key, 29,360,128 merged loads compared with the two loads they replace, 0 differ; exact, so on by default by
+# the user's rule). ON changes the copies' code, so retrain the PGO profile as for the switches above. With copies
+# written with them, THEFT4_HOT_MERGED_LOADS_OFF (compile time) compiles the original statements instead.
+set(THEFT4_HOT_MERGED_LOADS ON)
+# Its test: every merged load also makes the original two loads and compares (the key banjo_hot_merged_loads_verify in
+# the run). Only on the files that compile copies (BANJO_HOT_SOURCES), so switching it compiles those again and nothing
+# else; OFF (the default and every release): no check and no call in a merged load.
+option(RENUT_HOT_MERGED_LOADS_VERIFY "Localized copies: a check of every merged vector load (banjo_hot_merged_loads_verify)" OFF)
+if(RENUT_HOT_MERGED_LOADS_VERIFY)
+    set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS RENUT_HOT_MERGED_LOADS_VERIFY)
+endif()
+message(STATUS "renut: merged vector loads ${THEFT4_HOT_MERGED_LOADS} (THEFT4_HOT_MERGED_LOADS, read by "
+               "tools/localize_native.py when it writes the copies), their check ${RENUT_HOT_MERGED_LOADS_VERIFY}")
 # sasrt-nx (2026-11-10, port 78; its idea 27): the guard's two logged forms of every localized copy (the copy's
 # logged form and the original statements' o_* form: about two thirds of the copies' code; sasrt-nx's NRO +9.3 MB,
 # +12 %) are made only with SASRT_HOT_GUARD_FORMS. Without them (BANJO_HOT_GUARD_FORMS=0, cpu/banjo_hot_guest.h) every hook calls its

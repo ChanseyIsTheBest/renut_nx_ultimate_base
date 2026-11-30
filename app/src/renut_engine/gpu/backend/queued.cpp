@@ -2,6 +2,7 @@
  * @file    gpu/backend/queued.cpp
  */
 #include "renut_engine/gpu/backend/queued.h"
+#include <rex/latched_switch.h>  // port 459
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/gpu/backend/latched_switch.h"  // ssasr-nx (2026-11-27, loads batch L107)
@@ -384,7 +385,8 @@ public:
         capture->indices.clear();
         capture->narrowed = false;  // blur-nx (2026-11-13, #13)
       }
-      static const bool binding_reset = REXCVAR_GET(deadpool_capture_binding_reset);
+      static std::atomic<int8_t> binding_reset_latch{0};  // port 459: latched without a guard
+      const bool binding_reset = ::rex::LatchedFlag(binding_reset_latch, [&] { return bool(REXCVAR_GET(deadpool_capture_binding_reset)); });
       if (binding_reset)
         capture->binding = 0;  // deadpool-nx: an undrawn capture's LastBindingOf answer
       capture->held = HeldBytes(*capture);  // its lines are this thread's now: not read again under the lock
@@ -837,7 +839,8 @@ inline void ShortChunkCopy(u8 *dst, const u8 *src, u32 size) {
 std::atomic<bool> g_layout_mismatch{false};
 layout_guard::Guard g_layout_guard;
 inline bool DeltaCopiesOn() {
-  static const bool on = REXCVAR_GET(deadpool_delta_copies);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(deadpool_delta_copies)); });
   return on && !g_layout_mismatch.load(std::memory_order_relaxed);  // port 391: off at a layout trip
 }
 constexpr DeltaRuns kDeltaAllRuns = MakeDeltaRuns(kDeltaAllChunks);
@@ -1516,7 +1519,8 @@ size_t CopyGroups(u8 *out, const u8 *bytes, u32 base, uint64_t groups) {
 // The capture of a Begin*Vertices draw: Capture()'s, with only the float constant registers its shaders read (the
 // rest of the device whole); Capture() itself when a shader's registers are not known.
 DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
-  static const bool narrow_on = REXCVAR_GET(banjo_renut_deferred_narrow);
+  static std::atomic<int8_t> narrow_on_latch{0};  // port 459: latched without a guard
+  const bool narrow_on = ::rex::LatchedFlag(narrow_on_latch, [&] { return bool(REXCVAR_GET(banjo_renut_deferred_narrow)); });
   if (!narrow_on)
     return Capture(device_va, call);
   auto *device = GuestPtr<d3d::Device>(device_va);
@@ -1538,13 +1542,15 @@ DrawCapture *CaptureDeferred(u32 device_va, const DrawCall &call) {
   if (!capture->narrow)
     capture->narrow.reset(new u8[d3d::kDeviceSnapshotSize]);
   u8 *out = capture->narrow.get();
-  static const bool poison = REXCVAR_GET(banjo_renut_deferred_narrow_poison);
+  static std::atomic<int8_t> poison_latch{0};  // port 459: latched without a guard
+  const bool poison = ::rex::LatchedFlag(poison_latch, [&] { return bool(REXCVAR_GET(banjo_renut_deferred_narrow_poison)); });
   if (poison)  // NaNs (0xFF bytes) in every byte left out
     std::memset(out, 0xFF, d3d::kDeviceSnapshotSize);
   // blur-nx (2026-11-13, #54): the device's never-read ranges left out too (the delta chain's narrow map, which
   // banjo_renut_snapshot_deltas_verify checks: the dirty masks, ring pointers and call tables before the fetch
   // constants, the private words 10880-11775); banjo_renut_deferred_narrow_groups: #53's groups, else the prefixes.
-  static const bool groups_on = REXCVAR_GET(banjo_renut_deferred_narrow_groups);
+  static std::atomic<int8_t> groups_on_latch{0};  // port 459: latched without a guard
+  const bool groups_on = ::rex::LatchedFlag(groups_on_latch, [&] { return bool(REXCVAR_GET(banjo_renut_deferred_narrow_groups)); });
   size_t copied = 0;
   std::memcpy(out + kDeltaUnreadEnd, bytes + kDeltaUnreadEnd, kDeltaVertexF - kDeltaUnreadEnd);
   copied += kDeltaVertexF - kDeltaUnreadEnd;
@@ -1908,7 +1914,8 @@ std::atomic<uint64_t> g_staged_deltas{0}, g_staged_bytes{0}, g_staged_chunks{0},
 // Staging is on: the submit worker and the narrow chunk list (the read chunks are the 64 touch bits). (A staged
 // capture is never held as a tile twin: TakeTwinCapture.)
 bool StagingOn() {
-  static const bool on = render_thread::SubmitWorkerOn() && DeltasNarrowOn();
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(render_thread::SubmitWorkerOn() && DeltasNarrowOn()); });
   return on;
 }
 
@@ -2854,7 +2861,8 @@ void FlushDeferredVertices(u32 device_va) {
   FlushRecordedVertices(device_va);
   // banjo-nx (2026-10-20, from sa2-nx): none waiting, no lock. blur-nx (2026-11-17, blur_renut_flush_fast_local): none of
   // this device's (the find below looks for nothing else).
-  static const bool local = REXCVAR_GET(blur_renut_flush_fast_local);
+  static std::atomic<int8_t> local_latch{0};  // port 459: latched without a guard
+  const bool local = ::rex::LatchedFlag(local_latch, [&] { return bool(REXCVAR_GET(blur_renut_flush_fast_local)); });
   // ssasr-nx (2026-11-27, the host follow-up): relaxed loads (were acquire: an LDAR at every hook, ~20 % of QueueDraw's
   // console samples on its three): a count read as 0 skips, one read otherwise takes the locks below, which order the
   // map; acquire never made the count fresher.

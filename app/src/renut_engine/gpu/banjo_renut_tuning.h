@@ -146,6 +146,10 @@ std::filesystem::path NextToExecutable(const std::string &path);
 // Switch (std::thread::detach throws there, and std::thread cannot choose its stack).
 void StartLongLivedThread(void (*fn)(), size_t stack_bytes);
 
+// Port 431 (Theft4-NX; renut_name_host_threads): names the calling host thread for the CPU profiler and the named
+// thread tables (switch_thread_priorities, _cores), after its own priority and core; nothing off the Switch or with the
+// key off.
+void NameHostThread(const char *name);
 // On the render thread, as it starts (backend/render_thread.cpp).
 void OnRenderThreadStart();
 // ssasr-nx (2026-11-27, the thread batch T1): on the submit worker, as it starts: the render thread's priority, pinned

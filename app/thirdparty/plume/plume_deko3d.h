@@ -908,6 +908,10 @@ namespace plume {
             bool compressed;
         };
         std::vector<PooledImage> poolPending, poolReady;
+        // Port 451 (2026-11-30): poolReady.size() for takePooledImage's test without the lock, and its misses counted
+        // there (folded into poolMisses under the lock).
+        std::atomic<size_t> poolReadyCount{0};
+        std::atomic<uint64_t> poolMissesUnlocked{0};
         uint64_t poolReadyBytes = 0;
         uint64_t poolHits = 0, poolMisses = 0;
         bool takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed);
@@ -1037,6 +1041,11 @@ namespace plume {
     bool Deko3DSetBlendConstant(RenderCommandList *commandList, const float rgba[4]);
     // banjo-nx: the memexport buffer of the next draws (storage binding 14 of the graphics stages).
     bool Deko3DBindMemExport(RenderCommandList *commandList, const RenderBuffer *buffer);
+    // Port 426 (2026-11-30; Theft4-NX's fix of 2026-11-13, its U7 and run 68's 1846a14): drops the Zcull data of the bound
+    // depth target (with Deko3DOptions::zcull) after a draw whose pixel shader wrote the depth (the EDRAM depth
+    // restore): Zcull follows the rasterised depth, which such a draw replaces, and deko3d leaves it to the application
+    // (as for copies, invalidateZcullAfterCopy). Nothing with zcull off.
+    void Deko3DInvalidateZcull(RenderCommandList *commandList);
     // banjo-nx: the vertex fetch data of the next draws (storage binding 15 of the graphics stages): size bytes from
     // address, which the shaders index from 0 (shader_common.h, g_DkAddressWindow).
     bool Deko3DBindFetchData(RenderCommandList *commandList, uint64_t address, uint32_t size);
@@ -1321,6 +1330,9 @@ namespace plume {
         // spare-chunk thread are placed by this (the app's: every core of the process, no preferred core: the kernel
         // puts them where there is room) instead of being pinned to compileCore.
         void (*placeCompileThread)() = nullptr;
+        // Port 431 (2026-11-30; Theft4-NX's U20): names the calling thread ("uam compile", "rnbg spare"), after its
+        // priority and core and before plume reads its priority back; null: unnamed. The app's (renut_name_host_threads).
+        void (*nameThread)(const char *name) = nullptr;
         int compilePriority = 0;
         // banjo-nx (2026-10-23): the share of its core (percent) background compiles may use: after each one the uam
         // thread rests in proportion (a compile a thread waits for ends the rest). An application's lowest priority

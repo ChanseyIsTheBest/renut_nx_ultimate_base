@@ -27,6 +27,11 @@
 
 #include "game_menu_fonts.h"
 #include "game_menu_text.h"  // blur-nx (2026-11-18): the menu's text in the Xbox 360's twelve languages
+#if BANJO_RENUT_RENDERER
+namespace renut::gpu {
+std::string OverlayDiag();  // port 436 (Theft4-NX's U21): overlay/overlay_drawer.cpp, the presents that drew the menus
+}  // namespace renut::gpu
+#endif
 
 #include <rex/system/flags.h>              // rex::system::EffectiveLanguage
 #include <rex/system/util/xdbf_utils.h>    // the game's own languages (its XDBF)  // blur-nx (2026-11-18): Dear ImGui's misc/fonts, embedded by CMake (app/CMakeLists.txt)
@@ -706,6 +711,7 @@ void GameMenuDialog::Open() {
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   scroll_to_row_ = true;
+  draws_since_open_ = 0;  // port 436
   REXLOG_INFO("game menu: open");
 }
 
@@ -876,6 +882,17 @@ int GameMenuDialog::RowCount() const {
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
   if (state_ == State::kClosed)
     return;
+  // Port 436 (2026-11-30; Theft4-NX's U21): proof in the log that the menu is drawn and presented, not only open (its
+  // first frame and its 120th), with the overlay's counts.
+  if (++draws_since_open_ == 1 || draws_since_open_ == 120) {
+#if BANJO_RENUT_RENDERER
+    const std::string overlay = renut::gpu::OverlayDiag();
+#else
+    const std::string overlay = "not Renut's renderer";
+#endif
+    REXLOG_INFO("game menu: frame {} drawn ({:.0f}x{:.0f}); the overlay so far: {}", draws_since_open_, io.DisplaySize.x,
+                io.DisplaySize.y, overlay);
+  }
   if (state_ == State::kClosing) {
     // Nothing drawn; the game gets its controllers back once every button is up (the + that closed the menu too).
     if (!AnyButtonDown()) {

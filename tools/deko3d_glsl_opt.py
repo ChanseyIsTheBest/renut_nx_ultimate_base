@@ -2724,7 +2724,8 @@ def pass_skinonce(text, name=None):
     return insert_before_main(text, SKIN_DECL)
 
 
-FETCH_WORDS = ['g_UboShared.v[%du].w' % (66 + k) for k in range(4)]
+# Port 419 (sleeping-dogs-nx's 9 slots): fetches 0-8, rows 66-74 (constants 920-923, then 980-984).
+FETCH_WORDS = ['g_UboShared.v[%du].w' % (66 + k) for k in range(9)]
 
 
 def pass_fetchspec(text):
@@ -2733,7 +2734,7 @@ def pass_fetchspec(text):
     specialization constants 920-923, each the word + 1 (0: read at run time). render/pipeline.cpp gives them to a
     tessellated draw's pipeline from its key (render/draw.cpp FetchSpecWords, the draw's own words): the generic fetch's
     switch over fifteen formats becomes one format's decode."""
-    if FETCH_WORDS[0] not in text or 'g_DkAddressWindow' not in text:
+    if 'g_DkAddressWindow' not in text or not any(w in text for w in FETCH_WORDS):
         return text
     span = main_span(text)
     if not span:
@@ -2745,7 +2746,7 @@ def pass_fetchspec(text):
         if word not in body:
             continue
         body = body.replace(word, 'DK_FETCH_TYPE%d' % k)
-        c = 920 + k
+        c = (920 + k) if k < 4 else (980 + k - 4)  # port 419
         decl += (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{c}\n#define SPIRV_CROSS_CONSTANT_ID_{c} 0u\n#endif\n'
                  f'const uint g_banjoFetchType{k} = SPIRV_CROSS_CONSTANT_ID_{c};\n'
                  f'#define DK_FETCH_TYPE{k} ((g_banjoFetchType{k} != 0u) ? (g_banjoFetchType{k} - 1u) : {word})\n')

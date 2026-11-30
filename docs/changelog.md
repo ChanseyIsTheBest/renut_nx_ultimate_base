@@ -525,3 +525,52 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 411 (itc-nx): the renderer's latched switches and hot draw helpers inline; two build fixes for its options.
 - Port 412 (tekken6-nx): post_codegen takes the executable the manifest names (ro_constants kept the import records'
   loads as loads for a game folder outside the repository).
+- Port 413 (tekken6-nx): D3D12 pipelines take their stencil reference (every stencil draw on the PC used 0).
+- Port 414: guest memory queries one page past a heap's end no longer read past the page table.
+- Port 415 (Fable 2 NX): vertex declarations show the guest the original object's count and elements.
+- Ports 416-419, the shader round (exact or closer to the 360, on by default; the user, 2026-11-30): gears-nx's float
+  literals (no fp64 in the gamma fetches; bit-identical), sleeping-dogs-nx's Xenos LOD rules (computed plus register LOD
+  plus bias) and two-component swizzle (RGGG), and nine fetch-type slots for banjo_gpu_fetch_spec (pipeline list
+  version 8). Katamari's shaders are unchanged by them.
+- Port 420 (Theft4-NX): the XAudio mix native takes vmaddfp as the generated code does (fused on the Switch).
+- Port 421 (Theft4-NX): a refused allocation in the XMA frame cache leaves the frame uncached instead of ending the game.
+- Port 422 (Theft4-NX): the spin-lock exports' raw bodies take the caller's PCR directly (no context check a call).
+- Port 423 (Theft4-NX): an SDK shortcut inside input_menu_combo no longer fires with the game menu.
+- Port 424 (Theft4-NX): an app hook as each guest thread starts (RexAppGuestThreadStarting; empty by default).
+- Port 425 (Theft4-NX): the stack-forward and call-reload checks log each mismatching site once.
+- Port 426 (Theft4-NX): Zcull is dropped after the EDRAM depth restore (deko3d), through the command stage.
+- Port 427 (Theft4-NX): D3D12's command fence waits by value (a fence signalled twice could hang the PC's present).
+- Port 428 (Theft4-NX): the depth restore's half-tile swap in guest pixels, at any render scale.
+- Port 429 (Theft4-NX): the render-state number's hash covers sig[7]; a new RB_COLOR_INFO raises the surface epoch.
+- Port 430 (Theft4-NX): the debug overlay's frame statistics are fed.
+- Port 431 (Theft4-NX): the renderer's host threads are named on the Switch (the CPU profiler, the named thread tables).
+- Port 432 (Theft4-NX): the 10 s report's draw counts are kept only where its lines are logged.
+- Port 433 (Theft4-NX): the deko3d barrier options are logged at start.
+- Port 434 (Theft4-NX): banjo_renut_fast_draw_verify says where the keys differ.
+- Port 435 (Theft4-NX): SetFence's two device offsets are named in d3d_native.h.
+- Port 436 (Theft4-NX): the overlay counts its presents; the game menu logs that it is drawn and presented.
+- Port 437 (Theft4-NX): the draw log shows the stencil words and the pipeline key's hash.
+- Port 438 (Theft4-NX): the copies' lvlx / lvrx / vor triples as one 16-byte load (THEFT4_HOT_MERGED_LOADS ON).
+- Port 439 (Theft4-NX): the guard makes a prefix difference again before counting it.
+- Port 440 (Theft4-NX): renut_stage_core3_fallback puts the command stage on core 3 without a system core (off).
+- Port 441 (Theft4-NX): the record heap, ring sink and vertices scratch sizes are keys (the base's sizes by default).
+- Port 442 (Theft4-NX): renut_restore_stencil restores the stencil with the EDRAM depth (off: eight passes a restore).
+- Port 443 (Theft4-NX): banjo_renut_diag_show_texture takes a list shown in turn.
+- Port 444 (Theft4-NX): renut_diag_ps_constants logs one pixel shader's constants and texture slots.
+- Port 445: a draw whose nine-slot pipeline builds takes its four-slot one when built (port 419's cost).
+- Port 446: port 408's export snapshot made once, its write-back by runs (the same words).
+- Port 447: port 407's lock check no longer uploads a texture whose bytes are unchanged (two uploads a lock before).
+- Port 448: port 394's verdict kept while the store cards prove the index list unwritten.
+- Port 449: port 429's epoch raised only for format or exponent bias changes, and counted.
+- Port 450: port 419's kept spec answers compare bound fetches 4-8 too (a draw could keep stale fetch types).
+- Port 451: port 397's image pool reuses and trims with nothing else retired; no lock while none is ready.
+- Port 452: port 397's lock-free records registered and dropped without the map's lock.
+- Port 453: port 397's upload-ring guard cleaned once, not every frame.
+- Port 454: port 394's clear-colour tokens made only with ssasr_handover_pingpong.
+- Port 455: hot-path keys of ports 422 and 441 latched without a guarded static; port 395's thread line limited.
+- Port 456: port 401's costs while off removed; port 403's thread key without a TLS guard.
+- Port 457: port 399's NaN-safe stereo folds four samples at a time on NEON (bit-identical).
+- Port 458: memo key fixes from an audit (a re-pointed surface header, held fetch slots, fetch filters, a kept smaller
+  depth, options changed at run time, plume's bound state hash).
+- Port 459: 44 hot-path keys latched without a thread-safe-static guard; critical-section settings in one word; the
+  unlock scan only for textures; perf counter adds off when no report is written.

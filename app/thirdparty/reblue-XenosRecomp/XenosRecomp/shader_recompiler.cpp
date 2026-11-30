@@ -884,17 +884,26 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
 #endif
 
 #ifdef RENUT_RECOMP
-    // Vertex shaders have no derivatives, so they always sample an explicit LOD (base level
-    // unless setTexLOD supplied one).
-    const bool explicitLod = instr.opcode == FetchOpcode::TextureFetch && (!isPixelShader || instr.useRegLod);
+    // Port 417 (2026-11-30; sleeping-dogs-nx v1.0.3's Xenos LOD rules, github.com/BanhMi93P/sleeping-dogs-nx 85306b04; the
+    // user: closer to the 360, on by default): a pixel shader fetch with useCompLod samples the computed LOD plus the
+    // register LOD (useRegLod) plus the instruction's bias in 16ths (SampleBias; xenia 8a64861: they add up), for every
+    // dimension; any other fetch samples an explicit LOD, the register's or 0, plus the bias (SampleLevel). Before, a
+    // register LOD was taken as absolute even with useCompLod, a pixel shader fetch without useCompLod used the computed
+    // LOD, and only a 2D fetch without a register LOD took its bias. RENUT_RECOMP_XENOS_LOD=0 (environment, at the
+    // shader translation) keeps those rules. A game whose shaders it changes builds its DKSH cache again.
+    static const bool xenosLod = [] { const char* v = std::getenv("RENUT_RECOMP_XENOS_LOD"); return !(v && v[0] == '0'); }();
+    const bool isTextureFetch = instr.opcode == FetchOpcode::TextureFetch;
+    const bool useCompLod = isPixelShader && instr.useCompLod;
+    const bool explicitLod = xenosLod ? (isTextureFetch && !useCompLod)
+                                      : (isTextureFetch && (!isPixelShader || instr.useRegLod));
+    // vivapinata-nx (2026-11-03): a fetch's own LOD bias, in 16ths, added to the computed LOD (xenia 8a64861). Its ground
+    // layers (0F8483A3 and three more) ask for +2 on one texture; without it those stones were speckled with mips too sharp.
+    const bool biasedLod = xenosLod ? (isTextureFetch && useCompLod && (instr.useRegLod || instr.lodBias != 0))
+                                    : (isTextureFetch && isPixelShader && !instr.useRegLod && instr.useCompLod &&
+                                       instr.lodBias != 0 && instr.dimension == TextureDimension::Texture2D);
     if (explicitLod)
         out += "Level";
-    // vivapinata-nx (2026-11-03): a fetch's own LOD bias, in 16ths, added to the computed LOD (xenia 8a64861). This game's ground
-    // layers (0F8483A3 and three more) ask for +2 on one texture; without it those stones were speckled with mips too sharp.
-    // The census shows no other case with a bias: no register LOD, no vertex shader, no other dimension.
-    const bool biasedLod = instr.opcode == FetchOpcode::TextureFetch && isPixelShader && !instr.useRegLod &&
-        instr.useCompLod && instr.lodBias != 0 && instr.dimension == TextureDimension::Texture2D;
-    if (biasedLod)
+    else if (biasedLod)
         out += "Bias";
 #endif
 
@@ -964,10 +973,26 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     }
 
 #ifdef RENUT_RECOMP
-    if (explicitLod)
-        out += instr.useRegLod ? ", lod" : ", 0.0";
-    if (biasedLod)
-        print(", {:.4f}", instr.lodBias * 0.0625f);
+    if (xenosLod && (explicitLod || biasedLod))
+    {
+        // Port 417: the register LOD and the instruction's bias add up (explicit: the level; computed: the bias).
+        const bool hasBias = instr.lodBias != 0;
+        if (instr.useRegLod && hasBias)
+            print(", lod + ({:.4f})", instr.lodBias * 0.0625f);
+        else if (instr.useRegLod)
+            out += ", lod";
+        else if (hasBias)
+            print(", {:.4f}", instr.lodBias * 0.0625f);
+        else
+            out += ", 0.0";
+    }
+    else
+    {
+        if (explicitLod)
+            out += instr.useRegLod ? ", lod" : ", 0.0";
+        if (biasedLod)
+            print(", {:.4f}", instr.lodBias * 0.0625f);
+    }
 #endif
 
     out += ").";

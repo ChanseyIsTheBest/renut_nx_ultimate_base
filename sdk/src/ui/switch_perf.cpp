@@ -151,6 +151,7 @@ namespace {
 // banjo-nx (2026-11-01, the public build; port 230): whether rex_profile.log is written (logging on, or stack
 // sampling).
 bool g_write_reports = true;
+std::atomic<bool> g_perf_add_on{true};  // port 459: RexSwitchPerfAdd's counting, g_write_reports once latched
 
 // In <NRO folder>/logs/rex/ (switch_crash_hooks.c computes it at startup).
 std::string ReportPath() {
@@ -1478,6 +1479,7 @@ void ProfilerMain(void*) {
   // banjo-nx (2026-11-01, the public build; port 230): rex_profile.log only with logging on (log_level not "off"),
   // or with stack sampling; port 193's copy of the last one only then too.
   g_write_reports = rex::cvar::GetFlagByName("log_level") != "off" || sample_stacks;
+  g_perf_add_on.store(g_write_reports, std::memory_order_relaxed);  // port 459
   // Port 193 (TFU-nx's): the last launch's report kept as rex_profile.prev.log, and the build stamp first.
   if (g_write_reports) {
     const std::string prev = std::string(RexSwitchLogDir()) + "rex_profile.prev.log";
@@ -2161,8 +2163,13 @@ void RexSwitchPerfCount(unsigned id) {
  * chunks committed on touch, 18 chunks mapped into a view on touch,
  * 21 clipped audio samples, 22 audio buffers with a peak of 0.98 or more.
  */
+// Port 459 (2026-11-30; a sweep of the tree for hot-path costs): false once the profiler has found that it writes no
+// report (log_level "off" and no stack sampling, a release's): the counters RexSwitchPerfAdd adds to are read only by
+// the report (Report returns before reading them without one), so their atomic adds (object lookups, critical-section
+// waits, clock reads: ~20,000 a second in Blur) are left out (g_perf_add_on, beside g_write_reports). RexSwitchPerfCount
+// (the overlay's frames) is unchanged.
 void RexSwitchPerfAdd(unsigned id, u64 value) {
-  if (id < kCounterCount) {
+  if (id < kCounterCount && g_perf_add_on.load(std::memory_order_relaxed)) {
     CounterOf(id).fetch_add(value, std::memory_order_relaxed);
   }
 }

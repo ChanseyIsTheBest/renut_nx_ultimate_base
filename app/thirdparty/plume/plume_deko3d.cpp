@@ -1793,6 +1793,8 @@ namespace plume {
             }
             svcSetThreadPriority(CUR_THREAD_HANDLE, u32(asked));
         }
+        if (g_deko3dOptions.nameThread)  // port 431
+            g_deko3dOptions.nameThread("rnbg spare");
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         logf("image heap: the spare-chunk thread started (core %d, priority 0x%X; Deko3DSetImageSpareChunk)",
              g_deko3dOptions.compileCore, uint32_t(priority));
@@ -1971,6 +1973,12 @@ namespace plume {
 
     // fable2-nx (2026-11-17, Deko3DSetImagePoolMb).
     bool Deko3DDevice::takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed) {
+        // Port 451: no lock, no scan while no pooled image is ready (poolReadyCount mirrors poolReady.size(), written under
+        // retireMutex); a miss counted as before.
+        if (poolReadyCount.load(std::memory_order_acquire) == 0) {
+            poolMissesUnlocked.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
         std::lock_guard<std::mutex> lock(retireMutex);
         for (size_t i = poolReady.size(); i-- > 0;) {
             PooledImage &p = poolReady[i];
@@ -1980,11 +1988,13 @@ namespace plume {
                 compressed = p.compressed;
                 poolReadyBytes -= p.alloc.size;
                 poolReady.erase(poolReady.begin() + ptrdiff_t(i));
+                poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
                 ++poolHits;
                 return true;
             }
         }
         ++poolMisses;
+        poolMisses += poolMissesUnlocked.exchange(0, std::memory_order_relaxed);  // port 451: the unlocked ones
         if (((poolHits + poolMisses) & 1023) == 0)
             logf("image pool (Deko3DSetImagePoolMb): %llu textures from the pool, %llu made; %zu ready (%llu KB), %zu "
                  "waiting for the GPU", (unsigned long long)poolHits, (unsigned long long)poolMisses, poolReady.size(),
@@ -2012,6 +2022,7 @@ namespace plume {
             ++drop;
         }
         poolReady.erase(poolReady.begin(), poolReady.begin() + ptrdiff_t(drop));
+        poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
     }
 
     bool Deko3DDevice::dropImagePool() {
@@ -2043,7 +2054,10 @@ namespace plume {
 
     void Deko3DDevice::collectRetired() {
         std::lock_guard<std::mutex> lock(retireMutex);
-        if (retired.empty())
+        // Port 451 (2026-11-30; found by the review of the day's ports): the pool's own lists too. Pooled images go to
+        // poolPending, not retired, so with nothing else retired they never became ready (never reused) and were never
+        // trimmed to the pool's size: every destroyed texture kept its memory, uncounted, while textures alone churned.
+        if (retired.empty() && poolPending.empty() && poolReady.empty())
             return;
         uint64_t done = completedSerial.load();
         for (uint32_t i = 0; i < SerialFences; i++) {
@@ -2064,6 +2078,7 @@ namespace plume {
                 }
             }
             poolPending.resize(still);
+            poolReadyCount.store(poolReady.size(), std::memory_order_release);  // port 451
         }
         if (!poolReady.empty()) {
             const uint64_t cap = heapRoomShort() ? 0 : uint64_t(g_imagePoolMb.load(std::memory_order_relaxed)) << 20;
@@ -2340,6 +2355,8 @@ namespace plume {
             }
             setResult = svcSetThreadPriority(CUR_THREAD_HANDLE, u32(asked));
         }
+        if (g_deko3dOptions.nameThread)  // port 431: before the base priority is read back (a named one is lent from)
+            g_deko3dOptions.nameThread("uam compile");
         svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
         {
             std::lock_guard<std::mutex> lock(compileMutex);

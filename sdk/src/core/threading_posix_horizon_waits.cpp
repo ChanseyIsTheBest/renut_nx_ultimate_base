@@ -24,6 +24,7 @@
  */
 
 #include <rex/platform.h>
+#include <rex/latched_switch.h>  // port 459
 #include <rex/thread.h>
 
 static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC,
@@ -199,7 +200,8 @@ REXCVAR_DEFINE_BOOL(thread_mutant_release_lockfree, true, "Threading",
 namespace {
 // Port 146 (thread_mutant_release_lockfree), read once.
 bool MutantLockfree() {
-  static const bool on = REXCVAR_GET(thread_mutant_release_lockfree);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_mutant_release_lockfree)); });
   return on;
 }
 } // namespace
@@ -1076,7 +1078,8 @@ protected:
   // count read under mutex_ together with that change. Without a waiter there
   // is nothing to wake and the syscall is skipped (counted for the profiler).
   void WakeWaiters(uint32_t waiters) {
-    static const bool skip_idle = REXCVAR_GET(thread_signal_skip_idle);
+    static std::atomic<int8_t> skip_idle_latch{0};  // port 459: latched without a guard
+    const bool skip_idle = ::rex::LatchedFlag(skip_idle_latch, [&] { return bool(REXCVAR_GET(thread_signal_skip_idle)); });
     if (waiters != 0 || !skip_idle) {
       cond_.notify_all();
     } else {
@@ -1171,7 +1174,8 @@ public:
     // Master posts). The result is the same as without it: the locked path
     // below takes the signal as before. Read without the mutex (a byte,
     // single-copy atomic).
-    static const int32_t spin = REXCVAR_GET(thread_event_spin);
+    static std::atomic<int64_t> spin_latch{std::numeric_limits<int64_t>::min()};  // port 459
+    const int32_t spin = int32_t(::rex::LatchedInt(spin_latch, [&] { return int32_t(REXCVAR_GET(thread_event_spin)); }));
     if (spin > 0 && timeout.count() != 0) {
       for (int32_t i = 0;
            i < spin && !__atomic_load_n(&signal_, __ATOMIC_ACQUIRE); ++i) {
@@ -1242,7 +1246,8 @@ public:
 private:
 #if defined(__SWITCH__)
   static bool AddressWaitOn() {
-    static const bool on = REXCVAR_GET(thread_event_address_wait);
+    static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+    const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_event_address_wait)); });
     return on;
   }
   struct HorizonArbiter {
@@ -1326,8 +1331,8 @@ public:
     __atomic_store_n(&count_, count_ + release_count, __ATOMIC_SEQ_CST);
     const uint32_t waiters = cond_waiters_;
     lock.unlock();
-    static const bool wake_one =
-        REXCVAR_GET(thread_semaphore_wake_one); // port 192
+    static std::atomic<int8_t> wake_one_latch{0};  // port 459: latched without a guard // port 192
+    const bool wake_one = ::rex::LatchedFlag(wake_one_latch, [&] { return bool(REXCVAR_GET(thread_semaphore_wake_one)); });
     if (wake_one && waiters != 0) {
       // One wake per count, at most one per blocked thread. A woken thread
       // checks the count under mutex_, so a wake that finds it taken by a
@@ -1428,7 +1433,8 @@ private:
     // Called by the waiter under mutex_ (it has left the count already): other
     // waiters re-check the count. thread_semaphore_wake_one (port 192): the
     // next blocked thread only while counts are left.
-    static const bool wake_one = REXCVAR_GET(thread_semaphore_wake_one);
+    static std::atomic<int8_t> wake_one_latch{0};  // port 459: latched without a guard
+    const bool wake_one = ::rex::LatchedFlag(wake_one_latch, [&] { return bool(REXCVAR_GET(thread_semaphore_wake_one)); });
     if (wake_one) {
       if (count_ > 0 && cond_waiters_ > 0) {
         cond_.notify_one();
@@ -1439,8 +1445,8 @@ private:
   }
 #if defined(__SWITCH__)
   static bool AddressWaitOn() {
-    static const bool on = REXCVAR_GET(thread_event_address_wait) &&
-                           REXCVAR_GET(thread_semaphore_address_wait);
+    static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+    const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_event_address_wait) && REXCVAR_GET(thread_semaphore_address_wait)); });
     return on;
   }
   struct HorizonArbiter {// threading_switch.cpp
@@ -1487,7 +1493,8 @@ public:
       if (owner_ == std::this_thread::get_id() &&
           __atomic_load_n(&count_, __ATOMIC_RELAXED) > 0) {
         if (__atomic_fetch_sub(&count_, 1u, __ATOMIC_SEQ_CST) == 1) {
-          static const bool skip_idle = REXCVAR_GET(thread_signal_skip_idle);
+          static std::atomic<int8_t> skip_idle_latch{0};  // port 459: latched without a guard
+          const bool skip_idle = ::rex::LatchedFlag(skip_idle_latch, [&] { return bool(REXCVAR_GET(thread_signal_skip_idle)); });
           if (__atomic_load_n(&cond_waiters_, __ATOMIC_SEQ_CST) != 0 ||
               !skip_idle) {
             {

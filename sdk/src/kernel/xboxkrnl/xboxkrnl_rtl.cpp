@@ -13,6 +13,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 #include <algorithm>
+#include <atomic>  // port 459
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -423,12 +424,23 @@ struct GuestCriticalSectionConfig {
   uint32_t spin;
   bool direct_futex;
 };
-inline const GuestCriticalSectionConfig& GuestCriticalSection() {
-  static const GuestCriticalSectionConfig config{
-      REXCVAR_GET(kernel_critsec_pcr_owner),
-      static_cast<uint32_t>(std::max(REXCVAR_GET(kernel_critsec_spin), 0)),
-      REXCVAR_GET(kernel_critsec_direct_futex)};
-  return config;
+// Port 459 (2026-11-30; a sweep of the tree for hot-path costs): the three settings packed in one constant-initialised
+// word (bit 0: read; bit 1: pcr_owner; bit 2: direct_futex; bits 32-63: spin), read relaxed: the function-local static
+// struct it replaces cost a load-acquire of its guard (two in RtlEnterCriticalSection's path) at every call, the SDK
+// being built with thread-safe statics. One word is one consistent read of all three; a late latch stores the same.
+std::atomic<uint64_t> g_critical_section_config{0};
+[[gnu::cold, gnu::noinline]] uint64_t LatchCriticalSectionConfig() {
+  const uint64_t word = 1u | (REXCVAR_GET(kernel_critsec_pcr_owner) ? 2u : 0u) |
+                        (REXCVAR_GET(kernel_critsec_direct_futex) ? 4u : 0u) |
+                        (uint64_t(static_cast<uint32_t>(std::max(REXCVAR_GET(kernel_critsec_spin), 0))) << 32);
+  g_critical_section_config.store(word, std::memory_order_relaxed);
+  return word;
+}
+[[gnu::always_inline]] inline GuestCriticalSectionConfig GuestCriticalSection() {
+  uint64_t word = g_critical_section_config.load(std::memory_order_relaxed);
+  if (!word) [[unlikely]]
+    word = LatchCriticalSectionConfig();
+  return GuestCriticalSectionConfig{(word & 2u) != 0, uint32_t(word >> 32), (word & 4u) != 0};
 }
 inline void WakeCriticalSectionWaiter(X_RTL_CRITICAL_SECTION* cs) {
 #if defined(__SWITCH__)

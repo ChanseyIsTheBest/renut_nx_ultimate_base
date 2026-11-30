@@ -39,6 +39,9 @@
 #include <pthread.h>
 #include <rex/sys_counters.h>  // deadpool-nx (deadpool_switch_profiler_counters): RexSwitchPerfAdd
 #include "profiler/switch_cpu_profiler.h"  // banjo-nx (2026-10-28): the A/B halves' CPU a frame
+// Port 431 (Theft4-NX's U20): a thread's name (sdk/src/ui/switch_perf.cpp; libnx's handle of the calling thread).
+extern "C" void RexSwitchPerfSetThreadName(uint32_t handle, const char *name);
+extern "C" uint32_t threadGetCurHandle(void);
 #endif
 
 #include <plume_render_interface.h>
@@ -137,6 +140,21 @@ REXCVAR_DECLARE(bool, banjo_renut_delta_prefetch);
 // discard is not the blend's no-op there is not found yet; the native renderer keeps banjo_gpu_blend_skip.
 // banjo-nx (2026-10-26, setter rewrite): d3d_native.h g_touch_compare.
 // banjo-nx (2026-11-20, render-thread batch): the 10 s report's per-draw counts (Latch().counts).
+// Port 431 (2026-11-30; Theft4-NX's U20, github.com/TheGabr0-AI/Theft4-NX sync-clean): the renderer's host threads named.
+REXCVAR_DEFINE_BOOL(renut_name_host_threads, true, "Renut",
+                    "Switch: the renderer's host threads take names as they start (\"renut render\", \"renut submit\", "
+                    "\"renut untile N\", \"renut stage\", \"renut record\", \"rnbg <what>\" for the background "
+                    "workers, \"uam compile\" and \"rnbg spare\" in plume): the CPU profiler's rows say which thread is "
+                    "which (\"thread\" before), and switch_thread_priorities / switch_thread_cores / "
+                    "switch_yield_backoff_exempt can name them (a prefix there that matches one of these now applies to "
+                    "it). false: unnamed, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 432 (Theft4-NX's U26): the draw counts follow the logger's level.
+REXCVAR_DEFINE_BOOL(renut_draw_counts_by_level, true, "Renut",
+                    "banjo_renut_draw_counts only where the 10 s report's lines are logged: the core logger at info, "
+                    "debug or trace (log_level, or a per-category level); at warn or error they were counted for lines "
+                    "never written. false: counted at every level but \"off\", as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_draw_counts, true, "Banjo/Renut",
                     "The 10 s report's per-draw statistics counts (the GPU round's item counts, plume's binds and "
                     "barriers, the shared and pushed constant counts, the depth counters): a load and a store each, "
@@ -2576,12 +2594,25 @@ uint64_t PmullHash(const void *data, size_t size, uint64_t seed) {
 #endif
 }
 
+// Port 431 (renut_name_host_threads): after the thread's own priority and core, so a named entry of
+// switch_thread_priorities / switch_thread_cores (none in the base's tomls) is applied over them, as for the guest's.
+void NameHostThread(const char *name) {
+#if REX_PLATFORM_SWITCH
+  static const bool on = REXCVAR_GET(renut_name_host_threads);
+  if (on && name)
+    RexSwitchPerfSetThreadName(threadGetCurHandle(), name);
+#else
+  (void)name;
+#endif
+}
+
 void OnRenderThreadStart() {
   LatchTuning();  // banjo-nx (2026-10-27): before any draw reads the switches (Latch's plain load)
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kRenderThreadPriority);
   const int32_t core = REXCVAR_GET(banjo_ring_core);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameHostThread("renut render");  // port 431
   REXLOG_INFO("[renut] render thread at priority 0x{:X}{}, {} (banjo_ring_core), now on core {}",
               kRenderThreadPriority, priority_ok ? "" : " (NOT accepted)",
               core < 0 ? std::string("not pinned")
@@ -2601,6 +2632,7 @@ void OnSubmitWorkerStart(int32_t core) {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kRenderThreadPriority);
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameHostThread("renut submit");  // port 431
   REXLOG_INFO("[renut] submit worker at priority 0x{:X}{}, {} (ssasr_submit_worker_core), now on core {}",
               kRenderThreadPriority, priority_ok ? "" : " (NOT accepted)",
               core < 0 ? std::string("not pinned")
@@ -2612,6 +2644,14 @@ void OnSubmitWorkerStart(int32_t core) {
 }
 
 int BackgroundThreadPriority() { return kBackgroundPriority; }  // blur-nx (2026-11-18, #11)
+#if REX_PLATFORM_SWITCH
+namespace {
+// Port 431: "rnbg <what>" (Theft4-NX's names; 31 characters at most, the profiler's slot).
+void NameBackgroundThread(const char *what) {
+  NameHostThread(fmt::format("rnbg {}", what ? what : "").substr(0, 31).c_str());
+}
+}  // namespace
+#endif
 void OnBackgroundThreadStart(const char *what) {
 #if REX_PLATFORM_SWITCH
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(kBackgroundPriority);
@@ -2620,6 +2660,7 @@ void OnBackgroundThreadStart(const char *what) {
   if (REXCVAR_GET(sasrt_compile_threads_core) != -2 && std::string_view(what) != "ring cleaner") {
     const int32_t key_core = REXCVAR_GET(sasrt_compile_threads_core);
     const bool place_ok = PlaceCompileThreadByKey();
+    NameBackgroundThread(what);  // port 431
     REXLOG_INFO("[renut] {} at priority 0x{:X}{}, {}{} (sasrt_compile_threads_core)", what, kBackgroundPriority,
                 priority_ok ? "" : " (NOT accepted)",
                 key_core < 0 ? fmt::format("floating on every core of the process (mask 0x{:X})", RexSwitchProcessCoreMask())
@@ -2629,6 +2670,7 @@ void OnBackgroundThreadStart(const char *what) {
   }
   const int32_t core = BackgroundCore();  // banjo-nx (2026-10-27): the system core when there is one
   const bool core_ok = core < 0 || RexSwitchPinCurrentThreadToCore(int(core));
+  NameBackgroundThread(what);  // port 431
   REXLOG_INFO("[renut] {} at priority 0x{:X}{}, {} (banjo_background_compile_core / banjo_system_core_compiles)",
               what, kBackgroundPriority,
               priority_ok ? "" : " (NOT accepted)",
@@ -2652,6 +2694,7 @@ void OnCopyHelperStart(uint32_t index) {
   const int priority = int(kRenderThreadPriority);
   const bool priority_ok = RexSwitchSetCurrentThreadPriorityOk(priority);
   const bool core_ok = RexSwitchPinCurrentThreadToCore(core);
+  NameHostThread(fmt::format("renut untile {}", index).c_str());  // port 431
   REXLOG_INFO("[renut] untile helper {} at priority 0x{:X}{}, core {}{}", index, priority,
               priority_ok ? "" : " (NOT accepted)", core, core_ok ? "" : " (NOT accepted)");
 #else
@@ -2940,7 +2983,18 @@ void LatchTuning() {
   g_latched.gamma_upload_once = REXCVAR_GET(banjo_renut_gamma_upload_once);
   g_latched.depth_handover_readonly = REXCVAR_GET(banjo_deko3d_depth_handover_readonly);
   g_latched.depth_resolve_skip_unread = REXCVAR_GET(vivapinata_depth_resolve_skip_unread);
-  g_latched.counts = REXCVAR_GET(log_level) != "off" && REXCVAR_GET(banjo_renut_draw_counts);  // banjo-nx (2026-11-20, batch #4)
+  // banjo-nx (2026-11-20, batch #4). Port 432 (2026-11-30; Theft4-NX's U26, renut_draw_counts_by_level): only where
+  // the 10 s report's lines that read them are logged (the core logger at info or below: the global level and a
+  // per-category one alike); "warn" or "error" counted for lines never written. Key off: off at "off" only, as before.
+  {
+    static const bool by_level = REXCVAR_GET(renut_draw_counts_by_level);
+    bool logged = REXCVAR_GET(log_level) != "off";
+    if (by_level) {
+      if (spdlog::logger *core = rex::GetLoggerRaw(rex::log::core()))
+        logged = core->should_log(spdlog::level::info);
+    }
+    g_latched.counts = logged && REXCVAR_GET(banjo_renut_draw_counts);
+  }
   g_latched.ready = true;  // banjo-nx (2026-11-20, batch #3): Latch() reads this one
   g_latched_ready.store(true, std::memory_order_release);
   });

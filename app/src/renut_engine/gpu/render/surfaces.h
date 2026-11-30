@@ -250,6 +250,9 @@ struct StackHeaderSet {
   d3d::SurfaceDesc desc[5] = {};
 };
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out);
+// Port 458 (2026-11-30; the cache-key audit): the header GetHostSurfaceLocked reads for 'surface_va' when it is not the
+// live one (a replayed operation's captured header, or the stack's last-bound fallback); false: the live words.
+bool CapturedSurfaceDescLocked(u32 surface_va, d3d::SurfaceDesc &out);
 // ssasr-nx (2026-11-28): the latched mode (1: off, blur_renut_stack_surface_headers false; 2: the stack's; 3: every
 // surface's), for a caller that skips the call when it is off.
 int StackHeaderModeNow();

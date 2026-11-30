@@ -2,6 +2,7 @@
  * @file    gpu/render/surfaces.cpp
  */
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
+#include <rex/latched_switch.h>  // port 459
 #include "renut_engine/gpu/render/surfaces.h"
 
 #include <algorithm>
@@ -72,7 +73,40 @@ REXCVAR_DEFINE_STRING(renut_resolution, "720p", "Nuts&Bolts/Graphics",
 // ssasr-nx (2026-11-26, batch 4 #17): CaptureStackHeaders latches it (banjo_renut_tuning.cpp defines it).
 REXCVAR_DECLARE(bool, blur_renut_stack_surface_headers);  // banjo_renut_tuning.cpp
 
+// Port 429 (Theft4-NX's U18 MAX): a surface rebound with another RB_COLOR_INFO raises the surface epoch.
+REXCVAR_DEFINE_BOOL(renut_color_info_epoch, true, "Renut",
+                    "A render target bound again with another RB_COLOR_INFO (gamma, colour exponent bias) counts as a "
+                    "new surface for the fast draw path's kept answers (Theft4-NX). Exact: only caches are dropped. "
+                    "false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 449 (2026-11-30; the user: "optimise 1-5 ... a little more"): port 429 raised the surface epoch, which drops
+// the kept answers of every surface, at any other RB_COLOR_INFO; what they read of it is the format (bits 16-19: the
+// gamma form, the 7e3 and 16-bit fixed-point kinds) and the exponent bias (bits 20-25). A new EDRAM base (bits 0-11)
+// alone now keeps them. Counted, the count logged at each power of two and every 65,536.
+REXCVAR_DEFINE_BOOL(renut_color_info_epoch_bits, true, "Renut",
+                    "renut_color_info_epoch: only a change of the format or exponent bias bits of RB_COLOR_INFO (what "
+                    "the fast path's kept answers read) raises the surface epoch, not a new EDRAM base alone. false: "
+                    "any change, as port 429")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace renut::gpu {
+namespace {
+uint64_t g_color_info_epoch_bumps = 0;  // port 449 (render thread)
+// Port 429 / 449: whether binding 'now' over a surface last bound with 'was' raises the surface epoch (counted).
+[[gnu::always_inline]] inline bool ColorInfoEpochChange(u32 was, u32 now) {
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(renut_color_info_epoch)); });
+  static std::atomic<int64_t> bits_latch{std::numeric_limits<int64_t>::min()};  // port 459
+  const u32 bits = u32(::rex::LatchedInt(bits_latch, [&] { return int32_t(REXCVAR_GET(renut_color_info_epoch_bits) ? 0x03FF0000u : 0xFFFFFFFFu); }));
+  if (!on || ((was ^ now) & bits) == 0) [[likely]]
+    return false;
+  const uint64_t n = ++g_color_info_epoch_bumps;
+  if ((n & (n - 1)) == 0 || (n & 0xFFFFu) == 0)
+    RGPU_INFO("[renut] renut_color_info_epoch: {} surface epoch raises (a target bound again with another format or "
+              "exponent bias; each drops the fast path's kept answers)", n);
+  return true;
+}
+}  // namespace
 
 void ForgetBoundTargetsLocked();  // sasrt-nx (2026-10-20): render/draw.cpp
 uint64_t g_surface_epoch = 1;
@@ -584,7 +618,13 @@ REXCVAR_DEFINE_BOOL(asura_renut_scale_without_composite_list, false, "Banjo/Renu
     .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
 
 void LatchResolutionScaleLocked() {
-  LatchGraphicsOptionsLocked();
+  // Port 458 (2026-11-30; the cache-key audit): options the game menu changes while the game runs (the anisotropy, the
+  // post-process precision): the surface memo's and the texture slots' kept answers (a target's format, a sampler
+  // index) made again, as for an MSAA change below.
+  if (LatchGraphicsOptionsLocked()) [[unlikely]] {
+    ++g_surface_epoch;
+    ++g_texture_epoch;
+  }
   // blur-nx (2026-11-18, the game menu: MSAA at once): the level once a frame; a change makes the MSAA targets anew (their
   // key has it), the old ones retired as idle targets are.
   if (const uint32_t level = banjo::renut_gpu::MsaaLevel(); level != g_msaa_latched) {
@@ -1555,6 +1595,28 @@ void CaptureStackHeaders(const u8 *device, StackHeaderSet &out) {
 
 void SetReplayStackHeaders(const StackHeaderSet *set) { g_replay_stack_headers = set; }
 
+// Port 458 (2026-11-30): see surfaces.h.
+bool CapturedSurfaceDescLocked(u32 surface_va, d3d::SurfaceDesc &out) {
+  if (!CapturedHeaderVa(surface_va) || !banjo::renut_gpu::StackSurfaceHeadersOn())
+    return false;
+  if (const StackHeaderSet *set = g_replay_stack_headers) {
+    for (u32 i = 0; i < set->count; ++i) {
+      if (set->va[i] == surface_va) {
+        out = set->desc[i];
+        return true;
+      }
+    }
+  }
+  if (StackVa(surface_va)) {
+    std::lock_guard lock(g_stack_headers_mutex);
+    if (const auto it = g_stack_headers.find(surface_va); it != g_stack_headers.end()) {
+      out = it->second;
+      return true;
+    }
+  }
+  return false;
+}
+
 void NoteSurfaceHeader(u32 surface_va) {
   if (!CapturedHeaderVa(surface_va) || !banjo::renut_gpu::StackSurfaceHeadersOn())  // port 174
     return;
@@ -1611,6 +1673,12 @@ HostSurface *GetHostSurfaceLocked(u32 surface_va) {
     m.surface->size_word = desc->Size;
     m.surface->info_word = desc->SurfaceInfo;
     m.surface->format_word = desc->Format;
+    // Port 429 (2026-11-30; Theft4-NX's U18 MAX, renut_color_info_epoch): another RB_COLOR_INFO over the same surface
+    // (its gamma bit or colour exponent bias, which MakeKey reads) is a new surface for the fast path's kept answers
+    // (render/draw.cpp RenderStateIdLocked).
+    // Port 449 (2026-11-30): only the bits the kept answers read (ColorInfoEpochBits).
+    if (ColorInfoEpochChange(m.surface->color_info_word, desc->ColorInfo)) [[unlikely]]
+      ++g_surface_epoch;
     m.surface->color_info_word = desc->ColorInfo;  // halo3-nx
     m.surface->sasrt_used_frame = g_sasrt_frames;  // sasrt-nx (2026-11-09, sasrt_retire_idle_targets_frames; port 58)
     // banjo-nx (2026-10-21, internal resolution): the composite's target after the composite: its UI target.
@@ -1802,6 +1870,8 @@ HostSurface *GetHostSurfaceSlow(u32 surface_va, const d3d::SurfaceDesc *desc) {
     slot->size_word = desc->Size;
     slot->info_word = desc->SurfaceInfo;
     slot->format_word = desc->Format;
+    if (ColorInfoEpochChange(slot->color_info_word, desc->ColorInfo)) [[unlikely]]  // port 429 / 449: as above
+      ++g_surface_epoch;
     slot->color_info_word = desc->ColorInfo;  // halo3-nx
     if (slot->width >= min_width && slot->height >= min_height && slot->scale == scale)
       return slot.get();

@@ -2,6 +2,7 @@
  * @file    gpu/render/textures.cpp
  */
 #include "renut_engine/gpu/render/textures.h"
+#include <rex/latched_switch.h>  // port 459
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, the Renut audit's census)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 
@@ -60,17 +61,25 @@ REXCVAR_DEFINE_BOOL(renut_lock_whole_hash, true, "Renut",
                     "Fable 2 NX's logo). false: the sampled hash, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// Port 418 (sleeping-dogs-nx): textures.cpp SwizzleMapping's two-component formats.
+REXCVAR_DEFINE_BOOL(renut_two_component_swizzle, true, "Renut",
+                    "A two-component texture (8_8, 16_16, 16_16_FLOAT, 32_32_FLOAT, DXN) fetched in Z or W reads its "
+                    "second component there, as the Xbox 360 does (RGGG). false: 0 and 1 from the host view, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace renut::gpu {
 
 // Port 407: renut_lock_whole_hash, latched.
 inline bool LockWholeHash() {
-  static const bool on = REXCVAR_GET(renut_lock_whole_hash);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(renut_lock_whole_hash)); });
   return on;
 }
 
 // Port 397: renut_lock_textures_always_checked, latched.
 inline bool LockTexturesAlwaysChecked() {
-  static const bool on = REXCVAR_GET(renut_lock_textures_always_checked);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(renut_lock_textures_always_checked)); });
   return on;
 }
 
@@ -310,19 +319,45 @@ bool SingleComponent(plume::RenderFormat format) {
   }
 }
 
+// Port 418 (2026-11-30; sleeping-dogs-nx v1.0.3, github.com/BanhMi93P/sleeping-dogs-nx 85306b04; the user: closer to the
+// 360, on by default): host formats with two components. The Xenos fetches their second component in Z and W as well
+// (RGGG, as Xenia's tables have k_8_8, k_16_16, k_16_16_FLOAT, k_32_32_FLOAT and DXN); a host view gives 0 and 1 there.
+bool TwoComponent(plume::RenderFormat format) {
+  using F = plume::RenderFormat;
+  switch (format) {
+  case F::R8G8_UNORM:
+  case F::R8G8_SNORM:
+  case F::R16G16_UNORM:
+  case F::R16G16_SNORM:
+  case F::R16G16_FLOAT:
+  case F::R32G32_FLOAT:
+  case F::BC5_UNORM:
+  case F::BC5_SNORM:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // The view mapping of a fetch constant swizzle: which stored component each
 // shader component reads (0-3 XYZW, 4 zero, 5 one), with X and Z exchanged
 // for content stored so (swap_red_blue, see Create). A one-component format
 // fetches its value in every component: the game's depth restore
 // (ps_beb4ddc38d3b2df5) writes the W of a depth resolve fetched with the
-// identity swizzle as its depth, where a host view has 1.
+// identity swizzle as its depth, where a host view has 1. A two-component one
+// (port 418, renut_two_component_swizzle) fetches its second in Z and W.
 plume::RenderComponentMapping SwizzleMapping(u32 swizzle, bool swap_red_blue,
                                              plume::RenderFormat format) {
+  static std::atomic<int8_t> two_component_on_latch{0};  // port 459: latched without a guard  // port 418
+  const bool two_component_on = ::rex::LatchedFlag(two_component_on_latch, [&] { return bool(REXCVAR_GET(renut_two_component_swizzle)); });
   const bool single = SingleComponent(format);
+  const bool two = two_component_on && !single && TwoComponent(format);
   auto component = [&](uint32_t c) {
     uint32_t source = (swizzle >> (c * 3)) & 7;
     if (single && source < 4)
       source = 0;
+    else if (two && (source == 2 || source == 3))
+      source = 1;
     else if (swap_red_blue && (source == 0 || source == 2))
       source ^= 2;
     return ViewSwizzle(source);
@@ -352,7 +387,8 @@ plume::RenderFormat SrgbFormatFor(plume::RenderFormat f) {
 }
 
 bool WantHardwareSrgb(const TextureFetch &fetch, plume::RenderFormat host_format) {
-  static const bool on = REXCVAR_GET(asura_renut_hw_srgb);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(asura_renut_hw_srgb)); });
   return on && IsDeko3D() && banjo::renut_gpu::TextureSignsOn() &&
          SrgbFormatFor(host_format) != plume::RenderFormat::UNKNOWN && fetch.Sign(0) == TextureSign::Gamma &&
          fetch.Sign(1) == TextureSign::Gamma && fetch.Sign(2) == TextureSign::Gamma &&
@@ -371,7 +407,8 @@ REXCVAR_DEFINE_BOOL(dmc_renut_hw_srgb_rgba8, false, "Banjo/Renut",
                     "the Xenos one). false: as before. Read at start")
     .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
 plume::RenderFormat DmcRgba8SrgbFormat(plume::RenderFormat f) {  // UNKNOWN with the key off
-  static const bool on = REXCVAR_GET(dmc_renut_hw_srgb_rgba8);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(dmc_renut_hw_srgb_rgba8)); });
   if (!on)
     return plume::RenderFormat::UNKNOWN;
   switch (f) {
@@ -495,6 +532,14 @@ bool ExtentClean(HostTexture &t, uint64_t proven) {
   return clean;
 }
 
+// Port 447 (2026-11-30): see CheckedHash.
+REXCVAR_DEFINE_BOOL(renut_lock_check_kept, true, "Renut",
+                    "renut_lock_whole_hash: the whole hash after a CPU lock is kept beside the sampled one, so a "
+                    "texture whose bytes are as at its last lock check is not uploaded again (port 407 uploaded it "
+                    "at every lock and at the next check). false: as port 407")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+uint64_t g_lock_checks[2] = {};  // port 447: lock checks with the bytes the same / changed (render thread)
+
 // Port 407 (renut_lock_whole_hash): the last 64 texture and surface locks' physical ranges, by serial.
 struct LockRange {
   std::atomic<uint32_t> first{0}, end{0};  // physical bytes [first, end)
@@ -531,11 +576,39 @@ bool LockedSinceCheck(HostTexture &t) {
 // the cards prove the bytes unchanged since: then the bytes are those hashed, and so would the hash be.
 uint64_t CheckedHash(const TextureFetch &fetch, HostTexture &t, bool sampled) {
   KnowGuestExtent(fetch, t);
+  const bool cards = banjo::renut_gpu::StoreCardsOn();
   if (sampled && LockWholeHash() && LockedSinceCheck(t)) [[unlikely]] {  // port 407: a CPU lock wrote it: the whole hash
+    // Port 447 (2026-11-30; the user: "optimise 1-5 ... a little more"): port 407 returned the whole hash here, which
+    // the callers compare with the sampled hash they keep (content_hash): never equal, so every lock uploaded the
+    // texture, changed or not, and the next check (a sampled hash against the whole one now kept) uploaded it again.
+    // Now the whole hash is kept beside it (lock_whole_hash): the bytes the same as at the last lock check, nothing
+    // more is uploaded than the sampled hash asks for; else the callers are made to upload (content_hash moved off the
+    // sampled hash returned). The sampled hash stays what the callers keep. renut_lock_check_kept off: as port 407.
+    static std::atomic<int8_t> kept_latch{0};  // port 459: latched without a guard
+    const bool kept = ::rex::LatchedFlag(kept_latch, [&] { return bool(REXCVAR_GET(renut_lock_check_kept)); });
+    if (kept) {
+      const uint64_t whole = ContentHash(fetch, t);
+      const uint64_t hash = SampleHash(fetch, t);
+      if (whole != t.lock_whole_hash || !t.lock_whole_known) {
+        if (t.uploaded && hash == t.content_hash)
+          t.content_hash = hash + 1;  // changed where the samples do not read: the callers upload it
+        ++g_lock_checks[1];
+      } else {
+        ++g_lock_checks[0];
+      }
+      t.lock_whole_hash = whole;
+      t.lock_whole_known = true;
+      t.last_hash = hash;
+      t.hash_interval = cards ? CardsInterval() : UINT64_MAX;
+      const uint64_t n = g_lock_checks[0] + g_lock_checks[1];
+      if ((n & (n - 1)) == 0 || (n & 0xFFFu) == 0)
+        RGPU_INFO("[renut] texture checks after a CPU lock (renut_lock_whole_hash): {} with the bytes as at the last "
+                  "one (no upload asked), {} changed or first (uploaded)", g_lock_checks[0], g_lock_checks[1]);
+      return hash;
+    }
     sampled = false;
     t.hash_interval = UINT64_MAX;  // no card proof for this check
   }
-  const bool cards = banjo::renut_gpu::StoreCardsOn();
   if (cards && ExtentClean(t, t.hash_interval)) {
     t.hash_interval = CardsInterval();
     // The bytes the hash would have read: all of a linear texture; SampleHash's ends and spans of a tiled one.
@@ -926,7 +999,8 @@ REXCVAR_DEFINE_BOOL(asura_renut_stacked_resolve_alias, false, "Banjo/Renut",
                     "start")
     .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
 inline bool AsuraStackedResolveAliasOn() {
-  static const bool on = REXCVAR_GET(asura_renut_stacked_resolve_alias);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(asura_renut_stacked_resolve_alias)); });
   return on;
 }
 
@@ -2245,8 +2319,9 @@ void NoteTextureUnlockRange(u32 resource) {
     NoteTextureLockRange(resource, first, end - first);
 }
 
-void NoteTextureUnlocked(u32 resource_va) {
-  NoteTextureUnlockRange(resource_va);  // port 407
+void NoteTextureUnlocked(u32 resource_va, bool lock_range) {
+  if (lock_range)  // port 459: only a texture's or surface's lock has a range (LockResource)
+    NoteTextureUnlockRange(resource_va);  // port 407
   std::lock_guard lock(g_unlocked_mutex);
   g_unlocked.push_back(resource_va);
 }

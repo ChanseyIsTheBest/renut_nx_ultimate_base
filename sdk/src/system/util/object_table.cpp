@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <atomic>  // port 459
 #include <cstring>
 
 #include <chrono>
@@ -63,10 +64,32 @@ REXCVAR_DEFINE_BOOL(kernel_handle_lookup_striped, false, "Kernel",
 
 namespace rex::system::util {
 
+namespace {
+// Port 456 (2026-11-30; found by the review of the day's ports): kernel_handle_lookup_own_lock (bit 0) and
+// kernel_handle_lookup_striped (bit 1) latched in one byte: one guarded static where port 401 had made two on every
+// handle lookup, and the writer's stripe handshake only when readers use the stripes (both bits).
+// Port 459: latched without a guard (a function-local static here was still a load-acquire at every lookup).
+std::atomic<int8_t> g_lookup_mode{-1};
+[[gnu::always_inline]] inline uint8_t LookupMode() {
+  int8_t mode = g_lookup_mode.load(std::memory_order_relaxed);
+  if (mode < 0) [[unlikely]] {
+    mode = int8_t((REXCVAR_GET(kernel_handle_lookup_own_lock) ? 1 : 0) |
+                  (REXCVAR_GET(kernel_handle_lookup_striped) ? 2 : 0));
+    g_lookup_mode.store(mode, std::memory_order_relaxed);
+  }
+  return uint8_t(mode);
+}
+}  // namespace
+
 struct ObjectTable::ScopedTableWriteLock {
   ObjectTable &ot;
   std::unique_lock<std::mutex> lock;
+  // Port 456: the handshake only with the striped readers (the only ones that touch a stripe or read writer_active_):
+  // without them it was a store, eight seq_cst loads on eight lines and a store at every add, remove and resize.
+  const bool striped = LookupMode() == 3u;
   explicit ScopedTableWriteLock(ObjectTable &o) : ot(o), lock(o.table_mutex_) {
+    if (!striped)
+      return;
     ot.writer_active_.store(1u, std::memory_order_seq_cst);
     for (uint32_t i = 0; i < kReaderStripes; ++i) {
       uint32_t spins = 0;
@@ -82,7 +105,8 @@ struct ObjectTable::ScopedTableWriteLock {
     }
   }
   ~ScopedTableWriteLock() {
-    ot.writer_active_.store(0u, std::memory_order_release);
+    if (striped)
+      ot.writer_active_.store(0u, std::memory_order_release);
   }
 };
 
@@ -375,9 +399,9 @@ XObject *ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
   // blur-nx (2026-11-13, #56, kernel_handle_lookup_own_lock): the table's own
   // lock (see table_mutex_); a lookup finding it taken counts as kObjBlocked,
   // as one finding the global region taken did.
-  static const bool own_lock = REXCVAR_GET(kernel_handle_lookup_own_lock);
-  static const bool striped = REXCVAR_GET(kernel_handle_lookup_striped);
-  if (own_lock && striped) {
+  const uint8_t lookup_mode = LookupMode();  // port 456: one latch for both keys
+  const bool own_lock = (lookup_mode & 1u) != 0;
+  if (lookup_mode == 3u) {
     thread_local uint32_t tl_stripe = UINT32_MAX;
     uint32_t stripe = tl_stripe;
     if (stripe == UINT32_MAX) [[unlikely]] {

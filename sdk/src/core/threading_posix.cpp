@@ -7,6 +7,7 @@
  */
 
 #include <rex/platform.h>
+#include <rex/latched_switch.h>  // port 459
 #include <rex/thread.h>
 
 static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
@@ -146,7 +147,8 @@ REXCVAR_DEFINE_BOOL(thread_mutant_release_lockfree, true, "Threading",
 namespace {
 // Port 146 (thread_mutant_release_lockfree), read once.
 bool MutantLockfree() {
-  static const bool on = REXCVAR_GET(thread_mutant_release_lockfree);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_mutant_release_lockfree)); });
   return on;
 }
 }  // namespace
@@ -178,7 +180,8 @@ bool MutantAcquireFast() {
   return on;
 }
 [[maybe_unused]] bool EventPulseExact() {
-  static const bool on = REXCVAR_GET(thread_event_pulse_exact);
+  static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+  const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_event_pulse_exact)); });
   return on;
 }
 }  // namespace
@@ -893,7 +896,8 @@ class PosixConditionBase {
   // thread_signal_skip_idle: the notify of a state change, given the waiter count read under mutex_ together with
   // that change. Without a waiter there is nothing to wake and the syscall is skipped (counted for the profiler).
   void WakeWaiters(uint32_t waiters) {
-    static const bool skip_idle = REXCVAR_GET(thread_signal_skip_idle);
+    static std::atomic<int8_t> skip_idle_latch{0};  // port 459: latched without a guard
+    const bool skip_idle = ::rex::LatchedFlag(skip_idle_latch, [&] { return bool(REXCVAR_GET(thread_signal_skip_idle)); });
     if (waiters != 0 || !skip_idle) {
       cond_.notify_all();
     } else {
@@ -1038,7 +1042,8 @@ class PosixCondition<Event> : public PosixConditionBase {
     // yields before the wait takes the mutex and blocks: a Set within that time costs the waiter no sleep and wake
     // (the job threads of Blur's race are woken at each job the Game Master posts). The result is the same as without
     // it: the locked path below takes the signal as before. Read without the mutex (a byte, single-copy atomic).
-    static const int32_t spin = REXCVAR_GET(thread_event_spin);
+    static std::atomic<int64_t> spin_latch{std::numeric_limits<int64_t>::min()};  // port 459
+    const int32_t spin = int32_t(::rex::LatchedInt(spin_latch, [&] { return int32_t(REXCVAR_GET(thread_event_spin)); }));
     if (spin > 0 && timeout.count() != 0 && !armed) {
       for (int32_t i = 0; i < spin && !__atomic_load_n(&signal_, __ATOMIC_ACQUIRE); ++i) {
 #if defined(__aarch64__)
@@ -1111,7 +1116,8 @@ class PosixCondition<Event> : public PosixConditionBase {
  private:
 #if defined(__SWITCH__)
   static bool AddressWaitOn() {
-    static const bool on = REXCVAR_GET(thread_event_address_wait);
+    static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+    const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_event_address_wait)); });
     return on;
   }
   struct HorizonArbiter {  // threading_switch.cpp (this file leaves libnx's names out)
@@ -1187,7 +1193,8 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
     count_ += release_count;
     const uint32_t waiters = cond_waiters_;
     lock.unlock();
-    static const bool wake_one = REXCVAR_GET(thread_semaphore_wake_one);  // port 192
+    static std::atomic<int8_t> wake_one_latch{0};  // port 459: latched without a guard  // port 192
+    const bool wake_one = ::rex::LatchedFlag(wake_one_latch, [&] { return bool(REXCVAR_GET(thread_semaphore_wake_one)); });
     if (wake_one && waiters != 0) {
       // One wake per count, at most one per blocked thread. A woken thread checks the count under mutex_, so a wake
       // that finds it taken by a thread that never blocked is harmless: that thread took the count instead.
@@ -1273,7 +1280,8 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
 #endif
     // Called by the waiter under mutex_ (it has left the count already): other waiters re-check the count.
     // thread_semaphore_wake_one (port 192): the next blocked thread only while counts are left.
-    static const bool wake_one = REXCVAR_GET(thread_semaphore_wake_one);
+    static std::atomic<int8_t> wake_one_latch{0};  // port 459: latched without a guard
+    const bool wake_one = ::rex::LatchedFlag(wake_one_latch, [&] { return bool(REXCVAR_GET(thread_semaphore_wake_one)); });
     if (wake_one) {
       if (count_ > 0 && cond_waiters_ > 0) {
         cond_.notify_one();
@@ -1284,7 +1292,8 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
   }
 #if defined(__SWITCH__)
   static bool AddressWaitOn() {
-    static const bool on = REXCVAR_GET(thread_event_address_wait) && REXCVAR_GET(thread_semaphore_address_wait);
+    static std::atomic<int8_t> on_latch{0};  // port 459: latched without a guard
+    const bool on = ::rex::LatchedFlag(on_latch, [&] { return bool(REXCVAR_GET(thread_event_address_wait) && REXCVAR_GET(thread_semaphore_address_wait)); });
     return on;
   }
   struct HorizonArbiter {  // threading_switch.cpp
@@ -1359,7 +1368,8 @@ class PosixCondition<Mutant> : public PosixConditionBase {
     if (MutantLockfree()) {
       if (owner_ == std::this_thread::get_id() && __atomic_load_n(&count_, __ATOMIC_RELAXED) > 0) {
         if (__atomic_fetch_sub(&count_, 1u, __ATOMIC_SEQ_CST) == 1) {
-          static const bool skip_idle = REXCVAR_GET(thread_signal_skip_idle);
+          static std::atomic<int8_t> skip_idle_latch{0};  // port 459: latched without a guard
+          const bool skip_idle = ::rex::LatchedFlag(skip_idle_latch, [&] { return bool(REXCVAR_GET(thread_signal_skip_idle)); });
           if (__atomic_load_n(&cond_waiters_, __ATOMIC_SEQ_CST) != 0 || !skip_idle) {
             { std::lock_guard<std::mutex> lock(mutex_); }
             cond_.notify_all();
@@ -1430,11 +1440,14 @@ class PosixCondition<Mutant> : public PosixConditionBase {
   // A nonzero key per host thread, never reused before 2^32 threads.
   static uint64_t ThreadKey() {
     static std::atomic<uint32_t> next{1};
-    thread_local const uint32_t key = [] {
+    // Port 456 (2026-11-30): zero-initialised and set at the first call, not a dynamically initialised thread_local
+    // (a TLS guard test at every call, two or three a fast acquire or release). The same key a thread.
+    thread_local uint32_t key = 0;
+    if (key == 0) [[unlikely]] {
       uint32_t k = next.fetch_add(1, std::memory_order_relaxed);
       while (k == 0) k = next.fetch_add(1, std::memory_order_relaxed);  // the wrap: 0 means free
-      return k;
-    }();
+      key = k;
+    }
     return key;
   }
   void SlowEnter() override { state_.fetch_add(kSlowOne, std::memory_order_seq_cst); }

@@ -138,7 +138,8 @@ def read_cache(path):
 # bytes on, from 192: every specialised variant it made since the GPU rounds had 926, 932-944 from the next word, and
 # the console compiled the ones it drew; checked against the console's list 1109b: 208 holds the plain-fetch masks).
 # Version 7: sasrt_words[20] (constants 950-957 from [12]-[15], 958-973 from [16]-[19]).
-LIST_KEY_SIZES = {3: 184, 4: 192, 5: 216, 6: 264, 7: 296}
+LIST_KEY_SIZES = {3: 184, 4: 192, 5: 216, 6: 264, 7: 296, 8: 320}  # port 419: 8 adds fetch_types_hi[5] at 296 and a pad
+OFF_FETCH_TYPES_HI = 296
 OFF_SASRT_WORDS = 212
 LIST_KEY_SIZE = 184
 OFF_BOOL_MASK, OFF_BOOL_VALUES, OFF_BLEND_SKIP, OFF_OUTPUT_TRIM, OFF_ALPHA_FUNC = 108, 140, 172, 176, 180
@@ -372,6 +373,11 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
         for k in range(4):
             if fetch_types[k]:
                 spec[920 + k] = fetch_types[k]
+        # port 419 (sleeping-dogs-nx's 9 slots): fetches 4-8, constants 980-984 (version 8)
+        fetch_types_hi = struct.unpack_from('<5I', data, at - size + OFF_FETCH_TYPES_HI) if version >= 8 else (0,) * 5
+        for k in range(5):
+            if fetch_types_hi[k]:
+                spec[980 + k] = fetch_types_hi[k]
         # sasrt-nx (2026-11-08, the third GPU round; render/draw.cpp SasrtSpecWordsOf): the vertex epilogue (932), the
         # memory fetches' byte order (937-939), the pixel shader's 3D fetches (934-936)
         if sw[0] and vs:

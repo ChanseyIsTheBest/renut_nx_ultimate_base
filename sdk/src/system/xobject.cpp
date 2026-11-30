@@ -10,6 +10,7 @@
  */
 
 #include <vector>
+#include <rex/latched_switch.h>  // port 459
 
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
@@ -465,7 +466,8 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   // Port 401 (sleeping-dogs-nx; with kernel_handle_lookup_striped, off): a header that already carries the stashed
   // handle's signature (StashHandle publishes it with a release store after the handle) is answered without the global
   // critical region.
-  static const bool lock_free = REXCVAR_GET(kernel_handle_lookup_striped);
+  static std::atomic<int8_t> lock_free_latch{0};  // port 459: latched without a guard
+  const bool lock_free = ::rex::LatchedFlag(lock_free_latch, [&] { return bool(REXCVAR_GET(kernel_handle_lookup_striped)); });
   constexpr uint32_t kSigBe = rex::byte_swap(static_cast<uint32_t>(kXObjSignature));
   if (lock_free && (reinterpret_cast<uintptr_t>(header) & 3u) == 0u) {
 #if defined(__GNUC__) || defined(__clang__)
