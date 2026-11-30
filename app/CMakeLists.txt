@@ -1101,6 +1101,34 @@ if(REXGLUE_PLATFORM_SWITCH)
     # it is missing (DefaultConfigFile). KATAMARI_BUILTIN_CONFIG=OFF: test builds that read a full renut.toml.
     option(KATAMARI_BUILTIN_CONFIG "Switch: the fixed settings compiled in, the player's options in katamari.toml" ON)
     if(KATAMARI_BUILTIN_CONFIG)
+        # ssasr-nx (2026-11-28; port 394): both files parsed here as the runtime will (strict TOML: Python's tomllib). The
+        # runtime loads the fixed settings before its log is up, so a file it refuses (a key set twice, say) is refused
+        # without a word and the build runs on the code's defaults: ssasr-nx's defaults toml set one key twice for three
+        # days and no build in that time had its 219 fixed settings. RENUT_TOML_CHECK=OFF skips it; no Python 3.11+
+        # (no tomllib) skips it with a message.
+        option(RENUT_TOML_CHECK "Parse the fixed and player tomls at configure time; stop on an invalid one" ON)
+        if(RENUT_TOML_CHECK)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(NOT Python3_EXECUTABLE)
+                message(STATUS "RENUT_TOML_CHECK: no Python 3 found, the tomls are not checked")
+            else()
+                foreach(_renut_toml katamari_switch_defaults.toml katamari_switch.toml)
+                    execute_process(
+                        COMMAND "${Python3_EXECUTABLE}" -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/${_renut_toml}"
+                        RESULT_VARIABLE _renut_toml_result ERROR_VARIABLE _renut_toml_error)
+                    if(_renut_toml_result EQUAL 0)
+                        continue()
+                    elseif(_renut_toml_error MATCHES "No module named 'tomllib'")
+                        message(STATUS "RENUT_TOML_CHECK: Python ${Python3_VERSION} has no tomllib (3.11+), not checked")
+                        break()
+                    else()
+                        message(FATAL_ERROR "app/${_renut_toml} is not valid TOML (the runtime would ignore all of it):\n"
+                                            "${_renut_toml_error}")
+                    endif()
+                endforeach()
+            endif()
+        endif()
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/katamari_switch_defaults.toml" KATAMARI_BUILTIN_TEXT)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/katamari_switch.toml" KATAMARI_PLAYER_TEXT)
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/katamari_builtin_config.h.in"

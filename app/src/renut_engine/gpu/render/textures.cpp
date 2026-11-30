@@ -32,8 +32,33 @@
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/graphics_options.h"
 #include "renut_engine/gpu/backend/video.h"
+#include <rex/cvar.h>
+
+// Port 397 (Fable 2 NX, 2026-11-26): a lock-driven texture's hash checked at every check, not only while watched (the 8
+// frames after an unlock) or when a verify is due. Fable 2's video decoder locks and unlocks a video's luma plane once
+// as it starts, then writes it without a lock: outside the watched frames the plane kept the end of the fade-in until
+// the next verify (12 to 36 frames on the Switch), and the two planes the video alternates flickered. CheckedHash
+// costs little while the store cards prove the pages unwritten (the base's default); a port without them may turn it
+// off.
+REXCVAR_DEFINE_BOOL(renut_lock_textures_always_checked, true, "Banjo/Renut",
+                    "A texture the CPU locked is hash-checked at every bind, not only in the 8 frames after an unlock "
+                    "(Fable 2 NX: video planes written without a lock flickered). Cheap with the store cards on. false: "
+                    "only while watched or when a verify is due, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 395 (Gears-NX, 2026-11-20): see the upload's direct path (Vulkan only).
+REXCVAR_DEFINE_BOOL(renut_vulkan_upload_rows, true, "Banjo/Renut",
+                    "PC, Vulkan: a texture upload whose bytes need no conversion goes through the row buffer, not swapped "
+                    "in place in the staging (write-combined there: Gears-NX's uploads 41-142 ms, under 5 after). "
+                    "false: in place, as before. deko3d is not affected")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace renut::gpu {
+
+// Port 397: renut_lock_textures_always_checked, latched.
+inline bool LockTexturesAlwaysChecked() {
+  static const bool on = REXCVAR_GET(renut_lock_textures_always_checked);
+  return on;
+}
 
 // sasrt-nx (2026-11-21, sasrt_resolve_remake_carry; port 257): render/draw.cpp, a resolve destination's content drawn
 // into the texture made again for it.
@@ -521,7 +546,12 @@ void ReadLevel(const TextureFormatInfo &info, const TextureFetch &fetch, const L
   // Port 164 (from fnxf_xiii, its note of 2026-11-06): blocks kept as they are are gathered straight into the
   // staging row and swapped there (no row buffer, no second copy); the others through a per-thread row buffer (no
   // allocation per level). The same bytes in the same places.
-  const bool direct = info.conversion == TexelConversion::Copy && hbpb == gbpb;
+  // Port 395 (Gears-NX, 2026-11-20; renut_vulkan_upload_rows): not on Vulkan. The swap in place reads the staging row
+  // back, and there the upload ring is write-combined host memory (device-local through the BAR on a GTX 1080): a
+  // 1024x1024 DXT1 level took 41 ms, a 2048x1024 DXT5 with its levels 142 ms, on the render thread. Through the row
+  // buffer the staging is only written. deko3d's staging is CPU-cached: the Switch is unchanged.
+  static const bool staging_readable = !(IsVulkan() && REXCVAR_GET(renut_vulkan_upload_rows));
+  const bool direct = staging_readable && info.conversion == TexelConversion::Copy && hbpb == gbpb;
   thread_local std::vector<uint8_t> t_row;
   const size_t row_size = size_t(blocks_w) * gbpb;
   if (!direct && t_row.size() < row_size)
@@ -897,7 +927,13 @@ bool Create(HostTexture &t, const TextureFetch &fetch, bool render_target,
   plume::RenderDevice *device = Video::Device();
   plume::RenderTextureDesc desc;
   plume::RenderTextureViewDesc view_desc;
-  const uint32_t bs = render_target ? 1 : t.info.block_size;
+  // fable2-nx (2026-11-25, the black seams at Bowerstone's kerbs): a block format decoded to plain texels (DXT3A, CTX1:
+  // TextureFormatInfo::decoded_blocks) is made at the guest's size, not rounded up to whole blocks; only a host
+  // block format needs that. Fable 2's terrain blend map is a DXT3A of 891x1023 texels (27 x 31 tiles of 33): made
+  // 892x1024, its normalized coordinates spread over one texel more each way and its vertex fetches (point sampled)
+  // read the next texel, so each layer's mask ended one vertex short of the kerb's step and that row had no
+  // material. The upload already copies a decoded level through a box (alloc_width / alloc_height).
+  const uint32_t bs = render_target || t.info.decoded_blocks ? 1 : t.info.block_size;
   const uint32_t w = scale.Size((t.width + bs - 1) / bs * bs);
   const uint32_t h = scale.Size((t.height + bs - 1) / bs * bs);
   t.extra_levels = 0;
@@ -1072,6 +1108,31 @@ bool SameData(const u32 a[6], const u32 b[6]) {
   return a[1] == b[1] && a[2] == b[2] && (a[5] & kDimensionMask) == (b[5] & kDimensionMask);
 }
 
+// fable2-nx (2026-11-13, the logo flashes): a texture the GPU wrote, read through the _AS_16_16_16_16 twin of its format
+// (8_8_8_8 / 50, 2_10_10_10 / 54, 10_11_11 / 55, 11_11_10 / 56). The twin is the same memory layout, only filtered at 16
+// bits on the console. Fable 2 resolves its 280x180 bloom levels as 2_10_10_10 and samples them as
+// 2_10_10_10_AS_16_16_16_16: without this the resolve's texture was dropped at every fetch and remade from guest memory,
+// which the resolve never wrote (the white frames in the Lionhead logo, "[flash] ... dropped for a fetch of other data").
+// Only for GPU-written textures: its image holds the values (unorm) either format reads.
+u32 BaseOfTwin(u32 format) {
+  switch (format) {
+  case 50: return 6;
+  case 54: return 7;
+  case 55: return 16;
+  case 56: return 17;
+  default: return format;
+  }
+}
+
+bool SameDataOrTwin(const u32 a[6], const u32 b[6]) {
+  if (SameData(a, b))
+    return true;
+  constexpr u32 kFormatBits = 0x3Fu;
+  constexpr u32 kDimensionMask = 0x600u;
+  return ((a[1] ^ b[1]) & ~kFormatBits) == 0 && BaseOfTwin(a[1] & kFormatBits) == BaseOfTwin(b[1] & kFormatBits) &&
+         a[2] == b[2] && (a[5] & kDimensionMask) == (b[5] & kDimensionMask);
+}
+
 // sasrt-nx (2026-10-21, sasrt_renut_texture_keep_on_signs): two descriptions that differ only in the component signs (dword 0
 // bits 2-9), both or neither all signed (the only part of the signs Create uses: AllSigned).
 bool SignsOnly(const u32 a[6], const u32 b[6]) {
@@ -1094,7 +1155,7 @@ HostTexture *ResolvedAlias(u32 texture_va, const TextureFetch &fetch, const u32 
   HostTexture *resolved = it->second;
   if (resolved->guest_va == texture_va || !resolved->texture)
     return nullptr;
-  if (SameData(resolved->desc, desc))
+  if (SameDataOrTwin(resolved->desc, desc))  // fable2-nx: or its _AS_16_16_16_16 twin
     return resolved;
   // blur-nx (2026-11-10, port 76; its key 211: blur_renut_expand_alias): an EXPAND resolve sampled as its FLOAT twin, or
   // the other way (16_EXPAND / 16_FLOAT, 16_16_ / 16_16_FLOAT, 16_16_16_16_ / 16_16_16_16_FLOAT): the same memory, size,
@@ -1758,7 +1819,7 @@ void RefreshLinearLocked(HostTexture &t, const TextureFetch &fetch) {
     const bool watched = g_frame - t.unlock_frame < kUnlockWatchFrames;
     if (t.unlocked) {
       upload(CheckedHash(fetch, t, false));
-    } else if (watched || verify_due) {
+    } else if (watched || verify_due || LockTexturesAlwaysChecked()) {  // port 397: LockTexturesAlwaysChecked
       const uint64_t hash = CheckedHash(fetch, t, false);
       if (hash != t.content_hash) {
         upload(hash);
@@ -2352,7 +2413,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
   // its header only in fields that leave the data alone (the mip range, say)
   // keeps what the resolve wrote.
   if (slot && std::memcmp(slot->desc, desc, sizeof(desc)) != 0 &&
-      !(slot->gpu_written && SameData(slot->desc, desc)) && !SignsOnly(slot->desc, desc)) {  // sasrt-nx: SignsOnly
+      !(slot->gpu_written && SameDataOrTwin(slot->desc, desc)) && !SignsOnly(slot->desc, desc)) {  // sasrt-nx: SignsOnly
     // banjo-nx (2026-10-18, the one-frame colour flashes): a texture only the GPU has the content of, thrown away for a
     // fetch constant that reads the memory otherwise; the new one is filled from guest memory, which the resolve never
     // wrote (zero: green through the game's colour encoding on deko3d; stale on Vulkan).

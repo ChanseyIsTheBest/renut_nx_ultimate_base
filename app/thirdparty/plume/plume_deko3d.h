@@ -162,6 +162,9 @@ namespace plume {
         Deko3DImageAlloc alloc;
         bool ownsMemory = true;
         bool valid = false;
+        // fable2-nx (2026-11-17, Deko3DSetImagePool): the layout's key; a retired image of the same key is reused (its
+        // memory and its DkImage, whose GPU mapping dkImageInitialize made) instead of a new one.
+        uint64_t poolKey[3] = {};
         bool compressed = false;  // sasrt-nx (2026-10-21): made with DkImageFlags_HwCompression
         // renut-ultimate (2026-11-08, Deko3DOptions::depthResolveLazy): a compressed depth target written through
         // depthPendingView and not decompressed since it left the bind point. Decompressed when it next moves to a read
@@ -183,6 +186,12 @@ namespace plume {
         // writes depth or stencil, a clear, a copy, upload, blit or resolve into it), cleared by dkCmdBufResolveDepthValues
         // on it; kept in the order the lists are recorded (the order the GPU runs them).
         mutable bool depthUnresolved = true;
+        // ssasr-nx (2026-11-28, Deko3DRowAlias; ssasr_handover_pingpong): a texture over this one's first rows, owned here
+        // (gone with this texture's memory), and in an alias the texture it is over: sampling an alias marks that one too
+        // (markSampled), so a write to it waits for the alias's reads.
+        mutable std::unique_ptr<Deko3DTexture> rowAlias;
+        mutable uint32_t rowAliasRows = 0;
+        const Deko3DTexture *aliasOf = nullptr;
 
         Deko3DTexture(Deko3DDevice *device, const RenderTextureDesc &desc);
         Deko3DTexture(Deko3DDevice *device) : device(device) {} // swapchain images
@@ -887,6 +896,24 @@ namespace plume {
             DkMemBlock block;
         };
         std::vector<Retired> retired;
+        // fable2-nx (2026-11-17, Deko3DSetImagePool; Fable 2's town: ~10% of the render thread in dkImageInitialize's
+        // GPU mapping ioctl, a resolve destination or render target made again every frame): a retired image, kept with
+        // its memory, its layout and its initialised DkImage. Pending until the GPU has passed it, then ready for a new
+        // texture of the same key. Under retireMutex.
+        struct PooledImage {
+            uint64_t key[3];
+            uint64_t serial;
+            Deko3DImageAlloc alloc;
+            DkImage image;
+            bool compressed;
+        };
+        std::vector<PooledImage> poolPending, poolReady;
+        uint64_t poolReadyBytes = 0;
+        uint64_t poolHits = 0, poolMisses = 0;
+        bool takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed);
+        void retirePooled(const uint64_t key[3], const Deko3DImageAlloc &alloc, const DkImage &image, bool compressed);
+        void trimPoolLocked(uint64_t max_bytes);                    // retireMutex held
+        bool dropImagePool();  // every ready pooled image freed (an allocation failed); whether there was one
         std::atomic<uint64_t> submitSerial{1};
         std::atomic<uint64_t> completedSerial{0};
         static constexpr uint32_t SerialFences = 16;
@@ -994,6 +1021,12 @@ namespace plume {
     };
 
     std::unique_ptr<RenderInterface> CreateDeko3DInterface();
+
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a texture over the first 'rows' rows of 'source' (a 2D colour image,
+    // one level, one layer, single-sampled), with the layout 'source' has for those rows: the same memory, the same bytes.
+    // Owned by 'source' (made once per row count, destroyed with it). Null when the layouts could differ (both heights at
+    // least 256 rows and the same count of 128-row blocks: deko3d's 16-GOB tiles for both, the same pitch).
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows);
 
     // vivapinata-nx (2026-11-12, diagnostic: renut_gpu_profile_counters): a hardware counter (a DkCounter) reported into
     // a query pool's entry 'index' (16 bytes an entry; the report of a counter is its 64-bit value, then the time), and
@@ -1177,6 +1210,8 @@ namespace plume {
     // region at once, for buffers too, instead of a hole in a shared image chunk that only images can use; and the
     // image heap's empty chunks given back on request (a governor).
     void Deko3DSetDedicatedTargets(bool on);
+    // fable2-nx (2026-11-17): retired images reused by new textures of the same layout, up to this many MB kept (0: off).
+    void Deko3DSetImagePoolMb(uint32_t mb);
     uint64_t Deko3DReleaseEmptyImageChunks();
     // sasrt-nx (2026-11-11, the stutter hunt: a dynamic-resolution step made ~33 dedicated blocks in one frame, ~2.5 ms
     // each, and destroyed the old ones two frames later): an emptied dedicated target's block stays, up to this many

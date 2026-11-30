@@ -11,7 +11,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -81,6 +84,60 @@ static size_t GuestHostStackBytes() {
   static const size_t bytes = size_t(REXCVAR_GET(switch_guest_stack_mb)) << 20;
   return bytes;
 }
+
+// gears-nx (2026-11-20): guest threads placed by their entry point. Their names (XThread<id>) change from run to run,
+// so switch_thread_cores cannot name them; their start addresses do not. Each guest thread logs its start address as
+// it starts (to find the one to place: match its name with the profiler's thread lines of the same run) and takes the
+// mask listed for it here, set by the thread itself (no svcSetThreadCoreMask on another thread: port 103). A mask with
+// core 3 (the system's core) is taken only by a thread at the game threads' 0x3B or lower (a larger number).
+REXCVAR_DEFINE_STRING(guest_thread_entry_cores, "", "Threading",
+                      "Host core masks for guest threads by their entry point, taken as each starts: a comma-separated "
+                      "list of ADDRESS=MASK in hex (bits 0-3 = cores 0-3, within the process's; the highest core "
+                      "preferred). Example: \"829D1000=0xF\". Empty: no change")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+#if REX_PLATFORM_SWITCH
+namespace {
+struct EntryCores {
+  uint32_t address;
+  uint32_t mask;
+};
+const std::vector<EntryCores>& GuestEntryCores() {
+  static const std::vector<EntryCores> table = [] {
+    std::vector<EntryCores> t;
+    const std::string spec = REXCVAR_GET(guest_thread_entry_cores);
+    size_t at = 0;
+    while (at < spec.size()) {
+      size_t end = spec.find(',', at);
+      if (end == std::string::npos) end = spec.size();
+      const std::string item = spec.substr(at, end - at);
+      const size_t eq = item.find('=');
+      if (eq != std::string::npos) {
+        const uint32_t address = uint32_t(std::strtoul(item.substr(0, eq).c_str(), nullptr, 16));
+        const uint32_t mask = uint32_t(std::strtoul(item.substr(eq + 1).c_str(), nullptr, 16)) & 0xF;
+        if (address && mask) t.push_back({address, mask});
+      }
+      at = end + 1;
+    }
+    return t;
+  }();
+  return table;
+}
+void PlaceGuestThreadByEntry(const std::string& name, uint32_t entry) {
+  uint32_t mask = 0;
+  for (const EntryCores& e : GuestEntryCores())
+    if (e.address == entry) mask = e.mask;
+  if (!mask) {
+    REXLOG_INFO("[threads] guest thread {} starts at {:08X}", name, entry);
+    return;
+  }
+  const int priority = RexSwitchCurrentThreadPriority();
+  const int preferred = 31 - __builtin_clz(mask);
+  const bool ok = (!(mask & 0x8) || priority >= 0x3B) && RexSwitchSetCurrentThreadCores(preferred, mask);
+  REXLOG_INFO("[threads] guest thread {} starts at {:08X}: cores {:#x} preferring {} {} (priority {:#x}; "
+              "guest_thread_entry_cores)", name, entry, mask, preferred, ok ? "taken" : "not taken", priority);
+}
+}  // namespace
+#endif
 
 #if REX_PLATFORM_SWITCH
 namespace {
@@ -536,12 +593,17 @@ X_STATUS XThread::Create() {
   thread_ = rex::thread::Thread::Create(params, [this]() {
     rex::initialize_seh_thread();
 #if REX_PLATFORM_SWITCH
-    RexSwitchSetCurrentThreadPriority(SwitchPriorityFor(guest_thread_, thread_name_));
+    std::string initial_name;
+    {
+      std::lock_guard<std::mutex> lock(thread_lock_);
+      initial_name = thread_name_;
+    }
+    RexSwitchSetCurrentThreadPriority(SwitchPriorityFor(guest_thread_, initial_name));
     // banjo-nx (2026-10-27): with four cores granted, the audio threads go to the system core (NetherSX2_nx's
     // layout: threading_switch.h, banjo_system_core), at the same priority (0x2B; the output thread is above them).
     // (The XMA Decoder only with banjo_system_core_xma: the first four-core console run had core 3 full.)
-    if (!guest_thread_ && (std::string_view(thread_name_).starts_with("Audio Worker") ||
-                           (std::string_view(thread_name_).starts_with("XMA Decoder") && RexSwitchSystemCoreXma()))) {
+    if (!guest_thread_ && (std::string_view(initial_name).starts_with("Audio Worker") ||
+                           (std::string_view(initial_name).starts_with("XMA Decoder") && RexSwitchSystemCoreXma()))) {
       (void)RexSwitchMoveCurrentThreadToSystemCore(REX_SWITCH_PRIO_AUDIO);
     }
     // banjo-nx (2026-10-20, from sa2-nx): known to the pthread layer by its kernel handle, so another thread can set its cores
@@ -568,10 +630,15 @@ X_STATUS XThread::Create() {
     // Set thread ID override. This is used by logging.
     rex::thread::set_current_thread_id(handle());
 
+    std::string active_name;
+    {
+      std::lock_guard<std::mutex> lock(thread_lock_);
+      active_name = thread_name_;
+    }
     // Set name immediately, if we have one.
-    thread_->set_name(thread_name_);
+    thread_->set_name(active_name);
 
-    PROFILE_THREAD_ENTER(thread_name_.c_str());
+    PROFILE_THREAD_ENTER(active_name.c_str());
     PROFILE_THREAD_CREATED();
 
     // Execute user code.
@@ -761,6 +828,9 @@ void XThread::Execute() {
     return;
   }
 
+#if REX_PLATFORM_SWITCH
+  if (guest_thread_) PlaceGuestThreadByEntry(thread_name_, creation_params_.start_address);  // gears-nx (2026-11-20)
+#endif
   auto* ctx = thread_state_->context();
   uint8_t* base = memory->virtual_membase();
 
@@ -1209,6 +1279,10 @@ void ApplyGuestCoreLayoutAtWait() {
 #endif
 }
 
+#if REX_PLATFORM_SWITCH
+extern "C" thread_local bool g_rex_yield_backoff_exempt;
+#endif
+
 X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable, uint64_t interval) {
   ApplyGuestCoreLayoutAtWait();  // dishonored-nx (sa2-nx's; port 103)
   int64_t timeout_ticks = interval;
@@ -1238,7 +1312,13 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable, uint64_t in
     }
   } else {
     if (timeout_ms == 0) {
-      if (priority_ <= rex::thread::ThreadPriority::kBelowNormal) {
+#if REX_PLATFORM_SWITCH
+      const bool sleep_low_prio =
+          priority_ <= rex::thread::ThreadPriority::kBelowNormal && !g_rex_yield_backoff_exempt;
+#else
+      const bool sleep_low_prio = priority_ <= rex::thread::ThreadPriority::kBelowNormal;
+#endif
+      if (sleep_low_prio) {
         rex::thread::Sleep(std::chrono::microseconds(100));
       } else {
         rex::thread::MaybeYield();
@@ -1610,10 +1690,15 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state, stream::ByteStre
       rex::thread::set_current_thread_id(thread->handle());
       runtime::ThreadState::Bind(thread->thread_state_.get());
 
+      std::string active_name;
+      {
+        std::lock_guard<std::mutex> lock(thread->thread_lock_);
+        active_name = thread->thread_name_;
+      }
       // Set name immediately, if we have one.
-      thread->thread_->set_name(thread->name());
+      thread->thread_->set_name(active_name);
 
-      PROFILE_THREAD_ENTER(thread->name().c_str());
+      PROFILE_THREAD_ENTER(active_name.c_str());
 
       current_xthread_tls_ = thread;
 

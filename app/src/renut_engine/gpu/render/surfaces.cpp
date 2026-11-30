@@ -43,6 +43,12 @@
 // Port 174 (from rehatched-nx): see CapturedHeaderVa. Accuracy, so off by default; a game that re-points headers turns it
 // on in its toml, with banjo_renut_chain_reuse and banjo_deko3d_scanout_handover off (both read the live header:
 // rehatched-nx turned them off for Angry Birds).
+// Port 395 (Gears-NX): see MakeUiTarget.
+REXCVAR_DEFINE_BOOL(renut_ui_target_keep, true, "Banjo/Renut",
+                    "The UI target (the HUD drawn at the display's resolution) kept across the composite target's new "
+                    "images while its size, format and samples match (Gears-NX: one made a frame in its cutscenes). "
+                    "false: made again for a new image, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_all_surface_headers, false, "Banjo/Renut",
                     "From rehatched-nx: the header of every bound surface (not only those on the stack, "
                     "blur_renut_stack_surface_headers) is kept as the game bound it, with each draw, clear and resolve, "
@@ -257,6 +263,7 @@ void RetireTarget(HostSurface &surface) {
   if (surface.handed)  // kameo-nx (2026-11-03): colour targets too (banjo_deko3d_color_handover)
     DepthHandOverBeforeRetireLocked(&surface);  // banjo-nx (2026-10-19, banjo_deko3d_depth_handover)
   FreeDepthViews(surface.handover_views);
+  FreeDepthViews(surface.handover_row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   surface.stencil_used = false;
   ++g_surface_epoch;
   ForgetFramebuffers(&surface);
@@ -1495,6 +1502,8 @@ int g_stack_header_mode = 0;
   return g_stack_header_mode;
 }
 
+int StackHeaderModeNow() { return g_stack_header_mode ? g_stack_header_mode : LatchStackHeaderMode(); }
+
 void CaptureStackHeaders(const u8 *device, StackHeaderSet &out) {
   out.count = 0;
   if (::ssasr::host50::On(17) && device) {
@@ -1667,13 +1676,23 @@ bool ConsoleDocked() {
 namespace {
 
 // The UI target 'u' for 'scene' (colour or depth): kept while it fits, made again otherwise.
+// Port 395 (Gears-NX, 2026-11-22; renut_ui_target_keep): the colour hand-over gives the composite's target a new image
+// at each whole clear (a new generation every frame in Gears' 522-line cutscenes: 503 UI targets made in some shots,
+// one a frame), and the UI target, written whole from the scene at every composite, only has to match its size,
+// format and samples: kept across the scene's generations and objects. false: made again for a new one, as before.
+bool UiTargetKeepOn() {
+  static const bool on = REXCVAR_GET(renut_ui_target_keep);
+  return on;
+}
 HostSurface *MakeUiTarget(UiTarget &u, HostSurface *scene) {
   if (!scene || !scene->texture)
     return nullptr;
   HostSurface *ui = u.surface.get();
-  if (ui && ui->texture && u.scene == scene && u.scene_generation == scene->generation &&
+  if (ui && ui->texture && (UiTargetKeepOn() || (u.scene == scene && u.scene_generation == scene->generation)) &&
       ui->scale == g_ui_scale && ui->width == scene->width && ui->height == scene->height &&
       ui->format == scene->format && ui->samples == scene->samples) {
+    u.scene = scene;  // port 395: now for this scene and generation
+    u.scene_generation = scene->generation;
     ui->size_word = scene->size_word;
     ui->info_word = scene->info_word;
     ui->format_word = scene->format_word;
@@ -2050,6 +2069,7 @@ void SwapDepthImageLocked(HostSurface &surface, DepthImage &image) {
   static const bool dirty_rect = REXCVAR_QUERY(bool, asura_shadow_dirty_rect);  // asura-nx (draw.cpp)
   if (dirty_rect)
     surface.depth_dirty_tracked = false;
+  std::swap(surface.handover_row_views, image.row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   image.host_width = surface.scale.Size(surface.width);
   image.host_height = surface.scale.Size(surface.height);
   image.format = surface.format;
@@ -2097,6 +2117,7 @@ void RetireDepthImageLocked(DepthImage &image) {
     }
   }
   FreeDepthViews(image.views);
+  FreeDepthViews(image.row_views);  // ssasr-nx (2026-11-28, ssasr_handover_pingpong)
   if (image.sample_slot != UINT32_MAX && image.sample_slot != kInvalidDescriptor)
     Video::FreeTextureSlotLocked(image.sample_slot);
   image.sample_slot = UINT32_MAX;

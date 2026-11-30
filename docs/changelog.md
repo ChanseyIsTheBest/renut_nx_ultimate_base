@@ -486,3 +486,19 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   and audio-channel censuses; step 7 decides from its numbers.
 - Port 393: the rebasing prompt's first census run takes the other censuses too; the indirect call census a file a
   scene in both prompts.
+- Port 394 (ssasr-nx's 1.0.0 commits): triangle lists past their vertex fetch range cut as the 360 leaves them (hardened
+  to a dead suffix), small resolves the CPU reads written back to guest memory, a brightness option, a configure-time
+  toml check; the post chain's ping-pong and N60/N61 off.
+- Port 395 (Gears-NX): real occlusion queries (off, with a port's Issue hook), a faster start (the GPU profile on a
+  thread, the pipeline list in one read, the XEX's crypto on the CPU's instructions), ReverseNX-RT's saved mode, the UI
+  target kept, PC Vulkan uploads, threads placed by entry point, SDK hooks for ports.
+- Port 396 (Fable 2 NX's SDK fixes): a null IO completion wait, reference leaks, TOML strings and saved keys in the
+  settings file, DbgBreakPoint as on a retail console, a real crash instead of a hang, the Renut-off fallback's
+  registers, the emulated GPU's ring, setjmp / longjmp in the dead-store pass; allocation failure lines.
+- Port 397 (Fable 2 NX's renderer): upload-chunk guards against GPU faults, fewer export shader compiles, the
+  _AS_16_16_16_16 twins, DXT3A sizes, more scratch, known-taken jumps off the state machine, the deko3d image pool,
+  lock-driven textures checked at every bind.
+- Port 398 (tekken6-nx): a codegen miscompile in loop_locals.py, SignalObjectAndWait's Alertable from the right
+  register, the message box with the controller.
+- Port 399 (sleeping-dogs-nx 1.0.3): a NaN-safe stereo fold, preferred cores, a thread-name race, the guest backtrace
+  in crash reports, mismatched title updates rejected.

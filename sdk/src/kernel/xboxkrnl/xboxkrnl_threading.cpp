@@ -982,10 +982,21 @@ u32 NtWaitForMultipleObjectsEx_entry(u32 count, mapped_u32 handles, u32 wait_typ
                                       timeout_ptr ? &timeout : nullptr);
 }
 
-u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 alertable,
-                                           u32 r6, mapped_u64 timeout_ptr) {
+// Port 398 (tekken6-nx v1.0.1, xsaja/tekken6-nx, GPL-3.0; kernel_sigwait_alertable_r6): the arguments are
+// (SignalHandle r3, WaitHandle r4, WaitMode r5, Alertable r6, Timeout r7), as NtWaitForSingleObjectEx's (handle,
+// wait_mode, alertable, timeout) with the signal handle in front. r5 (WaitMode, 1 in the games' calls) was taken as
+// Alertable, so every SignalObjectAndWait waited alertable (in slices, and could return USER_APC).
+REXCVAR_DEFINE_BOOL(kernel_sigwait_alertable_r6, true, "Kernel",
+                    "NtSignalAndWaitForSingleObjectEx takes Alertable from r6, its 4th argument (r5 is WaitMode), as "
+                    "the 360 does (tekken6-nx). false: r5 taken as Alertable, as before (every SignalObjectAndWait "
+                    "alertable)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 r5_wait_mode,
+                                           u32 r6_alertable, mapped_u64 timeout_ptr) {
   rex::kernel::RunGuestBlockHook();  // ssasr-nx (the thread batch F3): a held draw run published first
   X_STATUS result = X_STATUS_SUCCESS;
+  static const bool alertable_from_r6 = REXCVAR_GET(kernel_sigwait_alertable_r6);  // port 398
+  const u32 alertable = alertable_from_r6 ? r6_alertable : r5_wait_mode;
 
   auto signal_object = REX_KERNEL_OBJECTS()->LookupObject<XObject>(signal_handle);
   auto wait_object = REX_KERNEL_OBJECTS()->LookupObject<XObject>(wait_handle);

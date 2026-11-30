@@ -436,6 +436,12 @@ REXCVAR_DEFINE_BOOL(sasrt_image_best_fit, true, "SASRT/GPU",
                     "An image goes to the smallest free range it fits among the image heap's shared chunks (the first "
                     "that fit before): fewer holes, and chunks that empty go back to the GPU region")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// fable2-nx (2026-11-17, Fable 2's town: ~10% of the render thread making textures, most of it dkImageInitialize's GPU
+// mapping ioctl, for resolve destinations and render targets made again every frame): plume_deko3d.h, Deko3DSetImagePoolMb.
+REXCVAR_DEFINE_INT32(renut_deko3d_image_pool_mb, 64, "Banjo/Renut",
+                     "Retired GPU images kept (up to this many MB) and reused by new textures of the same layout, "
+                     "instead of new memory and a new GPU mapping each time (Fable 2 NX: ~10% of its render thread); trimmed to "
+                     "0 while the heap is short; 0 = off");
 // blur-nx (2026-11-18, for 1 % lows, every port): plume_deko3d.h, Deko3DSetImageSpareChunk.
 REXCVAR_DEFINE_BOOL(blur_renut_image_spare_chunk, true, "SASRT/GPU",
                     "The image heap keeps one empty 32 MB chunk ready, made ahead on a thread of its own (the uam "
@@ -740,6 +746,7 @@ void ApplyPlume() {
   plume::g_deko3dOptions.preciseStencilWrite = REXCVAR_GET(sasrt_gpu_precise_stencil_write);
   plume::g_deko3dOptions.expSphStoreBits = uint32_t(REXCVAR_GET(sasrt_gpu_exp_sph_no_global_store));  // an experiment
   plume::Deko3DSetDedicatedTargets(REXCVAR_GET(sasrt_dedicated_targets));  // sasrt-nx (2026-11-09; port 58)
+  plume::Deko3DSetImagePoolMb(REXCVAR_GET(renut_deko3d_image_pool_mb) > 0 ? uint32_t(REXCVAR_GET(renut_deko3d_image_pool_mb)) : 0u);  // fable2-nx (2026-11-17)
   plume::Deko3DSetTargetBlockCacheMb(uint32_t(REXCVAR_GET(sasrt_target_block_cache_mb)));  // sasrt-nx (2026-11-11)
   plume::Deko3DSetRegionBestFit(REXCVAR_GET(sasrt_region_best_fit));      // sasrt-nx (2026-11-09 night; port 58)
   // sasrt-nx 1.0.1 (2026-11-24, sasrt_region_cpu_reserve_mb; banjo_renut_tuning.cpp): the room the region leaves newlib

@@ -85,6 +85,12 @@ extern "C" char *fake_heap_end;  // banjo-nx (2026-10-28): libnx: the end of the
 #endif
 #endif
 
+// Port 395 (Gears-NX, 2026-11-27): LoadList reads the file whole (a 7.7 MB list read a byte at a time through
+// istreambuf_iterator held its console start about 1.5 s before the window's first frame).
+REXCVAR_DEFINE_BOOL(renut_pipeline_list_read_whole, true, "Nuts&Bolts/Graphics",
+                    "The pipeline list read in one read (Gears-NX: 1.5 s off a 7.7 MB list's start on the console). "
+                    "false: a byte at a time, as before; the same bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(renut_pipeline_list, "pipeline_list.bin", "Nuts&Bolts/Graphics",
                       "The pipelines the renderer has built, which it builds ahead of use at the "
                       "next start (delete it to start over)");
@@ -1041,7 +1047,19 @@ std::vector<std::unique_ptr<Job>> LoadList() {
   std::ifstream in(path, std::ios::binary);
   if (!in)
     return jobs;
-  const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  std::vector<char> bytes;
+  if (REXCVAR_GET(renut_pipeline_list_read_whole)) {  // port 395 (Gears-NX): one read
+    in.seekg(0, std::ios::end);
+    const std::streamoff length = in.tellg();
+    in.seekg(0, std::ios::beg);
+    if (length > 0) {
+      bytes.resize(size_t(length));
+      if (!in.read(bytes.data(), std::streamsize(bytes.size())))
+        bytes.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));  // (a short read: what came, as before)
+    }
+  } else {
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
   in.close();
   ListHeader header{};
   if (bytes.size() >= sizeof(header))

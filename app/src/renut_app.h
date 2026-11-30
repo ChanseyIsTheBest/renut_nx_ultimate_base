@@ -46,12 +46,17 @@ void Enable();  // blur-nx (2026-11-17, #220; renut-ultimate port 151): src/blur
 #endif
 #include <rex/ui/window.h>
 //#include <rex/discord_rpc.h>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <thread>
 
 REXCVAR_DECLARE(bool, banjo_show_fps);  // banjo-nx (2026-10-21): profiler/profiler.cpp
+REXCVAR_DECLARE(bool, switch_apm_on_thread);  // port 395 (Gears-NX): main.cpp
+REXCVAR_DECLARE(bool, banjo_diag_runtime_census);  // cpu/banjo_codegen_checks.cpp
 // S4ep2-XBLA-nx (s4ep2_frame_capture, s4ep2_capture_combo): the frame captures' request (render/draw.cpp) and the
 // Switch input driver's L3 + R3 hook (sdk/src/input/switch/switch_input_driver.cpp).
 namespace renut::gpu {
@@ -204,7 +209,13 @@ public:
         // (rex_stderr.log) and requests nothing when docked.
         if (banjo::EnhancementActive(banjo::EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_boost))) {
             RexSwitchApmRequestGpuMhz(460);
-            RexSwitchApmApply();
+            // Port 395 (Gears-NX, 2026-11-27): on a thread of its own (switch_apm_on_thread): its StillMemoryDuring poll
+            // held the start about 1.5 s before the window was made. Joined at OnShutdown (std::thread::detach throws
+            // ENOSYS on the Switch).
+            if (REXCVAR_GET(switch_apm_on_thread))
+                apm_thread_ = std::thread([] { RexSwitchApmApply(); });
+            else
+                RexSwitchApmApply();
         }
 #endif
 #if BANJO_RENUT_RENDERER
@@ -276,6 +287,24 @@ public:
 #endif
         // The PGO-instrumented build (BANJO_PGO=generate) saves its counts to pgo/ every 2 minutes (nothing otherwise).
         banjo::pgo::Start();
+        // Port 395 (Gears-NX): the runtime census's "[census]" lines come with Renut's 10 s line, which the emulated GPU
+        // (banjo_renderer = "emulated") never runs: with Renut off and banjo_diag_runtime_census on, a thread of its own
+        // reports them every 10 s (CG-13's census of a game on the emulated GPU).
+        bool renut_active = false;
+#if BANJO_RENUT_RENDERER
+        renut_active = banjo::renut_gpu::Active();
+#endif
+        if (!renut_active && REXCVAR_GET(banjo_diag_runtime_census)) {
+            census_reporter_ = std::thread([this] {
+                auto next = std::chrono::steady_clock::now();
+                while (!census_stop_.load(std::memory_order_relaxed)) {
+                    next += std::chrono::seconds(10);
+                    while (!census_stop_.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < next)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    if (!census_stop_.load(std::memory_order_relaxed)) banjo::CodegenChecksReport(10);
+                }
+            });
+        }
     }
 
     // The PGO-instrumented build saves its counts when the game loses focus (HOME menu): it may be closed from there.
@@ -294,6 +323,10 @@ public:
         game_menu_.reset();
         profiler_dialog_.reset();
         fps_dialog_.reset();
+        // Port 395 (Gears-NX): the census reporter and the APM thread (both empty unless started).
+        census_stop_.store(true, std::memory_order_relaxed);
+        if (census_reporter_.joinable()) census_reporter_.join();
+        if (apm_thread_.joinable()) apm_thread_.join();
 #if !REX_PLATFORM_SWITCH
         mnk_dialog_.reset();
 #endif
@@ -373,4 +406,7 @@ private:
     std::unique_ptr<FpsOverlayDialog> fps_dialog_;
     std::unique_ptr<ProfilerOverlayDialog> profiler_dialog_;
     std::unique_ptr<blur::GameMenuDialog> game_menu_;  // blur-nx (2026-11-18)
+    std::thread census_reporter_;  // port 395 (Gears-NX): the census under the emulated GPU (OnPostSetup)
+    std::thread apm_thread_;       // port 395 (Gears-NX): the handheld GPU profile (OnPreSetup)
+    std::atomic<bool> census_stop_{false};
 };

@@ -153,6 +153,7 @@ namespace plume {
     // Deko3DSetDedicatedTargets.
     static Deko3DDevice *g_imageDevice = nullptr;
     static std::atomic<bool> g_dedicatedTargets{true};
+    static std::atomic<uint32_t> g_imagePoolMb{64};  // fable2-nx (2026-11-17): Deko3DSetImagePoolMb
     // banjo-nx (2026-11-20, Deko3DHurryCompiles): threads waiting for a pipeline a background thread builds; while any
     // does, the blocking compiles skip the compile rest (banjo_deko3d_background_compile_share).
     static std::atomic<int> g_compileHurry{0};
@@ -802,7 +803,21 @@ namespace plume {
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout);
         // sasrt-nx (2026-11-09, Deko3DSetDedicatedTargets; port 58): a render or depth target of 1 MB or more in its own chunk.
         const bool dedicated = render && size >= (uint64_t(1) << 20) && g_dedicatedTargets.load(std::memory_order_relaxed);
-        if (size > 0xFFFFFFFFull || !device->imageAlloc(uint32_t(size), alignment, alloc, dedicated)) {
+        // fable2-nx (2026-11-17, Deko3DSetImagePoolMb): the layout's key (what dkImageLayoutInitialize was given, after
+        // tileSizeFix) and the memory's kind; a ready pooled image of the same key is this texture, as made before.
+        poolKey[0] = uint64_t(m.type) | uint64_t(m.format) << 8 | uint64_t(m.msMode) << 16 | uint64_t(m.mipLevels) << 24 |
+                     uint64_t(m.flags) << 32 | uint64_t(dedicated) << 63;
+        poolKey[1] = uint64_t(m.dimensions[0]) | uint64_t(m.dimensions[1]) << 32;
+        poolKey[2] = uint64_t(m.dimensions[2]) | uint64_t(m.pitchStride) << 32;  // pitchStride: a union with tileSize
+        if (g_imagePoolMb.load(std::memory_order_relaxed) && size <= 0xFFFFFFFFull &&
+            device->takePooledImage(poolKey, alloc, image, compressed)) {
+            g_deko3dStats.imageBytes += alloc.size;
+            valid = true;
+            return;
+        }
+        if (size > 0xFFFFFFFFull || (!device->imageAlloc(uint32_t(size), alignment, alloc, dedicated) &&
+                                     !(device->dropImagePool() &&
+                                       device->imageAlloc(uint32_t(size), alignment, alloc, dedicated)))) {
             g_memoryEmergency.store(true, std::memory_order_relaxed);  // sasrt-nx (2026-11-09 night; port 58)
             logf("texture %ux%ux%u format %d: no memory for %" PRIu64 " bytes", desc.width, desc.height, desc.depth,
                  int(desc.format), size);
@@ -817,8 +832,77 @@ namespace plume {
         Deko3DBeforeDestroy();  // banjo-nx (2026-11-21, the core-3 command stage)
         if (valid && ownsMemory) {
             g_deko3dStats.imageBytes -= alloc.size;
-            device->retire(alloc, nullptr);
+            if (g_imagePoolMb.load(std::memory_order_relaxed) && alloc.chunk >= 0 && poolKey[0])
+                device->retirePooled(poolKey, alloc, image, compressed);
+            else
+                device->retire(alloc, nullptr);
         }
+    }
+
+    // ssasr-nx (2026-11-28, ssasr_handover_pingpong): see plume_deko3d.h. The layout maker as the constructor fills it for
+    // a 2D single-sampled colour image of one level, at the alias's height; the image over the source's memory block and
+    // offset. deko3d lays a block-linear image out in blocks of 16 GOBs (128 rows) for both heights here (tileSizeFix leaves
+    // either alone: neither image is short enough to shrink its tiles), so row r of the alias is row r of the source.
+    RenderTexture *Deko3DRowAlias(const RenderTexture *source, uint32_t rows) {
+        const auto *src = static_cast<const Deko3DTexture *>(source);
+        if (!src || !src->valid || src->aliasOf || src->type != DkImageType_2D)
+            return nullptr;
+        const RenderTextureDesc &d = src->desc;
+        if ((d.flags & RenderTextureFlag::DEPTH_TARGET) || d.multisampling.sampleCount > RenderSampleCount::COUNT_1 ||
+            d.mipLevels > 1 || d.arraySize > 1 || rows >= d.height)
+            return nullptr;
+        if (src->rowAlias && src->rowAliasRows == rows)
+            return src->rowAlias.get();
+        if (rows < 256 || (rows + 127) / 128 != (d.height + 127) / 128)
+            return nullptr;
+        auto maker = [&](uint32_t height, DkImageLayout &layout) {
+            DkImageLayoutMaker m;
+            dkImageLayoutMakerDefaults(&m, src->device->dk);
+            m.type = DkImageType_2D;
+            m.format = src->format;
+            m.msMode = DkMsMode_1x;
+            m.dimensions[0] = std::max<uint32_t>(d.width, 1);
+            m.dimensions[1] = height;
+            m.dimensions[2] = 0;
+            m.mipLevels = 1;
+            uint32_t flags = 0;
+            if (d.flags & RenderTextureFlag::RENDER_TARGET) {
+                flags |= DkImageFlags_UsageRender;
+                if (src->compressed)
+                    flags |= DkImageFlags_HwCompression;
+            }
+            if (d.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+                flags |= DkImageFlags_UsageLoadStore;
+            if (canUse2DEngine(src->format))
+                flags |= DkImageFlags_Usage2DEngine;
+            m.flags = flags;
+            tileSizeFix(m, height);
+            dkImageLayoutInitialize(&layout, &m);
+            return m.flags & DkImageFlags_CustomTileSize;
+        };
+        DkImageLayout whole{}, part{};
+        // Neither height may have had its tiles shrunk (the same 16-GOB tiles), and the alias may not reach past the source.
+        if (maker(d.height, whole) || maker(rows, part))
+            return nullptr;
+        if (dkImageLayoutGetSize(&whole) != dkImageLayoutGetSize(&src->layout) ||
+            dkImageLayoutGetAlignment(&whole) != dkImageLayoutGetAlignment(&src->layout) ||
+            dkImageLayoutGetSize(&part) > dkImageLayoutGetSize(&whole) ||
+            dkImageLayoutGetAlignment(&part) != dkImageLayoutGetAlignment(&whole))
+            return nullptr;
+        auto t = std::make_unique<Deko3DTexture>(src->device);
+        t->desc = d;
+        t->desc.height = rows;
+        t->layout = part;
+        t->format = src->format;
+        t->type = DkImageType_2D;
+        t->ownsMemory = false;
+        t->compressed = src->compressed;
+        t->aliasOf = src;
+        dkImageInitialize(&t->image, &t->layout, src->alloc.block, src->alloc.offset);
+        t->valid = true;
+        src->rowAlias = std::move(t);
+        src->rowAliasRows = rows;
+        return src->rowAlias.get();
     }
 
     DkImageView Deko3DTexture::defaultView() const {
@@ -1121,6 +1205,7 @@ namespace plume {
     }
 
     void Deko3DSetDedicatedTargets(bool on) { g_dedicatedTargets.store(on, std::memory_order_relaxed); }
+    void Deko3DSetImagePoolMb(uint32_t mb) { g_imagePoolMb.store(mb, std::memory_order_relaxed); }
 
     // sasrt-nx (2026-11-11, Deko3DSetTargetBlockCacheMb)
     static std::atomic<uint64_t> g_targetCacheCap{0};
@@ -1253,7 +1338,9 @@ namespace plume {
         qm.flushThreshold = qm.commandMemorySize / 8;
         // Scratch (local) memory per warp: Renut's biggest vertex shaders need 32 KB (uam's DKSH headers; 81 of the 4,881
         // need some), variants maybe more: 64 KB a warp (about 8 MB for the GPU's warps).
-        qm.perWarpScratchMemorySize = 64u << 10;
+        // fable2-nx (2026-11-11): 128 KB; Fable 2's biggest mesh vertex shader (vs_C6F41EDC5FB1189C) needed 96,256
+        // bytes and was not loaded ("needs 96256 bytes of scratch a warp, the queue has 65536").
+        qm.perWarpScratchMemorySize = 128u << 10;
         perWarpScratch = qm.perWarpScratchMemorySize;
         queue = dkQueueCreate(&qm);
         if (!queue) {
@@ -1882,6 +1969,62 @@ namespace plume {
         retired.push_back({submitSerial.load(std::memory_order_acquire), image, block});
     }
 
+    // fable2-nx (2026-11-17, Deko3DSetImagePoolMb).
+    bool Deko3DDevice::takePooledImage(const uint64_t key[3], Deko3DImageAlloc &alloc, DkImage &image, bool &compressed) {
+        std::lock_guard<std::mutex> lock(retireMutex);
+        for (size_t i = poolReady.size(); i-- > 0;) {
+            PooledImage &p = poolReady[i];
+            if (p.key[0] == key[0] && p.key[1] == key[1] && p.key[2] == key[2]) {
+                alloc = p.alloc;
+                image = p.image;
+                compressed = p.compressed;
+                poolReadyBytes -= p.alloc.size;
+                poolReady.erase(poolReady.begin() + ptrdiff_t(i));
+                ++poolHits;
+                return true;
+            }
+        }
+        ++poolMisses;
+        if (((poolHits + poolMisses) & 1023) == 0)
+            logf("image pool (Deko3DSetImagePoolMb): %llu textures from the pool, %llu made; %zu ready (%llu KB), %zu "
+                 "waiting for the GPU", (unsigned long long)poolHits, (unsigned long long)poolMisses, poolReady.size(),
+                 (unsigned long long)(poolReadyBytes >> 10), poolPending.size());
+        return false;
+    }
+
+    void Deko3DDevice::retirePooled(const uint64_t key[3], const Deko3DImageAlloc &alloc, const DkImage &image,
+                                    bool compressed) {
+        std::lock_guard<std::mutex> lock(retireMutex);
+        PooledImage p;
+        std::memcpy(p.key, key, sizeof(p.key));
+        p.serial = submitSerial.load(std::memory_order_acquire);
+        p.alloc = alloc;
+        p.image = image;
+        p.compressed = compressed;
+        poolPending.push_back(p);
+    }
+
+    void Deko3DDevice::trimPoolLocked(uint64_t max_bytes) {
+        size_t drop = 0;  // the oldest first
+        while (drop < poolReady.size() && poolReadyBytes > max_bytes) {
+            poolReadyBytes -= poolReady[drop].alloc.size;
+            retired.push_back({0, poolReady[drop].alloc, nullptr});  // serial 0: freed by the next collectRetired
+            ++drop;
+        }
+        poolReady.erase(poolReady.begin(), poolReady.begin() + ptrdiff_t(drop));
+    }
+
+    bool Deko3DDevice::dropImagePool() {
+        {
+            std::lock_guard<std::mutex> lock(retireMutex);
+            if (poolReady.empty())
+                return false;
+            trimPoolLocked(0);
+        }
+        collectRetired();
+        return true;
+    }
+
     void Deko3DDevice::noteSubmission() {
         // A fence per submission serial (16 in a ring): what was retired before a submission is freed once its fence
         // signalled.
@@ -1908,6 +2051,24 @@ namespace plume {
                 done = std::max(done, serialFenceValue[i]);
         }
         completedSerial.store(done);
+        // fable2-nx (2026-11-17, Deko3DSetImagePoolMb): pooled images the GPU has passed become ready; the pool keeps
+        // at most its size (and nothing while the heap's room is short), the rest freed below as retired memory.
+        if (!poolPending.empty()) {
+            size_t still = 0;
+            for (size_t i = 0; i < poolPending.size(); i++) {
+                if (poolPending[i].serial <= done) {
+                    poolReadyBytes += poolPending[i].alloc.size;
+                    poolReady.push_back(poolPending[i]);
+                } else {
+                    poolPending[still++] = poolPending[i];
+                }
+            }
+            poolPending.resize(still);
+        }
+        if (!poolReady.empty()) {
+            const uint64_t cap = heapRoomShort() ? 0 : uint64_t(g_imagePoolMb.load(std::memory_order_relaxed)) << 20;
+            trimPoolLocked(cap);
+        }
         size_t kept = 0;
         for (size_t i = 0; i < retired.size(); i++) {
             Retired &r = retired[i];

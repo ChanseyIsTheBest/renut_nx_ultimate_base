@@ -544,5 +544,7 @@ void EndExport(Device device, u32 index, u32 resource, u32 flags);
 // physical address as GetData forms it from a pointer of the query.
 u32 QueryBlockPhysical(u32 pointer);
 bool AnswerOcclusionQuery(u32 query);
+// Port 395 (Gears-NX, renut_occlusion_real): a port's D3DQuery_Issue hook (d3d/hooks/state.cpp RENUT_D3DQUERY_ISSUE_HOOK).
+void NoteOcclusionIssue(u32 query, u32 flags);
 
 }  // namespace renut::gpu::native

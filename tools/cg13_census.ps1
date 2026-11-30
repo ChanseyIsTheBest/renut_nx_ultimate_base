@@ -71,5 +71,10 @@ Write-Output (("Verdict: {0} of {1} windows met denormals (at most {2} regions a
               "zero or a replay's simulation is not. If one matters, build the Switch folder with " +
               "-DBLUR_FPCR_ONE_MODE=OFF (docs/building.md) and retrain the PGO profile.") -f
               $hit, $windows, $maxRegions, $maxCold)
-& python -B (Join-Path $PSScriptRoot "census_sites.py") $log --denormal --top $Top
+# gears-nx: `python` where it is on PATH, the py launcher otherwise (this PC has only py.exe).
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  & python -B (Join-Path $PSScriptRoot "census_sites.py") $log --denormal --top $Top
+} else {
+  & py -3 -B (Join-Path $PSScriptRoot "census_sites.py") $log --denormal --top $Top
+}
 exit 2
