@@ -77,8 +77,22 @@ REXCVAR_DEFINE_BOOL(renut_two_component_swizzle, true, "Renut",
                     "A two-component texture (8_8, 16_16, 16_16_FLOAT, 32_32_FLOAT, DXN) fetched in Z or W reads its "
                     "second component there, as the Xbox 360 does (RGGG). false: 0 and 1 from the host view, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 482 (2026-12-02; sleeping-dogs-nx v1.0.5, 13ecffb8, its Dynamic Resolution texture flicker fix). Exact: a cache
+// answer is reused only for the ratio it was made at.
+REXCVAR_DEFINE_BOOL(sd_renut_scale_ratio_keys, true, "Renut",
+                    "The sampler and viewport caches are keyed on a scale code's ratio as well as the code: dynamic "
+                    "resolution gives codes 4 and 6 new ratios at run time, and a resolve destination's sampler "
+                    "(its LOD range log2 of the ratio) made at the old one was reused, flickering ground textures in "
+                    "Sleeping Dogs. false: the code alone, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace renut::gpu {
+
+// Port 482: sd_renut_scale_ratio_keys, latched.
+bool ScaleRatioKeysOn() {
+  static std::atomic<int8_t> on_latch{0};
+  return ::rex::LatchedFlag(on_latch, [] { return bool(REXCVAR_GET(sd_renut_scale_ratio_keys)); });
+}
 
 // Port 407: renut_lock_whole_hash, latched.
 inline bool LockWholeHash() {
@@ -169,6 +183,24 @@ REXCVAR_DEFINE_INT32(sasrt_resolve_remake_carry, 1, "SASRT/Graphics",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 uint64_t g_resolve_carried = 0, g_resolve_carry_failed = 0;
 std::unordered_map<uint64_t, uint32_t> g_samplers;  // sampler key -> slot
+// Port 482 (sd_renut_scale_ratio_keys): the samplers of a scaled LOD (Factor() > 1: maxLOD is log2 of the ratio) by
+// their key and the ratio; g_samplers keeps the others, so a code whose ratio fell to 1 or below never gets one of
+// these. g_scaled_any: the first such slot of each key, the answer when the table is full (what the code alone gave).
+struct ScaledSamplerKey {
+  uint64_t bits = 0, ratio = 0;
+  bool operator==(const ScaledSamplerKey &) const = default;
+};
+struct ScaledSamplerKeyHash {
+  size_t operator()(const ScaledSamplerKey &k) const noexcept {
+    uint64_t h = k.bits ^ (k.ratio * 0x9E3779B97F4A7C15ull);
+    h ^= h >> 30;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 27;
+    return size_t(h);
+  }
+};
+std::unordered_map<ScaledSamplerKey, uint32_t, ScaledSamplerKeyHash> g_scaled_samplers;
+std::unordered_map<uint64_t, uint32_t> g_scaled_any;
 std::vector<std::unique_ptr<plume::RenderSampler>> g_sampler_objects;
 uint64_t g_frame = 1;
 
@@ -3344,6 +3376,7 @@ uint32_t SamplerSlotLocked(const TextureFetch &fetch, RenderScale lod_scale) {
     // sasrt-nx (2026-11-11, port 75; its formats batch, row 38: renut_float32_point_filter): the format is not in the
     // words
     bool f32_point = false;
+    uint64_t ratio = 0;  // port 482: lod_scale's ratio when sd_renut_scale_ratio_keys is on, else 0
     uint32_t slot = 0;
   };
   static Memo memo[256];
@@ -3351,15 +3384,17 @@ uint32_t SamplerSlotLocked(const TextureFetch &fetch, RenderScale lod_scale) {
   const u32 words[4] = {fetch.dword[0], fetch.dword[3], fetch.dword[4], fetch.dword[5]};
   // sasrt-nx (2026-11-11, port 75; its formats batch, row 38)
   const bool f32_point = banjo::renut_gpu::Float32PointFilterOn() && IsFloat32TextureFormat(fetch.Format());
+  const uint64_t ratio = ScaleRatioKeysOn() ? lod_scale.Ratio() : 0;  // port 482
   Memo &entry = memo[(words[0] * 0x9E3779B1u ^ words[1] * 0x85EBCA6Bu ^ words[2] * 0xC2B2AE35u ^
                       words[3] ^ lod_scale.code * 0x27D4EB2Fu ^ (f32_point ? 0x5BD1E995u : 0u)) >> 24];
   if (entry.valid && entry.lod_scale == lod_scale && entry.min_anisotropy == min_anisotropy &&
-      entry.f32_point == f32_point && std::memcmp(entry.words, words, sizeof(words)) == 0)
+      entry.f32_point == f32_point && entry.ratio == ratio && std::memcmp(entry.words, words, sizeof(words)) == 0)
     return entry.slot;
   const uint32_t slot = SamplerSlotUncached(fetch, lod_scale);
   entry.valid = true;
   std::memcpy(entry.words, words, sizeof(words));
   entry.lod_scale = lod_scale;
+  entry.ratio = ratio;  // port 482
   entry.min_anisotropy = min_anisotropy;
   entry.f32_point = f32_point;  // sasrt-nx (2026-11-11, port 75; its formats batch, row 38)
   entry.slot = slot;
@@ -3483,9 +3518,26 @@ uint32_t SamplerSlotUncached(const TextureFetch &fetch, RenderScale lod_scale) {
                  uint64_t(fetch.MaxMipLevel()) << 28 | uint64_t(fetch.MipFilter()) << 32 |
                  uint64_t(uint32_t(fetch.LodBias()) & 0x3FF) << 34 | uint64_t(desc.borderColor) << 44 |
                  uint64_t(lod_scale.code) << 48;
-  auto it = g_samplers.find(key);
-  if (it != g_samplers.end())
-    return it->second;
+  // Port 482 (sd_renut_scale_ratio_keys): a scaled LOD's sampler by its ratio as well (see g_scaled_samplers).
+  const uint64_t scaled_ratio = (ScaleRatioKeysOn() && lod_scale.Factor() > 1.0f) ? lod_scale.Ratio() : 0;
+  if (scaled_ratio) {
+    auto found = g_scaled_samplers.find(ScaledSamplerKey{key, scaled_ratio});
+    if (found != g_scaled_samplers.end())
+      return found->second;
+  } else {
+    auto it = g_samplers.find(key);
+    if (it != g_samplers.end())
+      return it->second;
+  }
+  // Port 482: no slot for this ratio: this key's sampler made at another ratio, as the code alone gave, if there is one.
+  auto made_at_another_ratio = [&](uint32_t otherwise) {
+    if (scaled_ratio) {
+      auto any = g_scaled_any.find(key);
+      if (any != g_scaled_any.end())
+        return any->second;
+    }
+    return otherwise;
+  };
 
   auto &s = State();
   // vivapinata-nx (2026-11-03): a family of kSamplerVariants consecutive slots: the fetch constant's sampler, then the same with
@@ -3504,11 +3556,11 @@ uint32_t SamplerSlotUncached(const TextureFetch &fetch, RenderScale lod_scale) {
       RGPU_WARN("Sampler table full; falling back to linear clamp");
       logged = true;
     }
-    return kLinearClampSamplerSlot;
+    return made_at_another_ratio(kLinearClampSamplerSlot);  // port 482
   }
   auto sampler = s.device->createSampler(desc);
   if (!sampler)
-    return kLinearClampSamplerSlot;
+    return made_at_another_ratio(kLinearClampSamplerSlot);  // port 482
   s.sampler_slot_used[slot] = true;
   s.sampler_set->setSampler(slot, sampler.get());
   for (uint32_t v = 1; v < kSamplerVariants; ++v) {
@@ -3529,7 +3581,19 @@ uint32_t SamplerSlotUncached(const TextureFetch &fetch, RenderScale lod_scale) {
       g_sampler_objects.push_back(std::move(variant));
   }
   g_sampler_objects.push_back(std::move(sampler));
-  g_samplers.emplace(key, slot);
+  if (scaled_ratio) {  // port 482
+    g_scaled_samplers.emplace(ScaledSamplerKey{key, scaled_ratio}, slot);
+    const bool first_of_key = g_scaled_any.emplace(key, slot).second;
+    static uint32_t remade = 0;
+    if (!first_of_key && (remade < 4 || (remade & (remade - 1)) == 0))
+      RGPU_INFO("[renut] sd_renut_scale_ratio_keys: a resolve destination's sampler made again for code {} at {}/{} "
+                "({} so far; the code alone would have reused one made at another ratio)",
+                lod_scale.code, uint32_t(scaled_ratio >> 32), uint32_t(scaled_ratio), remade + 1);
+    if (!first_of_key)
+      ++remade;
+  } else {
+    g_samplers.emplace(key, slot);
+  }
   return slot;
 }
 

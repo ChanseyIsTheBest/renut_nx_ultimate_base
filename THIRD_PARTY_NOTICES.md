@@ -21,6 +21,8 @@ folder it is in (see below).
 
 Ports 471-477 (2026-12-01) are this repository's own code after ideas from these ports (GPL-3.0; no code taken): VasilkovND's ds2-nx, ramonDias07's Budokai3-nx, VibePorter's Dunwall, malinkin-s's naruto-rise-of-a-ninja-nx, ipungsx's condemnedCOx360-Port-Switch and Thorhax's usf4-nx; docs/ultimate-fixes.md credits each.
 
+Ports 481-483 (2026-12-02) take their changes from BanhMi93P's sleeping-dogs-nx v1.0.4 / v1.0.5 (GPL-3.0), as earlier rows did from its v1.0.3 (ports 399-402, 414, 417-419); docs/ultimate-fixes.md credits each.
+
 The Horizon (Switch) layer added to `sdk/` is under the SDK's BSD-3-Clause license, and the changes in `shaders/` and
 `app/thirdparty/reblue-XenosRecomp` under XenosRecomp's MIT license, so they can be reused by other ports. The rest of
 this repository (`app/`, `tools/`, `docs/`) is GPL-3.0 (`LICENSE`).

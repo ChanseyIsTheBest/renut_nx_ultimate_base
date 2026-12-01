@@ -3710,8 +3710,10 @@ ViewportState ComputeViewport(const GuestDevice &device, const Targets &t) {
   key[19] = t.guest_width;
   key[20] = t.guest_height;
   key[21] = t.scale.code;
-  key[22] = 0;
-  key[23] = 0;
+  // Port 482 (sd_renut_scale_ratio_keys): the code's ratio, which dynamic resolution changes (render_scale.h Ratio).
+  const uint64_t scale_ratio = ScaleRatioKeysOn() ? t.scale.Ratio() : 0;
+  key[22] = u32(scale_ratio >> 32);
+  key[23] = u32(scale_ratio);
   static u32 last_key[24];
   static ViewportState last;
   static bool valid = false;
@@ -12420,6 +12422,7 @@ struct ViewportReuse {
   uint64_t seq = 0;
 
   u32 width = 0, height = 0, guest_width = 0, guest_height = 0, scale = 0, predication = 0;
+  uint64_t scale_ratio = 0;  // port 482 (sd_renut_scale_ratio_keys): the scale code's ratio, else 0
   size_t tiles = 0;
   ViewportState viewport;
 };
@@ -17755,6 +17758,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   // changed: the window, values and control packets (bytes 10432-10599), the word at 0x29C0, the predication, the
   // targets' sizes and scale, the tiles and the replay's predication.
   ViewportState viewport;
+  const uint64_t viewport_scale_ratio = ScaleRatioKeysOn() ? targets.scale.Ratio() : 0;  // port 482
   const bool viewport_reused =
       targets_reuse_on && chain.seq && chain.seq == g_viewport_reuse.seq + 1 &&
       // banjo-nx (2026-10-26, Unleashed-style step 1): what ComputeViewport reads of the device, by field (the
@@ -17763,6 +17767,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
       g_viewport_reuse.width == targets.width && g_viewport_reuse.height == targets.height &&
       g_viewport_reuse.guest_width == targets.guest_width && g_viewport_reuse.guest_height == targets.guest_height &&
       g_viewport_reuse.scale == targets.scale.code && g_viewport_reuse.tiles == g_tiles.size() &&
+      g_viewport_reuse.scale_ratio == viewport_scale_ratio &&  // port 482
       g_viewport_reuse.predication == g_replay_predication;
   if (targets_reuse_on)
     CountReuse(2, viewport_reused);  // banjo-nx (2026-10-23)
@@ -17787,6 +17792,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     g_viewport_reuse.guest_width = targets.guest_width;
     g_viewport_reuse.guest_height = targets.guest_height;
     g_viewport_reuse.scale = targets.scale.code;
+    g_viewport_reuse.scale_ratio = viewport_scale_ratio;  // port 482
     g_viewport_reuse.tiles = g_tiles.size();
     g_viewport_reuse.predication = g_replay_predication;
     g_viewport_reuse.viewport = viewport;

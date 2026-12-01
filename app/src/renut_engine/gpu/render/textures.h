@@ -407,6 +407,8 @@ uint32_t ResolveSourceStagingSlotLocked(plume::RenderFormat format, uint32_t wid
 // 'lod_scale' (TextureBinding::lod_scale): a texture with host levels, which
 // are sampled to LOD log2(lod_scale) with linear blending between them.
 uint32_t SamplerSlotLocked(const TextureFetch &device_fetch, RenderScale lod_scale = {});
+// Port 482 (sd_renut_scale_ratio_keys, on): the sampler and viewport caches keyed on a scale code's ratio too.
+bool ScaleRatioKeysOn();
 
 // For the memory report: host textures, and of them the resolve destinations
 // (which the render resolution scales), with the video memory their levels

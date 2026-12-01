@@ -616,3 +616,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   (off) and plume's storage images on deko3d.
 - Port 480: banjo_renut_smaa_also_after_ps, deko3d_variant_cache.py --code-copy, switch_remote.py rm, console_drive.py
   --tap; ssasr_cascade_layers came along, off.
+- Port 481: sleeping-dogs-nx v1.0.4's split exports: an export's vector operands take the lanes the scalar half
+  leaves (SD_RECOMP_EXPORT_SPLIT_LANES=0: as before); a census line per changed export.
+- Port 482: sd_renut_scale_ratio_keys (on): the sampler and viewport caches keyed on a scale code's ratio
+  (dynamic resolution's flickering textures).
+- Port 483: port 400's optional threading file without the unlocked Event::Signal / Reset returns.

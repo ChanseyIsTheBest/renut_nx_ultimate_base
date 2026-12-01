@@ -9,8 +9,8 @@
 //    loops of PosixConditionBase, Event and Semaphore waits gone;
 //  - WaitAll locks its handles in ascending address order (SortedMultiLock); WaitAny checks each handle lock-free
 //    (LikelySignaled) and locks only the candidate's mutex;
-//  - Event::Signal returns early for a manual-reset event already set with no multi-waiters, Reset when already clear;
-//    seq_cst atomics on the Event / Timer signal, the Semaphore count and AddressEventCore.
+//  - seq_cst atomics on the Event / Timer signal, the Semaphore count and AddressEventCore (its v1.0.3 also returned
+//    early from Event::Signal and Reset without the lock; its v1.0.4 took that out, and so did port 483).
 // Sleeping Dogs' v1.0.2 ("CPU / sync / NEON", 22.6 -> 31.4 fps at 1224 MHz) and its earlier waves 5A-5D made these
 // with its natives and tomls; no part was measured alone. The same results by design; SortedMultiLock assumes no other
 // path holds two handle mutexes. The same keys and defaults as threading_posix.cpp. Measure on the console (ABBA)
@@ -1114,11 +1114,9 @@ public:
 
   bool Signal() override {
 #if defined(__SWITCH__)
-    if (manual_reset_ && __atomic_load_n(&signal_, __ATOMIC_SEQ_CST) &&
-        !HasMultiWaiters()) {
-      REX_SYS_COUNT(rex::syscount::kSignalIdle, 1);
-      return true;
-    }
+    // Port 483 (sleeping-dogs-nx v1.0.4, 19a80fbc, its post-cutscene audio dropout): the unlocked early return for a
+    // manual-reset event already set is gone, as in its file: a Reset under mutex_ racing it left the event clear with
+    // the Set lost. Signal and Reset take mutex_ every time, as the base's own threading_posix.cpp does.
     // sasrt-nx (2026-11-10; port 65, thread_event_address_wait): the blocked
     // threads sleep on address_'s word; an auto-reset Set that finds one
     // blocked releases it (a grant), a manual-reset Set every one blocked now.
@@ -1152,9 +1150,7 @@ public:
   }
 
   void Reset() {
-    if (!__atomic_load_n(&signal_, __ATOMIC_SEQ_CST)) {
-      return;
-    }
+    // Port 483: no unlocked early return when already clear (see Signal).
     auto lock = std::unique_lock<std::mutex>(mutex_);
     __atomic_store_n(&signal_, false, __ATOMIC_SEQ_CST);
   }
