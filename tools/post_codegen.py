@@ -368,6 +368,9 @@ def main():
     # REX_SSASR_LOOSE_BARRIERS), on the final text of the generated files and the copies.
     run(tool('ssasr_loose_barriers.py'), '--gen', gen)
     run(tool('ssasr_stale_census.py'), '--gen', gen)
+    # Port 469 (upstream ReXGlue SDK v0.12): a guest call in tail position as a guaranteed tail call; last of all, on the
+    # final text, so no step above sees the new form (BANJO_GEN_TAIL_CALLS=0: none).
+    run(tool('tail_calls.py'), '--gen', gen)
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))
