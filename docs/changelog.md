@@ -599,3 +599,14 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 469: guest calls in tail position as guaranteed tail calls (tools/tail_calls.py, the last post-codegen step).
 - Port 470: tools/swap_sink_census.py, an analysis-only census of whole-function swap sinking (0.2 % of loads in
   Beautiful Katamari and Ridge Racer 6 beyond what the compiler folds within a block; the pass not built).
+- Port 471: the code generator's mtmsrd regions per thread (the process-wide mutex with -DREX_MSR_GLOBAL_LOCK).
+- Port 472: audio_client_workers (on): an Audio Worker per audio render client, their guest code still one at a
+  time.
+- Port 473: renut_dksh_unlocked_reads (on): DKSH cache records read without the cache's lock.
+- Port 474: heap_used_bitmap (on): range allocations search a bit per page (the same pages as the scan).
+- Port 475: Renut's translator emits acyclic control flow with jumps back as straight-line code, not the switch(pc)
+  state machine (RENUT_RECOMP_ACYCLIC_REORDER=0: as before); a census line per state machine shader.
+- Port 476: renut_static_linear_textures (on, builds without store cards only): steady linear textures checked by
+  their samples, their whole hash every 16th frame.
+- Port 477: me_constants_exact_extent (on): the native renderer's float constants up to the last declared
+  register when nothing reads one relatively.

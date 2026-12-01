@@ -19,6 +19,8 @@ folder it is in (see below).
 | rr6-nx and rr6-nx-installer (Ridge Racer 6's Switch port), sasrt-nx (Sonic & All-Stars Racing Transformed's) | The LZ4 / ZXC block files (`sdk/src/filesystem/lz4_blocks.cpp`), the H.265 movies' container and reader (`sdk/include/rex/filesystem/sfd_hevc.h`, `sdk/src/filesystem/sfd_hevc.cpp`), NAME.opcm (`sdk/include/rex/filesystem/opus_pcm.h`, `sdk/src/filesystem/opus_pcm.cpp`), sasrt-nx's NAME.xmop (in `xmo.*`), the lookup of re-encoded files (`sdk/src/filesystem/devices/host_path_*`) (base port 259) | GPL-3.0 |
 | Ridge Racer 6 Recomp by Sirhalo23 | XMASetLoopData's loop data read as the caller passes it, the loop fields written one atomic word at a time (its `src/xma_loop_fix.cpp`, through rr6-nx: `rex::audio::SetContextLoopFields` in `sdk/include/rex/audio/xma/context.h`, base port 463) | BSD-3-Clause (`docs/licenses/RidgeRacer6-Recompilation-BSD-3-Clause.txt`) |
 
+Ports 471-477 (2026-12-01) are this repository's own code after ideas from these ports (GPL-3.0; no code taken): VasilkovND's ds2-nx, ramonDias07's Budokai3-nx, VibePorter's Dunwall, malinkin-s's naruto-rise-of-a-ninja-nx, ipungsx's condemnedCOx360-Port-Switch and Thorhax's usf4-nx; docs/ultimate-fixes.md credits each.
+
 The Horizon (Switch) layer added to `sdk/` is under the SDK's BSD-3-Clause license, and the changes in `shaders/` and
 `app/thirdparty/reblue-XenosRecomp` under XenosRecomp's MIT license, so they can be reused by other ports. The rest of
 this repository (`app/`, `tools/`, `docs/`) is GPL-3.0 (`LICENSE`).

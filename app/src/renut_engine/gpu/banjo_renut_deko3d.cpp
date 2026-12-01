@@ -2,6 +2,7 @@
 #include "renut_engine/gpu/banjo_renut_deko3d.h"
 
 #include <algorithm>
+#include <atomic>  // port 473
 #include <chrono>  // S4ep2-XBLA-nx: PrepareListedVariants
 #include <cinttypes>
 #include <cstdio>
@@ -19,6 +20,7 @@
 
 #include <fmt/format.h>
 #include <rex/cvar.h>
+#include <rex/latched_switch.h>  // port 473
 #include <rex/logging.h>
 #include <zstd.h>
 
@@ -62,6 +64,13 @@ REXCVAR_DEFINE_BOOL(dmc_deko3d_blend_words_needed, true, "Banjo/Enhancements",
 REXCVAR_DEFINE_BOOL(dmc_deko3d_srgb_register_kept, true, "Banjo/Enhancements",
                     "deko3d (from dmc_devil-nx): the framebuffer sRGB register written at a framebuffer bind only when "
                     "it changes within the command list. The same state. false: at every bind, as before. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 473 (2026-12-01): see DkshReader.
+REXCVAR_DEFINE_BOOL(renut_dksh_unlocked_reads, true, "Banjo/Enhancements",
+                    "deko3d (the idea from VibePorter's Dunwall, its backport 45): a DKSH cache record is read through "
+                    "the thread's own read-only handle of the cache file, with the cache's lock held only to find the "
+                    "record, so the render thread and the pipeline workers stop waiting on each other's SD reads. "
+                    "The same bytes. false: read under the lock through the one handle, as before. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Port 161 (from fnxf_xiii, its note of 2026-11-05): see DiagLogWriter.
 REXCVAR_DEFINE_BOOL(banjo_deko3d_log_writer, true, "Banjo/Enhancements",
@@ -391,6 +400,55 @@ struct DkshCache {
   std::string path;
 };
 DkshCache g_cache;
+
+// Port 473 (2026-12-01; the idea from VibePorter's Dunwall, docs/lazarus-backports.md item 45, measured on the console:
+// Dishonored's render thread and pipeline workers spent 5 s of every 10 waiting on this lock): a record was read with
+// fseek + fread on the cache's one handle under g_cache.mutex, so every thread that wanted a shader waited for every
+// other thread's SD read. Now the lock finds the record (its offset and size) and each thread reads it through a
+// read-only handle of its own, unbuffered (no stale stdio buffer past the end the writer moves). A record is in the
+// index only once it was written whole and flushed to the card (fsync), so a reader never sees a part of one. A
+// handle that cannot be opened (the file system refusing a second one), or a record whose bytes do not start with
+// DKSH, falls back to the read under the lock as before, which also drops a bad record from the index.
+struct DkshReader {
+  FILE *file = nullptr;
+  bool refused = false;  // the open failed: this thread reads under the lock
+  ~DkshReader() {
+    if (file)
+      std::fclose(file);
+  }
+};
+thread_local DkshReader t_dksh_reader;
+std::atomic<uint64_t> g_dksh_unlocked_reads{0}, g_dksh_locked_reads{0};
+
+bool DkshUnlockedReadsOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(renut_dksh_unlocked_reads)); });
+}
+
+// The record at 'offset' (dksh holds its size) through this thread's handle; false: read it under the lock instead.
+bool ReadDkshUnlocked(const std::string &path, long offset, std::vector<uint8_t> &dksh) {
+  DkshReader &r = t_dksh_reader;
+  if (r.refused || path.empty())
+    return false;
+  if (!r.file) {
+    r.file = std::fopen(path.c_str(), "rb");
+    if (!r.file) {
+      r.refused = true;
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true))
+        REXLOG_WARN("[deko3d] DKSH cache {}: a second read handle could not be opened; reads stay under the cache's "
+                    "lock (renut_dksh_unlocked_reads)",
+                    path);
+      return false;
+    }
+    std::setvbuf(r.file, nullptr, _IONBF, 0);
+  }
+  uint32_t magic = 0;
+  if (std::fseek(r.file, offset, SEEK_SET) != 0 || std::fread(dksh.data(), 1, dksh.size(), r.file) != dksh.size())
+    return false;
+  std::memcpy(&magic, dksh.data(), sizeof(magic));
+  return magic == kDkshMagic;
+}
 
 // renut-nx (2026-11-22, the user: the slow boot): the cache's start was 101-105 s on the console at every start since
 // at least c40 (195,826 variants). The walk sought to each record and read its 16-byte head: a seek drops stdio's
@@ -854,6 +912,30 @@ void InstallShaderCache() {
   plume::SetDeko3DShaderCache(
       [](uint64_t key, std::vector<uint8_t> &dksh) {
         DkshCache &c = g_cache;
+        if (DkshUnlockedReadsOn()) {  // port 473: the lock only to find the record
+          long offset = 0;
+          {
+            std::lock_guard<std::mutex> lock(c.mutex);
+            auto it = c.index.find(key);
+            if (it == c.index.end() || !c.file) {
+              c.misses++;
+              return false;
+            }
+            offset = it->second.first;
+            dksh.resize(it->second.second);
+          }
+          if (ReadDkshUnlocked(c.path, offset, dksh)) {
+            const uint64_t n = g_dksh_unlocked_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+            std::lock_guard<std::mutex> lock(c.mutex);
+            c.hits++;
+            if (n == 1 || ((n & (n - 1)) == 0 && n >= 1024))  // the first, then powers of two
+              REXLOG_INFO("[deko3d] DKSH cache reads without its lock (renut_dksh_unlocked_reads): {}, {} under it",
+                          n, g_dksh_locked_reads.load(std::memory_order_relaxed));
+            return true;
+          }
+          g_dksh_locked_reads.fetch_add(1, std::memory_order_relaxed);
+          // As before, below: a handle refused, or the record's bytes wrong (it is dropped there).
+        }
         std::lock_guard<std::mutex> lock(c.mutex);
         auto it = c.index.find(key);
         if (it == c.index.end() || !c.file) {

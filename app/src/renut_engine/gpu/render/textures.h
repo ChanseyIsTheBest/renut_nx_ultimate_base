@@ -114,6 +114,11 @@ struct HostTexture {
   bool dynamic = false;        // changes all the time (movie frames)
   uint32_t changes = 0;        // checks in a row that saw the content change
   uint64_t verified_frame = 0; // last periodic full check
+  // Port 476 (renut_static_linear_textures): whole-hash checks in a row that saw no change, whether it is steady now
+  // (the sampled hash each frame, the whole one every 16th), and its sampled hash when it became steady.
+  uint32_t steady_checks = 0;
+  bool linear_steady = false;
+  uint64_t steady_sample_hash = 0;
   // What SampleHash / ContentHash read: the base level's and the mip chain's
   // first page and extent in bytes, fixed by desc, worked out at the first check.
   bool sample_known = false;

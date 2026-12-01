@@ -41,6 +41,17 @@
 // the next verify (12 to 36 frames on the Switch), and the two planes the video alternates flickered. CheckedHash
 // costs little while the store cards prove the pages unwritten (the base's default); a port without them may turn it
 // off.
+// Port 476 (2026-12-01; the idea from Thorhax's usf4-nx, usf4_renut_static_linear_textures, its
+// docs/deko3d-renderer-usf4.md section 6, measured on the console: 11.3 GB hashed every 10 s down to 0.7 GB, the render
+// thread 6.4 -> 2.8 ms a frame). On by default at the user's word (2026-12-01: "try and make most of them on by
+// default please"). See RefreshLinearLocked.
+REXCVAR_DEFINE_BOOL(renut_static_linear_textures, true, "Renut",
+                    "A linear (CPU-written) texture whose whole guest data hashed the same at 60 checks in a row is "
+                    "checked by its sampled hash (its ends and eight spans) each frame and by its whole hash every "
+                    "16th frame (staggered by address); any change found sends it back to the whole hash every "
+                    "frame. Only in a build without store cards (with them, unchanged pages are not hashed at all). "
+                    "Not exact: a CPU write the samples miss shows up to 16 frames late (a glyph atlas, a decal "
+                    "map); false = the whole hash every frame, as before");
 REXCVAR_DEFINE_BOOL(renut_lock_textures_always_checked, true, "Banjo/Renut",
                     "A texture the CPU locked is hash-checked at every bind, not only in the 8 frames after an unlock "
                     "(Fable 2 NX: video planes written without a lock flickered). Cheap with the store cards on. false: "
@@ -1928,6 +1939,18 @@ bool UploadDirtyRowsLocked(HostTexture &t, const TextureFetch &fetch) {
   return true;
 }
 
+// Port 476 (renut_static_linear_textures): the steady linear textures' checks so far: by the samples, by the whole
+// hash, and changes found (each sends its texture back to the whole hash every frame).
+uint64_t g_steady_linear[3] = {};
+constexpr uint32_t kSteadyChecks = 60;
+constexpr uint64_t kSteadyWholeEvery = 16;
+
+bool SteadyLinearOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(renut_static_linear_textures)); }) &&
+         !banjo::renut_gpu::StoreCardsOn();
+}
+
 void RefreshLinearLocked(HostTexture &t, const TextureFetch &fetch) {
   ApplyUnlocksLocked();
   auto upload = [&](uint64_t hash) {
@@ -1970,14 +1993,44 @@ void RefreshLinearLocked(HostTexture &t, const TextureFetch &fetch) {
       t.uploaded = Upload(t, fetch, true);
     }
   } else {
-    const uint64_t hash = CheckedHash(fetch, t, false);
-    if (hash != t.content_hash) {
-      upload(hash);
-      t.dynamic = ++t.changes >= kDynamicChanges;
-      t.verified_frame = g_frame;
-    } else {
-      t.changes = 0;
+    // Port 476: a steady texture's frames between its whole checks: the sampled hash only.
+    const bool steady = t.linear_steady && SteadyLinearOn();
+    bool sampled_same = false;
+    if (steady && ((g_frame + (t.guest_va >> 12)) % kSteadyWholeEvery) != 0) {
+      sampled_same = SampleHash(fetch, t) == t.steady_sample_hash;
+      if (sampled_same) {
+        ++g_steady_linear[0];
+      } else {
+        t.linear_steady = false;  // changed where the samples read: the whole hash below, and every frame again
+        t.steady_checks = 0;
+        ++g_steady_linear[2];
+      }
+    } else if (steady) {
+      ++g_steady_linear[1];
     }
+    if (!sampled_same) {
+      const uint64_t hash = CheckedHash(fetch, t, false);
+      if (hash != t.content_hash) {
+        upload(hash);
+        t.dynamic = ++t.changes >= kDynamicChanges;
+        t.verified_frame = g_frame;
+        if (t.linear_steady)
+          ++g_steady_linear[2];
+        t.linear_steady = false;  // port 476
+        t.steady_checks = 0;
+      } else {
+        t.changes = 0;
+        if (!t.linear_steady && SteadyLinearOn() && ++t.steady_checks >= kSteadyChecks) {  // port 476
+          t.linear_steady = true;
+          t.steady_sample_hash = SampleHash(fetch, t);
+        }
+      }
+    }
+    const uint64_t n = g_steady_linear[0] + g_steady_linear[1];
+    if (steady && (n & (n - 1)) == 0 && n >= 4096)
+      RGPU_INFO("[renut] renut_static_linear_textures: {} checks of steady linear textures by their samples, {} by "
+                "their whole hash, {} changes found",
+                g_steady_linear[0], g_steady_linear[1], g_steady_linear[2]);
   }
   t.unlocked = false;
 }
