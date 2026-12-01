@@ -483,8 +483,21 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS):
                 spec[1360] = 1
             if sw[34] & 4:  # ssasr-nx (2026-11-30): ssasr_gpu_pixel_origin_spec, constant 1378
                 spec[1378] = 1
-        if vs and sw[35]:  # ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): constant 1377
-            spec[1377] = sw[35]
+            # ssasr-nx (2026-12-01, the Sunshine Tour shader work; render/pipeline.cpp): the stacked layer counts (1400),
+            # the texel steps' certain sizes (1401 2D, 1402 3D) and the switches 1404-1406
+            if sw[34] >> 8:
+                spec[1400] = sw[34] >> 8
+            if sw[35] >> 16:
+                spec[1401] = sw[35] >> 16
+            if (sw[7] >> 11) & 0xFFFF:
+                spec[1402] = (sw[7] >> 11) & 0xFFFF
+            for b in range(6):  # 1404-1406, 1407 (sun verify), 1408 (preshader second set), 1409 (clamp census)
+                if sw[35] & (4 << b):
+                    spec[1404 + b] = 1
+        if sw[35] & 2:  # ssasr-nx (2026-12-01, ssasr_gpu_flt_max_neg): constant 1403, both stages
+            spec[1403] = 1
+        if vs and sw[35] & 1:  # ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec): constant 1377
+            spec[1377] = 1
         if vs:  # ssasr-nx (2026-11-30, the shader census): bound fetch k's word (1361 + k), types 4-15 (1380 + k)
             for k in range(16):
                 if bound[k]:
@@ -660,6 +673,15 @@ def config_specs(prefix, defaults, sspec):
 
 def main():
     ap = argparse.ArgumentParser()
+    # ssasr-nx (2026-12-01; the user: "build the prediction"): the variants a mode switch makes. The first internal
+    # height of a session takes scale code 4 (render/surfaces.cpp CodeForHeightLocked), whichever mode it boots in; after
+    # a switch between handheld and docked the other height takes code 6. A fetch's code is in constants 1350-1355 (4
+    # bits a fetch: 8 | the code; render/draw.cpp, ssasr_gpu_fetch_scale_spec), and nothing else in a key depends on it
+    # (the texel step words are known at every size at both heights: every guest size 1-2048 checked at 612 and 837
+    # lines). So 4:6 adds, for each pipeline with a fetch at code 4, the same pipeline at code 6: what the NRO asks for
+    # after docking or undocking mid-session. Repeatable (6:4 for a list recorded after a switch).
+    ap.add_argument('--code-copy', action='append', default=[], metavar='A:B',
+                    help='each pipeline with a fetch at scale code A also at code B (constants 1350-1355)')
     ap.add_argument('--generic', action='store_true',
                     help="also every GLSL file's generic variant (2026-10-21, banjo_deko3d_async_variants: what a draw "
                          "uses while its own variant compiles in the background; no constant of the key's state, the "
@@ -754,6 +776,26 @@ def main():
         pipelines += [(h, {**sp, 977: 1}) for h, sp in list(pipelines) if h[1] != '0' * 16 and 977 not in sp]
     if a.round_ab:  # vivapinata-nx (2026-11-12): each pixel shader's variant also with 975 = 0 (A/B 150's off half)
         pipelines += [(h, {**sp, 975: 0}) for h, sp in list(pipelines) if h[1] != '0' * 16 and 975 not in sp]
+    for pair in a.code_copy:  # ssasr-nx (2026-12-01): see --code-copy
+        src, dst = (int(x) for x in pair.split(':'))
+        added = []
+        for h, sp in list(pipelines):
+            new_sp, changed = dict(sp), False
+            for k in range(1350, 1356):
+                v = sp.get(k, 0)
+                out = 0
+                for n in range(8):
+                    nib = (v >> (4 * n)) & 15
+                    if nib == (8 | src):
+                        nib, changed = 8 | dst, True
+                    out |= nib << (4 * n)
+                if k in sp:
+                    new_sp[k] = out
+            if changed:
+                added.append((h, new_sp))
+        pipelines += added
+        print(f'deko3d_variant_cache: --code-copy {src}:{dst}: {len(added)} pipelines with a fetch at scale code {src} '
+              f'also at code {dst}')
     for path in a.variants:
         for line in open(path, encoding='utf-8', errors='replace'):
             parts = line.split()

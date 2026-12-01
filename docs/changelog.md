@@ -610,3 +610,9 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   their samples, their whole hash every 16th frame.
 - Port 477: me_constants_exact_extent (on): the native renderer's float constants up to the last declared
   register when nothing reads one relatively.
+- Port 478: ssasr-nx's Sunshine Tour shader items (A/B 330-336: layer counts, -FLT_MAX, texel step sizes and the
+  GPU's reciprocals, the preshader), exact, on; their check and census diagnostics off.
+- Port 479: ssasr_present_uncompressed (on): swapchain images without hardware compression; the compute scan-out
+  (off) and plume's storage images on deko3d.
+- Port 480: banjo_renut_smaa_also_after_ps, deko3d_variant_cache.py --code-copy, switch_remote.py rm, console_drive.py
+  --tap; ssasr_cascade_layers came along, off.
