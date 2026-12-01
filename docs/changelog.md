@@ -597,3 +597,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   shift_carry_exact, fctid_2p63_exact, on).
 - Port 468: a stub warns once per site; DbgPrint skips the guest format when its line would not be logged.
 - Port 469: guest calls in tail position as guaranteed tail calls (tools/tail_calls.py, the last post-codegen step).
+- Port 470: tools/swap_sink_census.py, an analysis-only census of whole-function swap sinking (0.2 % of loads in
+  Beautiful Katamari and Ridge Racer 6 beyond what the compiler folds within a block; the pass not built).
