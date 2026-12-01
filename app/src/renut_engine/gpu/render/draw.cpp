@@ -690,6 +690,13 @@ inline bool ChainReuseOn() {
 // sasrt_gpu_diag_export_order, which reads it earlier in the file (rr6-nx, 2026-11-09).
 extern std::atomic<uint64_t> g_sasrt_game_frames;
 
+// pgr3-nx (2026-12-01, renut_occlusion_real's units; d3d/hooks/state.cpp): BindTargets records, inside an occlusion
+// query, the host samples per guest sample of the targets the query's draws go to.
+namespace native {
+extern bool g_occlusion_query_open;
+extern float g_occlusion_draw_ratio;
+}  // namespace native
+
 namespace {
 
 // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_lean_diagnostics): whether the per-draw diagnostic counts are kept (their lines are
@@ -2110,6 +2117,90 @@ uint64_t ExactHash(const void *data, size_t size) {
   return e.hash;
 }
 
+// pgr3-nx (2026-12-02, the console's race start grid: ~66 cached copies a frame, ~213 KB each, hashed whole because
+// their store cards showed a written page, 0 of them changed: PmullHash 9 % and PagesClean 3 % of the render thread at
+// 1020 MHz). pgr3_renut_page_hashes: a copy's range also keeps one hash per 4 KB page (built the first time a whole
+// hash finds it unchanged), and a later check rehashes only the pages found written since the copy was last proven
+// (g_page_serial, which PagesClean has just brought up to date), comparing each with its kept hash. Exact by the same
+// argument as the whole hash: a page not written since the copy was proven is the cards' proof (the rule CardsProve
+// already uses); a written page is compared with the bytes the copy was made from. The page before the range counts as
+// its first page (a store marks its first byte's page only: PagesClean's rule). Ranges outside the physical views, a
+// copy never proven, or a table slot another range holds: the whole hash, as before.
+REXCVAR_DEFINE_BOOL(pgr3_renut_page_hashes, true, "Banjo/Renut",
+                    "pgr3-nx: a cached vertex / index / fetch range whose store cards show a written page rehashes only "
+                    "its written pages (a hash per 4 KB page kept with it) instead of the whole range. Exact. false: "
+                    "the whole range, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 499 (hardened 2026-12-02): the page answer checked against the whole hash, as heap_used_bitmap_verify does.
+REXCVAR_DEFINE_BOOL(pgr3_renut_page_hashes_verify, false, "Banjo/Renut",
+                    "pgr3_renut_page_hashes: each range the pages call unchanged is hashed whole as well; a difference "
+                    "is logged and the copy dropped (the whole hash's answer). A check: every range hashed whole again")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+struct PageHashed {
+  const u8 *data = nullptr;
+  size_t size = 0;
+  uint64_t whole = 0;            // the whole range's hash these pages were taken from (the copy's)
+  std::vector<uint64_t> pages;   // the range's bytes within each page it touches, in order
+};
+PageHashed g_page_hashed[8192];
+uint64_t g_page_hash_stats[4] = {};  // [0] checks by pages, [1] bytes rehashed, [2] bytes not rehashed, [3] built
+
+// Whether [data, data + size) still holds the bytes whose whole hash is 'hash', given that the cards were read for it
+// in this interval (CardsProve, false) and it was last proven in interval 'proven'.
+bool SameAsProven(const u8 *data, size_t size, uint64_t proven, uint64_t hash) {
+  static const bool on = REXCVAR_GET(pgr3_renut_page_hashes);
+  // (CardsProve read this range's cards, and so updated its pages' serials, only with the store cards on.)
+  const u32 offset = on && size && proven != UINT64_MAX && banjo::renut_gpu::StoreCardsOn() ? PhysicalOf(data)
+                                                                                            : UINT32_MAX;
+  if (offset == UINT32_MAX || size > 0x20000000u - offset || size < 8192)
+    return ExactHash(data, size) == hash;
+  const uintptr_t k = (reinterpret_cast<uintptr_t>(data) >> 4) ^ (uintptr_t(size) * 0x9E3779B1u);
+  PageHashed &e = g_page_hashed[(k ^ (k >> 13)) & 8191];
+  const u32 first = offset >> 12, last = u32((uint64_t(offset) + size - 1) >> 12);
+  if (e.data == data && e.size == size && e.whole == hash && e.pages.size() == last - first + 1) {
+    const u32 lo = u32(proven);
+    size_t rehashed = 0;
+    bool same = true;
+    for (u32 page = first; page <= last && same; ++page) {
+      const bool written = g_page_serial[page] >= lo || (page == first && page != 0 && g_page_serial[page - 1] >= lo);
+      if (!written)
+        continue;
+      const size_t begin = page == first ? 0 : size_t(page) * 4096u - offset;
+      const size_t end = page == last ? size : size_t(page + 1) * 4096u - offset;
+      rehashed += end - begin;
+      same = banjo::renut_gpu::ContentHash64(data + begin, end - begin) == e.pages[page - first];
+    }
+    ++g_page_hash_stats[0];
+    g_page_hash_stats[1] += rehashed;
+    g_page_hash_stats[2] += size - rehashed;
+    static const bool verify = REXCVAR_GET(pgr3_renut_page_hashes_verify);  // port 499
+    if (same && verify && ExactHash(data, size) != hash) {
+      static uint32_t differed = 0;
+      if (differed < 8 || (differed & (differed - 1)) == 0)
+        RGPU_WARN("pgr3_renut_page_hashes_verify: a range of {} bytes the pages called unchanged differs from its "
+                  "copy ({} so far): dropped", size, differed + 1);
+      ++differed;
+      same = false;
+    }
+    if (!same)
+      e.data = nullptr;  // the range changed: the copy is dropped, and the slot with it
+    return same;
+  }
+  if (ExactHash(data, size) != hash)
+    return false;
+  e.data = data;
+  e.size = size;
+  e.whole = hash;
+  e.pages.resize(last - first + 1);
+  for (u32 page = first; page <= last; ++page) {
+    const size_t begin = page == first ? 0 : size_t(page) * 4096u - offset;
+    const size_t end = page == last ? size : size_t(page + 1) * 4096u - offset;
+    e.pages[page - first] = banjo::renut_gpu::ContentHash64(data + begin, end - begin);
+  }
+  ++g_page_hash_stats[3];
+  return true;
+}
+
 uint64_t HashGuestStream(const StreamKey &key) {
   // banjo-nx: banjo_renut_pmull_hash (the PMULL CRC-64 on ARM).
   return banjo::renut_gpu::ContentHash64(key.guest, size_t(key.count) * key.stride);
@@ -3240,6 +3331,17 @@ bool BindTargets(const Targets &t, bool depth_writes = true, u32 color_write_mas
   if (g_bound.framebuffer != framebuffer) {
     State().command_list->setFramebuffer(framebuffer);
     g_bound.framebuffer = framebuffer;
+  }
+  // pgr3-nx (2026-12-01, renut_occlusion_real): inside an occlusion query (false outside real queries), how many host
+  // samples one guest sample of these targets is: the render scale on each axis times the host's samples per pixel
+  // over the guest's (the header's MSAA field; msaa_level can make it fewer). A game that compares the count with an
+  // area of its own (PGR3's sun glare) reads it in the console's samples (d3d/hooks/state.cpp, OcclusionLatest).
+  if (native::g_occlusion_query_open) [[unlikely]] {
+    if (const HostSurface *ref = t.color_count ? t.colors[0] : t.depth) {
+      const float scale = t.scale.Factor();
+      const uint32_t guest = 1u << std::min<uint32_t>((ref->info_word >> 16) & 3, 2);
+      native::g_occlusion_draw_ratio = scale * scale * float(uint32_t(ref->samples)) / float(guest);
+    }
   }
   return true;
 }
@@ -6581,7 +6683,7 @@ bool CachedIndexDraw(const IndexKey &key, const DrawCall &call, Geometry &g) {
         CardsProve(key.src, size_t(key.count) * (key.is32 ? 4 : 2), c.proven_flush, c.hash)) {
       c.proven_flush = g_flush_serial;  // banjo-nx: banjo_renut_store_cards
     } else if (c.proven_flush != g_flush_serial) {
-      const bool same = ExactHash(key.src, size_t(key.count) * (key.is32 ? 4 : 2)) == c.hash;
+      const bool same = SameAsProven(key.src, size_t(key.count) * (key.is32 ? 4 : 2), c.proven_flush, c.hash);  // pgr3-nx
       g_card_diag[7] += same && c.proven_flush != UINT64_MAX && banjo::renut_gpu::StoreCardsVerifyOn();
       banjo::renut_gpu::CountExactCheck(uint64_t(key.count) * (key.is32 ? 4 : 2), !same,
                                         c.exact_frame == g_stream_cache_frame);
@@ -7265,7 +7367,7 @@ bool ProveStreamCopy(const StreamKey &key, CachedStream &c) {
         CardsProve(key.guest, size_t(key.count) * key.stride, c.proven_flush, c.hash)) {
       c.proven_flush = g_flush_serial;
     } else if (c.proven_flush != g_flush_serial) {
-      const bool same = ExactHash(key.guest, size_t(key.count) * key.stride) == c.hash;
+      const bool same = SameAsProven(key.guest, size_t(key.count) * key.stride, c.proven_flush, c.hash);  // pgr3-nx
       banjo::renut_gpu::CountExactCheck(uint64_t(key.count) * key.stride, !same,
                                         c.exact_frame == g_stream_cache_frame);
       c.exact_frame = g_stream_cache_frame;
@@ -7294,7 +7396,7 @@ bool ProveIndexCopy(const IndexKey &key, CachedIndices &c) {
     if (c.proven_flush != g_flush_serial && CardsProve(key.src, bytes, c.proven_flush, c.hash)) {
       c.proven_flush = g_flush_serial;
     } else if (c.proven_flush != g_flush_serial) {
-      const bool same = ExactHash(key.src, bytes) == c.hash;
+      const bool same = SameAsProven(key.src, bytes, c.proven_flush, c.hash);  // pgr3-nx
       banjo::renut_gpu::CountExactCheck(bytes, !same, c.exact_frame == g_stream_cache_frame);
       c.exact_frame = g_stream_cache_frame;
       if (!same) {
@@ -7394,7 +7496,7 @@ const FetchPoolEntry *FetchPoolCopy(const u8 *src, u32 size) {
       e.proven_flush = g_flush_serial;
       return &e;
     }
-    const bool same = ExactHash(src, size) == e.hash;
+    const bool same = SameAsProven(src, size, e.proven_flush, e.hash);  // pgr3-nx
     banjo::renut_gpu::CountExactCheck(size, !same, e.exact_frame == g_stream_cache_frame);
     e.exact_frame = g_stream_cache_frame;
     if (same) {
@@ -7754,7 +7856,7 @@ bool ProveCopyRange(const u8 *guest, size_t bytes, C &c) {
   if (c.proven_flush != g_flush_serial && CardsProve(guest, bytes, c.proven_flush, c.hash)) {
     c.proven_flush = g_flush_serial;
   } else if (c.proven_flush != g_flush_serial) {
-    const bool same = ExactHash(guest, bytes) == c.hash;
+    const bool same = SameAsProven(guest, bytes, c.proven_flush, c.hash);  // pgr3-nx
     banjo::renut_gpu::CountExactCheck(uint64_t(bytes), !same, c.exact_frame == g_stream_cache_frame);
     c.exact_frame = g_stream_cache_frame;
     if (!same) {
@@ -8572,7 +8674,7 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
             CardsProve(key.guest, size_t(key.count) * key.stride, cached->proven_flush, cached->hash)) {
           cached->proven_flush = g_flush_serial;  // banjo-nx: banjo_renut_store_cards
         } else if (cached->proven_flush != g_flush_serial) {
-          const bool same = ExactHash(key.guest, size_t(key.count) * key.stride) == cached->hash;
+          const bool same = SameAsProven(key.guest, size_t(key.count) * key.stride, cached->proven_flush, cached->hash);  // pgr3-nx
           g_card_diag[7] += same && cached->proven_flush != UINT64_MAX && banjo::renut_gpu::StoreCardsVerifyOn();
           banjo::renut_gpu::CountExactCheck(uint64_t(key.count) * key.stride, !same,
                                             cached->exact_frame == g_stream_cache_frame);
@@ -8690,6 +8792,44 @@ u32 DrawStreamKeys(const GuestDevice &device, const DrawCall &call, const Shader
   return n;
 }
 
+// pgr3-nx (2026-12-02, the user: "pixel identical gpu and shader optimisations"): a bound fetch's byte order in its
+// type word as well (bits 22-23, bit 24 set), the order of its stream source. shader_common.h's vfetchBound takes it
+// from there when the bit is set, else from the fetch slot (slot & 3) as before; a pipeline that has the type words as
+// constants (FetchSpecWords: 920-923, 980-984) then swaps each fetched word the one known way: Project Gotham Racing
+// 3's bound-fetch vertex shaders (vs_CAFD4C8595F5CD6B and vs_D0E0CD0495F77299 under Tokyo's ps_385C40D2E7A78580, 642
+// draws a frame; vs_4100C208869D1B3D) computed all four swaps and a pick for every word, about 400 of their 700-840
+// instructions. CheckBoundFetchEndians compares it with the slot the copy wrote and clears the bit where they differ
+// (an export window, a control-point fetch): the same value either way.
+REXCVAR_DEFINE_BOOL(pgr3_bound_fetch_endian, true, "Renut",
+                    "pgr3-nx: a bound vertex fetch's byte order in its type word too, so the pipelines that have the "
+                    "type as a constant swap each word one known way (the same values). false: from the fetch slot at "
+                    "run time, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool BoundFetchEndianOn() {
+  static const bool on = REXCVAR_GET(pgr3_bound_fetch_endian);
+  return on;
+}
+void CheckBoundFetchEndians(SharedConstants &sc, u32 bound_entries) {
+  if (!BoundFetchEndianOn())
+    return;
+  for (u32 bits = bound_entries; bits; bits &= bits - 1) {
+    u32 &word = sc.bound_fetch[std::countr_zero(bits)][3];
+    if (!(word & (1u << 24)))
+      continue;
+    const u32 index = sc.bound_fetch[std::countr_zero(bits)][0];
+    const u32 slot_endian = index < 96 ? (sc.vertex_fetch_slots[index] & 3u) : 0u;
+    if (((word >> 22) & 3u) == slot_endian)
+      continue;
+    word &= ~(7u << 22);
+    MarkShared(sc, &word, sizeof(word));
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+      RGPU_INFO("[renut] pgr3_bound_fetch_endian: fetch {} reads its slot in order {}, its source said another: the "
+                "order left to the slot for this draw",
+                index, slot_endian);
+  }
+}
+
 // The vertex inputs the shader reads from its declaration by an index other
 // than the vertex index (vfetchBound): each described from the declaration's
 // element for it. Returns the fetch constants (bit i = index 64 + i) whose
@@ -8719,6 +8859,10 @@ u32 DescribeBoundFetches(const GuestDevice &device, const DrawCall &call, const 
       sc.bound_fetch[i][1] = u32(e.Offset) / 4;
       sc.bound_fetch[i][2] = src.stride / 4;
       sc.bound_fetch[i][3] = BoundDeclType(u32(e.Type)) & 0x3FFFFFu;
+      // pgr3-nx (2026-12-02): its byte order and fetch index too (shader_common.h). Port 502, hardened: only an index
+      // the five bits hold (64-95); any other leaves the bits clear and the shader reads the slot, as before.
+      if (BoundFetchEndianOn() && fetch_index >= 64u && fetch_index - 64u < 32u)
+        sc.bound_fetch[i][3] |= (1u << 24) | ((src.endian & 3u) << 22) | (1u << 30) | ((fetch_index - 64u) << 25);
       mask |= 1u << (fetch_index - 64);
       if (entries)
         *entries |= 1u << i;  // banjo-nx (2026-10-26)
@@ -14126,6 +14270,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
       MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
 #endif
   }
+  CheckBoundFetchEndians(sc, bound_entries);  // pgr3-nx (2026-12-02)
 
   // The float constants (the groups the recording says changed), then the shared constants' marked lines.
   static constexpr u32 kNoRegisters[8] = {};
@@ -17903,6 +18048,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
     MarkShared(sc, &sc.vertex_fetch_bytes, sizeof(sc.vertex_fetch_bytes));
   }
+  CheckBoundFetchEndians(sc, bound_entries);  // pgr3-nx (2026-12-02)
   if (g_dump_fetch) {
     static uint32_t logged = 0;
     if (logged++ < 24)
@@ -19491,6 +19637,14 @@ void AdvanceStreamCacheFrameLocked() {
     RGPU_INFO("[renut] vertex streams read from kept export results (sasrt_renut_exports_held): {} in 300 frames; {} kept",
               g_held_reads, g_held_exports.size());
     g_held_reads = 0;
+  }
+  // pgr3-nx (2026-12-02): pgr3_renut_page_hashes' line, every 600 frames.
+  if ((g_stream_cache_frame + 1) % 600 == 0 && (g_page_hash_stats[0] || g_page_hash_stats[3])) {
+    RGPU_INFO("[renut] page hashes (pgr3_renut_page_hashes), 600 frames: {} checks by their written pages ({:.1f} MB "
+              "rehashed, {:.1f} MB not), {} ranges' pages hashed after a whole hash",
+              g_page_hash_stats[0], double(g_page_hash_stats[1]) / 1048576.0,
+              double(g_page_hash_stats[2]) / 1048576.0, g_page_hash_stats[3]);
+    std::fill(std::begin(g_page_hash_stats), std::end(g_page_hash_stats), 0);
   }
   if (++g_stream_cache_frame % 60)
     return;
@@ -21310,11 +21464,15 @@ bool RestoreDepthFromColorLocked(HostSurface *depth, HostSurface *color) {
   return true;
 }
 
+static bool ResolveCopyFormatExact(plume::RenderFormat format);
 bool ResolveCopyPossible(const HostSurface *surface, const HostTexture *dest) {
   if (!State().resolve_copy_ps || !dest->texture || !dest->render_target || dest->host_format != surface->format ||
       dest->dimension != TextureDimension::Tex2D || dest->stacked)
     return false;
-  switch (surface->format) {  // formats a texel load gives back exactly when written as a colour
+  return ResolveCopyFormatExact(surface->format);
+}
+static bool ResolveCopyFormatExact(plume::RenderFormat format) {
+  switch (format) {  // formats a texel load gives back exactly when written as a colour
   case plume::RenderFormat::R8G8B8A8_UNORM:
   case plume::RenderFormat::B8G8R8A8_UNORM:
   case plume::RenderFormat::R16G16B16A16_UNORM:
@@ -21409,8 +21567,11 @@ bool DrawSampleGridResolveLocked(HostSurface *grid, HostTexture *dest, const plu
 // when not converting).
 // renut-ultimate (2026-11-13, sasrt-nx's sasrt_gpu_diag_resolve_split): 'split_surface', DrawResolveCopy's source with
 // the split diagnostic on (its parts 1 and 2 are marked here, part 0 there); null for none (the staging sources).
+// pgr3-nx (2026-12-02, pgr3_resolve_layer_draw): 'layer_framebuffer', a framebuffer over one layer of dest (a cube face)
+// to draw into instead of dest->copy_framebuffer; null for dest's own.
 bool DrawCopyFromSlotLocked(uint32_t source_slot, HostTexture *dest, const plume::RenderRect &rect, uint32_t host_x,
-                            uint32_t host_y, float color_scale, const HostSurface *split_surface = nullptr) {
+                            uint32_t host_y, float color_scale, const HostSurface *split_surface = nullptr,
+                            plume::RenderFramebuffer *layer_framebuffer = nullptr) {
   auto &s = State();
   if (source_slot == kInvalidDescriptor || !s.resolve_copy_ps || !dest->texture || !dest->render_target)
     return false;
@@ -21431,7 +21592,7 @@ bool DrawCopyFromSlotLocked(uint32_t source_slot, HostTexture *dest, const plume
       return false;
     pipeline->setName("renut resolve copy");
   }
-  if (!dest->copy_framebuffer) {
+  if (!layer_framebuffer && !dest->copy_framebuffer) {
     const plume::RenderTexture *targets[] = {dest->texture.get()};
     dest->copy_framebuffer = s.device->createFramebuffer(plume::RenderFramebufferDesc(targets, 1));
     if (!dest->copy_framebuffer)
@@ -21445,7 +21606,7 @@ bool DrawCopyFromSlotLocked(uint32_t source_slot, HostTexture *dest, const plume
     gpu_profile::Mark(s, SasrtResolvePartLabel(surface, 1));
     gpu_profile::CountDraw(s, SasrtResolvePartLabel(surface, 1));  // its resolves a frame
   }
-  cmd->setFramebuffer(dest->copy_framebuffer.get());
+  cmd->setFramebuffer(layer_framebuffer ? layer_framebuffer : dest->copy_framebuffer.get());
   cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(dest->alloc_width), float(dest->alloc_height)));
   cmd->setScissors(plume::RenderRect(int32_t(host_x), int32_t(host_y), int32_t(host_x) + (rect.right - rect.left),
                                      int32_t(host_y) + (rect.bottom - rect.top)));
@@ -21546,6 +21707,75 @@ bool DrawResolveCopy(HostSurface *surface, HostTexture *dest, const plume::Rende
     gpu_profile::Mark(s, SasrtResolvePartLabel(surface, 0));
   TransitionSurfaceLocked(surface, plume::RenderTextureLayout::SHADER_READ);
   return DrawCopyFromSlotLocked(source_slot, dest, rect, host_x, host_y, color_scale, split ? surface : nullptr);
+}
+
+// pgr3-nx (2026-12-02, pgr3_resolve_layer_draw; the GPU block): a colour resolve into a face of a cube destination drawn
+// into that face (DrawCopyFromSlotLocked through a framebuffer over the one layer), as DrawResolveCopy draws a 2D one,
+// instead of copied by the copy engine. PGR3 renders its reflection cube every frame as six 256x256 RGBA16F faces into
+// one target, each resolved into its face and cleared (resolve flags 0x300). The copy engine's copy took a full GPU
+// wait before it, one after (its texture cache invalidate) and one before the clear that follows: 18 full waits a frame
+// in the London grid's frame capture (con40), "resolves | colour 256x256 format 10 and clear" 0.54 ms a frame. The draw
+// needs only the fragment barriers of a render-to-texture pass. Same texels: the copy shader's texel load and colour
+// write give every format of ResolveCopyFormatExact back bit for bit (the 2D resolves' own path since 2026-10-18).
+// Only a single-level cube destination of the target's host format, single-sampled, no exponent bias; anything else is
+// copied as before. false: copied as before. Read at start. In-run A/B: banjo_renut_ab_target = 401.
+REXCVAR_DEFINE_BOOL(pgr3_resolve_layer_draw, true, "PGR3/GPU",
+                    "Renut's renderer on deko3d: a colour resolve into a cube face is drawn into the face, as the 2D "
+                    "resolves are, instead of copied by the copy engine (which waits for the whole GPU three times a "
+                    "face). Same texels. false: copied as before. Read at start")
+    .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
+uint64_t g_pgr3_layer_draws = 0;
+bool DrawResolveLayerCopyLocked(HostSurface *surface, HostTexture *dest, uint32_t slice, const plume::RenderRect &rect,
+                                uint32_t host_x, uint32_t host_y) {
+  static const bool on = REXCVAR_GET(pgr3_resolve_layer_draw);
+  if (!on || !IsDeko3D() || banjo::renut_gpu::g_ab_off_plain == 401)  // A/B 401: copied in the off half
+    return false;
+  auto &s = State();
+  if (!s.resolve_copy_ps || surface->samples != plume::RenderSampleCount::COUNT_1 || !dest->texture ||
+      !dest->render_target || dest->host_format != surface->format || dest->dimension != TextureDimension::Cube ||
+      dest->stacked || dest->has_stacked_alias || dest->mip_levels != 1 || dest->extra_levels != 0 ||
+      slice >= dest->depth || !ResolveCopyFormatExact(surface->format))
+    return false;
+  const uint32_t layers = dest->depth;
+  if (dest->stacked_layer_framebuffers.size() < layers) {
+    dest->stacked_layer_views.reserve(layers);
+    dest->stacked_layer_framebuffers.reserve(layers);
+    for (uint32_t z = uint32_t(dest->stacked_layer_framebuffers.size()); z < layers; ++z) {
+      plume::RenderTextureViewDesc vd = plume::RenderTextureViewDesc::Texture2D(dest->host_format);
+      vd.mipSlice = 0;
+      vd.mipLevels = 1;
+      vd.arrayIndex = z;
+      vd.arraySize = 1;
+      auto lv = dest->texture->createTextureView(vd);
+      if (!lv)
+        return false;
+      const plume::RenderTexture *att = dest->texture.get();
+      const plume::RenderTextureView *att_view = lv.get();
+      plume::RenderFramebufferDesc fbd(&att, 1);
+      fbd.colorAttachmentViews = &att_view;
+      auto fb = s.device->createFramebuffer(fbd);
+      if (!fb) {
+        Video::RetireLocked(std::move(lv));
+        return false;
+      }
+      dest->stacked_layer_views.push_back(std::move(lv));
+      dest->stacked_layer_framebuffers.push_back(std::move(fb));
+    }
+  }
+  const uint32_t source_slot = SurfaceSampleSlotLocked(surface);
+  if (source_slot == kInvalidDescriptor)
+    return false;
+  TransitionSurfaceLocked(surface, plume::RenderTextureLayout::SHADER_READ);
+  if (!DrawCopyFromSlotLocked(source_slot, dest, rect, host_x, host_y, 1.0f, nullptr,
+                              dest->stacked_layer_framebuffers[slice].get()))
+    return false;
+  ++g_pgr3_layer_draws;
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 2))
+    RGPU_INFO("[renut] colour resolve of {:08X} ({}x{}) into face {} of cube {:08X} drawn into the face "
+              "(pgr3_resolve_layer_draw; {} so far)",
+              surface->guest_va, surface->width, surface->height, slice, dest->guest_va, g_pgr3_layer_draws);
+  return true;
 }
 
 // halo3-nx (2026-11-03): a resolve about to read 'surface', when another format's target over the same EDRAM view was drawn to
@@ -23244,6 +23474,9 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
         } else if (IsDeko3D() && banjo::renut_gpu::DrawResolvesOn() && slice == 0 && z == 0 &&
                    DrawResolveCopy(surface, dest, copy_rect, copy_x, copy_y)) {
           // banjo-nx (2026-10-18): drawn, not copied (deko3d).
+        } else if (IsDeko3D() && banjo::renut_gpu::DrawResolvesOn() && z == 0 && dest_level == 0 && exp_bias == 0 &&
+                   DrawResolveLayerCopyLocked(surface, dest, slice, rect, host_x, host_y)) {
+          // pgr3-nx (2026-12-02, pgr3_resolve_layer_draw): a cube face, drawn into the face.
         } else {
           if (S4CaptureActive()) [[unlikely]]  // S4ep2-XBLA-nx: the frame captures
             S4CaptureNote(fmt::format("path: plain copy, rect {} {} {} {} to {},{}", rect.left, rect.top, rect.right,

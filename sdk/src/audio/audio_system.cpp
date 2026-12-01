@@ -15,6 +15,7 @@
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/audio_system.h>
 #include <rex/audio/flags.h>
+#include <rex/audio/wma_player.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/dbg.h>
 #include <rex/logging.h>
@@ -92,6 +93,8 @@ AudioSystem::AudioSystem(runtime::FunctionDispatcher* function_dispatcher)
 
   resume_event_ = rex::thread::Event::CreateAutoResetEvent(false);
   assert_not_null(resume_event_);
+
+  wma_player_ = std::make_unique<WmaPlayer>(this);
 }
 
 AudioSystem::~AudioSystem() {
@@ -229,7 +232,9 @@ void AudioSystem::RunClientCallback(system::XHostThread* thread, size_t index, u
   auto global_lock = global_critical_region_.Acquire();
   uint32_t client_callback = clients_[index].callback;
   uint32_t client_callback_arg = clients_[index].wrapped_callback_arg;
-  if (client_callback) {  // (UnregisterClient waits for this callback: see there)
+  const HostFrameCallback host_callback = clients_[index].host_callback;  // hexic2-nx (2026-11-04)
+  void* const host_arg = clients_[index].host_arg;
+  if (client_callback || host_callback) {  // (UnregisterClient waits for this callback: see there)
     if (own_worker) {
       own_dispatch_thread_[index] = std::this_thread::get_id();
       own_dispatching_[index].store(true, std::memory_order_release);
@@ -240,6 +245,17 @@ void AudioSystem::RunClientCallback(system::XHostThread* thread, size_t index, u
   }
   global_lock.unlock();
 
+  // hexic2-nx (2026-11-04): a host client (WmaPlayer) runs host code only: no hook before the frame and, under port 472,
+  // no guest_callback_mutex_ (its frame goes in through SubmitFrame, under the global lock).
+  if (host_callback) {
+    host_callback(host_arg);
+    if (own_worker) {
+      own_dispatching_[index].store(false, std::memory_order_release);
+    } else {
+      dispatching_client_.store(-1, std::memory_order_release);
+    }
+    return;
+  }
   if (!client_callback) {
     REXAPU_DEBUG("AudioWorker: semaphore signaled for client {} but callback is 0", index);
     return;
@@ -370,6 +386,10 @@ int AudioSystem::FindFreeClient() {
 void AudioSystem::Initialize() {}
 
 void AudioSystem::Shutdown() {
+  // hexic2-nx (2026-11-04): its thread reads through the file system and pushes into its client, both about to go.
+  if (wma_player_) {
+    wma_player_->Shutdown();
+  }
   if (!worker_running_) {
     return;
   }
@@ -442,7 +462,8 @@ void AudioSystem::Shutdown() {
   }
 }
 
-X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, size_t* out_index) {
+X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, size_t* out_index,
+                                     HostFrameCallback host_callback, void* host_arg) {
   REXAPU_DEBUG("AudioSystem::RegisterClient: callback={:08X} callback_arg={:08X}", callback,
                callback_arg);
   auto global_lock = global_critical_region_.Acquire();
@@ -466,7 +487,7 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, s
   uint32_t ptr = memory()->SystemHeapAlloc(0x4);
   memory::store_and_swap<uint32_t>(memory()->TranslateVirtual(ptr), callback_arg);
 
-  clients_[index] = {driver, callback, callback_arg, ptr, true};
+  clients_[index] = {driver, callback, callback_arg, ptr, true, host_callback, host_arg};
   REXLOG_INFO("[audio] render driver client {} registered (callback {:08X})", index, callback);
 
   if (out_index) {
@@ -478,6 +499,14 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg, s
   }
 
   return X_STATUS_SUCCESS;
+}
+
+X_STATUS AudioSystem::RegisterHostClient(HostFrameCallback callback, void* arg, size_t* out_index) {
+  // The host callback goes in with the client, under the lock the worker reads a client under, so a worker cannot see
+  // the client without it and spend a frame slot on it, which would never come back. (pgr3-nx, 2026-12-01, on port
+  // 472: set inside RegisterClient, which starts the client's own worker after it lets the lock go; hexic2-nx held
+  // the recursive lock around RegisterClient instead, which would now start that thread under it.)
+  return RegisterClient(0, 0, out_index, callback, arg);
 }
 
 void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {

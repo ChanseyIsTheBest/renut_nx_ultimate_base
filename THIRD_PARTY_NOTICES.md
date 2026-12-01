@@ -23,6 +23,8 @@ Ports 471-477 (2026-12-01) are this repository's own code after ideas from these
 
 Ports 481-483 (2026-12-02) take their changes from BanhMi93P's sleeping-dogs-nx v1.0.4 / v1.0.5 (GPL-3.0), as earlier rows did from its v1.0.3 (ports 399-402, 414, 417-419); docs/ultimate-fixes.md credits each.
 
+Ports 484-504 (2026-12-02) take their changes from pgr3-nx (Project Gotham Racing 3's Switch port, GPL-3.0), 489's title playlist player from hexic2-nx (Hexic 2's); docs/ultimate-fixes.md credits each.
+
 The Horizon (Switch) layer added to `sdk/` is under the SDK's BSD-3-Clause license, and the changes in `shaders/` and
 `app/thirdparty/reblue-XenosRecomp` under XenosRecomp's MIT license, so they can be reused by other ports. The rest of
 this repository (`app/`, `tools/`, `docs/`) is GPL-3.0 (`LICENSE`).

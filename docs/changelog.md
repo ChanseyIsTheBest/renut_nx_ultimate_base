@@ -621,3 +621,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 482: sd_renut_scale_ratio_keys (on): the sampler and viewport caches keyed on a scale code's ratio
   (dynamic resolution's flickering textures).
 - Port 483: port 400's optional threading file without the unlocked Event::Signal / Reset returns.
+- Ports 484-504: pgr3-nx's hand-off (Project Gotham Racing 3): FPSCR on host threads, XDK 2099 tools, title
+  playlists (WMA v2, MP3, Opus stand-ins), real occlusion answers (off), relaunched titles (off), frame_cap "Game"
+  (the new default), uam's register allocator fix, the translator's cube directions in registers and unguarded
+  reordered blocks, page hashes for cached ranges, async overlapped reads (off), bound fetch byte order, cube-face
+  resolves drawn, analysis tools; hardened (keys, guards, a verify key, tests).

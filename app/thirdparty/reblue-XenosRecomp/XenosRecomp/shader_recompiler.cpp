@@ -13,6 +13,8 @@ static constexpr std::string_view KILL_OUTPUT_PLACEHOLDER = "/*renut kill output
 static constexpr std::string_view LOOP_CONSTANTS_PLACEHOLDER = "/*renut loop constants*/";  // halo3-nx
 // vivapinata-nx (2026-11-03): stands for the cube instruction's helper: cube, or cubeValues in a shader with no cube fetch.
 static constexpr std::string_view CUBE_OP_PLACEHOLDER = "renutCubeOp";
+// pgr3-nx (2026-12-02): where RENUT_CUBE_SLOTS goes, ahead of shader_common.h (see the end of recompile()).
+static constexpr std::string_view CUBE_SLOTS_PLACEHOLDER = "//@renut_cube_slots@\n";
 // vivapinata-nx (2026-11-03): stands after renutVertexRegisters for the control points' read (fetchesControlPoints).
 static constexpr std::string_view CONTROL_POINTS_PLACEHOLDER = "/*renut control points*/";
 #endif
@@ -160,6 +162,60 @@ static bool SpliceOutlinedOn()
 {
     static const bool on = [] { const char* v = std::getenv("RENUT_RECOMP_SPLICE_OUTLINED"); return !(v && v[0] == '0'); }();
     return on;
+}
+
+// pgr3-nx (2026-12-02): RENUT_CUBE_REGISTERS=0 in the environment, every shader keeps the cube ops' directions in the
+// array (CubeMapData, shader_common.h) as before.
+static bool CubeRegistersOn()
+{
+    static const bool on = [] { const char* v = std::getenv("RENUT_CUBE_REGISTERS"); return !(v && v[0] == '0'); }();
+    return on;
+}
+
+// pgr3-nx (2026-12-02): every CF instruction runs at most once in a pass of the shader (no loop, call or return
+// instruction, and the jumps and fall-throughs make an acyclic graph: Kahn's algorithm places them all, as port 475's
+// census), so each cube op in the shader's text runs at most once.
+static bool EachCfRunsOnce(const std::vector<ControlFlowInstruction>& cfs, uint32_t count)
+{
+    const uint32_t n = std::min<uint32_t>(count, uint32_t(cfs.size()));
+    std::vector<std::vector<uint32_t>> next(n);
+    std::vector<uint32_t> incoming(n, 0);
+    for (uint32_t k = 0; k < n; ++k)
+    {
+        const auto op = cfs[k].opcode;
+        if (op == ControlFlowOpcode::LoopStart || op == ControlFlowOpcode::LoopEnd ||
+            op == ControlFlowOpcode::CondCall || op == ControlFlowOpcode::Return)
+            return false;
+        const bool falls = op != ControlFlowOpcode::ExecEnd &&
+                           !(op == ControlFlowOpcode::CondJmp && cfs[k].condJmp.isUnconditional);
+        if (falls && k + 1 < n)
+            next[k].push_back(k + 1);
+        if (op == ControlFlowOpcode::CondJmp)
+        {
+            const uint32_t target = uint32_t(cfs[k].condJmp.address);
+            if (target >= n)
+                return false;  // a jump the graph cannot follow: not proven
+            if (target != k + 1)
+                next[k].push_back(target);
+        }
+        for (uint32_t s : next[k])
+            ++incoming[s];
+    }
+    std::vector<uint32_t> ready;
+    for (uint32_t k = 0; k < n; ++k)
+        if (incoming[k] == 0)
+            ready.push_back(k);
+    uint32_t placed = 0;
+    while (!ready.empty())
+    {
+        const uint32_t k = ready.back();
+        ready.pop_back();
+        ++placed;
+        for (uint32_t s : next[k])
+            if (--incoming[s] == 0)
+                ready.push_back(s);
+    }
+    return placed == n;
 }
 
 // renut-ultimate (port 475): RENUT_RECOMP_ACYCLIC_REORDER=0 in the environment, an acyclic shader the structurizer
@@ -499,7 +555,8 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
                 indent();
                 print("r{}.", instr.dstRegister);
                 printDstSwizzle(instr.dstSwizzle, false);
-                println(" = vfetchBound(g_BoundFetch({0}), g_VertexFetchSlot(g_BoundFetch({0}).x), r{1}.{2}, {3}, {4}, {5}).{6};",
+                // pgr3-nx (2026-12-02): the slot by boundFetchIndex (shader_common.h), a constant where the type word is.
+                println(" = vfetchBound(g_BoundFetch({0}), g_VertexFetchSlot(boundFetchIndex(g_BoundFetch({0}))), r{1}.{2}, {3}, {4}, {5}).{6};",
                     inputIndex, full.srcRegister, SWIZZLES[full.srcSwizzle], full.isIndexRounded ? "true" : "false",
                     instr.signedRfModeAll ? "true" : "false", int32_t(instr.expAdjust), sourceSwizzle);
             }
@@ -2300,6 +2357,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
     if (DmcTargetWideAlpha())
         out += "#define DMC_TARGET_WIDE_ALPHA 1\n";  // dmc_devil-nx: shader_common.h's banjoTrim
+    out += CUBE_SLOTS_PLACEHOLDER;  // pgr3-nx: RENUT_CUBE_SLOTS or nothing, decided at the end (see there)
     out += include;
     out += '\n';
 
@@ -3022,6 +3080,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     std::vector<uint32_t> reorderPosition;    // CF instruction -> its position
     std::vector<uint8_t> reorderFallsThrough; // CF instruction -> goes on to the next one
     std::vector<size_t> reorderBlockStart;    // where each CF instruction's text starts in `out`
+    std::vector<std::vector<uint32_t>> reorderNext;  // pgr3-nx: CF instruction -> its successors (the reorder's graph)
 
 #ifdef RENUT_RECOMP
     // Per-instruction control flow summary for the structurizer below.
@@ -3507,7 +3566,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 }
                 reordered = at == n && reorderPosition[0] == 0;
                 if (reordered)
+                {
+                    reorderNext = next;
                     fprintf(stderr, "renut_cf_census: %u CF instructions emitted straight (acyclic reorder)\n", n);
+                }
             }
         }
     }
@@ -4119,8 +4181,121 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             const size_t end = i + 1 < n ? reorderBlockStart[i + 1] : textEnd;
             blocks[reorderPosition[i]] = out.substr(reorderBlockStart[i], end - reorderBlockStart[i]);
         }
+        /*
+         * pgr3-nx (2026-12-02, the user: "pixel identical gpu and shader optimisations"): the blocks every run reaches,
+         * unguarded. A block at position p is reached by every run when no edge of the graph (a fall-through or a jump,
+         * in positions) goes from before p to after it and no block before p can end the shader (a `return`, or a
+         * jump past the last instruction): every path then passes through p, and the last skipTo set before it is p
+         * itself (an edge to an earlier position runs that block first, which sets skipTo again). So its
+         * `if (skipTo <= p)` is always true: dropped, the same statements run in the same order. Why it pays: after a
+         * jump on a per-pixel predicate skipTo is no longer a constant the compiler folds, and every later block kept
+         * a compare and a branch on it to the end of the shader (the world shader ps_484F06FA13023A8A: 15 branches,
+         * 18 compares and 32 selects left in its console variants); after an unguarded block skipTo is a constant
+         * again. RENUT_REORDER_UNGUARD=0 in the environment keeps every guard.
+         */
+        static const bool unguardOn = [] {
+            const char *v = std::getenv("RENUT_REORDER_UNGUARD");
+            return !(v && v[0] == '0');
+        }();
+        if (unguardOn && reorderNext.size() == n)
+        {
+            std::vector<uint8_t> crossed(n + 1, 0);  // positions some edge jumps over
+            std::vector<uint8_t> exits(n, 0);        // positions whose block can end the shader
+            for (size_t k = 0; k < n; ++k)
+            {
+                const uint32_t from = reorderPosition[k];
+                for (uint32_t s : reorderNext[k])
+                {
+                    const uint32_t to = reorderPosition[s];
+                    for (uint32_t q = from + 1; q < to && q < n; ++q)
+                        crossed[q] = 1;
+                }
+                if (cfs[k].opcode == ControlFlowOpcode::CondJmp && uint32_t(cfs[k].condJmp.address) >= n)
+                    exits[from] = 1;
+                if (k + 1 == n && k < reorderFallsThrough.size() && reorderFallsThrough[k])
+                    exits[from] = 1;  // falls on past the last instruction: skipTo past every position
+                if (blocks[from].find("return") != std::string::npos)
+                    exits[from] = 1;
+            }
+            uint32_t unguarded = 0;
+            bool exitBefore = false;
+            for (uint32_t p = 0; p < n; ++p)
+            {
+                if (p > 0 && !crossed[p] && !exitBefore)
+                {
+                    const std::string guard = fmt::format("\tif (skipTo <= {})\n", p);
+                    if (blocks[p].compare(0, guard.size(), guard) == 0)
+                    {
+                        blocks[p].erase(0, guard.size());
+                        ++unguarded;
+                    }
+                }
+                if (exits[p])
+                    exitBefore = true;
+            }
+            fprintf(stderr, "renut_cf_census: acyclic reorder: %u of %zu blocks reached by every run, unguarded\n",
+                    unguarded, n);
+        }
+        /*
+         * pgr3-nx (2026-12-02): chains nested. A guarded block at position q whose only predecessor is the block at
+         * q - 1, which goes nowhere else (no jump, no end of the shader), runs exactly when that one runs: q - 1 sets
+         * skipTo to q and nothing else can reach q. So q's statements go inside q - 1's block, without q's own test
+         * (the same statements in the same order): a run of blocks after a jump on a per-pixel predicate becomes one
+         * test instead of one a block. RENUT_REORDER_CHAINS=0 keeps the blocks apart.
+         */
+        static const bool chainsOn = [] {
+            const char *v = std::getenv("RENUT_REORDER_CHAINS");
+            return !(v && v[0] == '0');
+        }();
+        std::vector<std::string> merged;
+        if (chainsOn && unguardOn && reorderNext.size() == n)
+        {
+            std::vector<std::vector<uint32_t>> succ(n), pred(n);
+            std::vector<uint8_t> ends(n, 0);
+            for (size_t k = 0; k < n; ++k)
+            {
+                const uint32_t from = reorderPosition[k];
+                for (uint32_t s : reorderNext[k])
+                {
+                    succ[from].push_back(reorderPosition[s]);
+                    pred[reorderPosition[s]].push_back(from);
+                }
+                if ((cfs[k].opcode == ControlFlowOpcode::CondJmp && uint32_t(cfs[k].condJmp.address) >= n) ||
+                    (k + 1 == n && k < reorderFallsThrough.size() && reorderFallsThrough[k]) ||
+                    blocks[from].find("return") != std::string::npos)
+                    ends[from] = 1;
+            }
+            uint32_t nested = 0;
+            for (uint32_t q = 0; q < n; ++q)
+            {
+                const std::string guard = fmt::format("\tif (skipTo <= {})\n", q);
+                const bool guarded = blocks[q].compare(0, guard.size(), guard) == 0;
+                const std::string close = "\t}\n";
+                const bool chain = q > 0 && guarded && !merged.empty() && pred[q].size() == 1 && pred[q][0] == q - 1 &&
+                                   succ[q - 1].size() == 1 && succ[q - 1][0] == q && !ends[q - 1] &&
+                                   merged.back().size() >= close.size() &&
+                                   merged.back().compare(merged.back().size() - close.size(), close.size(), close) == 0;
+                if (chain)
+                {
+                    std::string& outer = merged.back();
+                    outer.resize(outer.size() - close.size());
+                    outer += blocks[q].substr(guard.size());  // its own { ... } scope, inside q - 1's
+                    outer += close;
+                    ++nested;
+                }
+                else
+                {
+                    merged.push_back(blocks[q]);
+                }
+            }
+            fprintf(stderr, "renut_cf_census: acyclic reorder: %u blocks nested into the block before them\n", nested);
+        }
+        else
+        {
+            merged = std::move(blocks);
+        }
         out.resize(reorderBlockStart[0]);
-        for (const std::string& b : blocks)
+        for (const std::string& b : merged)
             out += b;
     }
     else if (!simpleControlFlow)
@@ -4203,8 +4378,26 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     }
     {
         const std::string_view cubeHelper = hasCubeFetch ? "cube" : "cubeValues";
+        uint32_t cubeOps = 0;
         for (size_t at = out.find(CUBE_OP_PLACEHOLDER); at != std::string::npos; at = out.find(CUBE_OP_PLACEHOLDER, at))
+        {
             out.replace(at, CUBE_OP_PLACEHOLDER.size(), cubeHelper);
+            ++cubeOps;
+        }
+        // pgr3-nx (2026-12-02, the console: 31 of PGR3's pixel shaders kept 256 bytes a pixel in local memory for the
+        // array): a shader with a cube fetch whose cube ops each run at most once gets the directions in registers
+        // (shader_common.h, CubeMapData): RENUT_CUBE_SLOTS, the number of cube ops in its text (1-16), bounds the slot
+        // a cube op writes. Otherwise the array, as before.
+        std::string slots;
+#ifdef RENUT_RECOMP
+        if (hasCubeFetch && cubeOps > 0 && cubeOps <= 16 && CubeRegistersOn() && EachCfRunsOnce(cfs, instrCount))
+        {
+            slots = "#define RENUT_CUBE_SLOTS " + std::to_string(cubeOps) + "\n";
+            fprintf(stderr, "renut_cube_slots: %u cube ops, directions in registers\n", cubeOps);
+        }
+#endif
+        if (size_t at = out.find(CUBE_SLOTS_PLACEHOLDER); at != std::string::npos)
+            out.replace(at, CUBE_SLOTS_PLACEHOLDER.size(), slots);
     }
     if (size_t at = out.find(CONTROL_POINTS_PLACEHOLDER); at != std::string::npos)
     {
