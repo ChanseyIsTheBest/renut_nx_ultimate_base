@@ -2674,6 +2674,18 @@ namespace plume {
             const uint32_t size = uint32_t(dkImageLayoutGetSize(&t->layout));
             const uint32_t align = dkImageLayoutGetAlignment(&t->layout);
             DkMemBlock block = device->makeBlock(alignUp(size, std::max<uint32_t>(align, DK_MEMBLOCK_ALIGNMENT)), DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "swapchain image");
+            if (!block) {
+                // sasrt-nx (2026-12-02; the 1.0.x crash log on the user's card: dkImageInitialize on a null block here,
+                // the heap out): no swapchain this time. makeBlock raised the memory emergency (the renderer frees what
+                // it can at its next frame); the present is skipped and the next one tries again (needsResize).
+                logf("swapchain image %u of %ux%u: no memory block for %u KiB; tried again at the next present", i, w, h,
+                     size >> 10);
+                textures.clear();
+                for (DkMemBlock b : blocks)
+                    device->destroyBlock(b);
+                blocks.clear();
+                return false;
+            }
             blocks.push_back(block);
             dkImageInitialize(&t->image, &t->layout, block, 0);
             t->valid = true;

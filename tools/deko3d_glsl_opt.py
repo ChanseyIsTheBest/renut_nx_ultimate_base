@@ -3421,13 +3421,32 @@ NOFXAA_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_930\n#define SPIRV_CROSS_CONSTAN
 NOFXAA_OUT = '    vec4 _1234 = mix(_1230, _1231, bvec4(!_509));'
 
 
+# sasrt-nx (2026-12-03): the variables by their shapes, not their numbers: the 12-02 regeneration (base port 504)
+# renumbered them (_277 -> _279, _1234 -> _1236) and the pass matched nothing, so the game's whole FXAA ran before SMAA
+# again (0.95 ms a frame on the console, Carrier Zone). The centre sample: the variable the first branch of main sets
+# to the first textureLod of texture b0 at TEXCOORD0 in its else (the fetch without its sign / exponent code); the
+# result: the one `vec4 _N = mix(_A, _B, bvec4(!_C));`.
+NOFXAA_OUT_RE = re.compile(r'^    vec4 (_\d+) = mix\((_\d+), (_\d+), bvec4\(!(_\d+)\)\);$', re.M)
+NOFXAA_FETCH_RE = re.compile(r'^    vec4 (_\d+) = (?:textureLod\(dk_tex_b0, DK_IN_in_var_TEXCOORD0\.xy, 0\.0\)|texture\(dk_tex_b0, DK_IN_in_var_TEXCOORD0\.xy\));$', re.M)
+
+
 def pass_nofxaa(text, name=None):
-    """FXAA 360's result is its centre sample (_277: the fetch with its sign / exponent code) where it finds no edge,
-    the blend of its edge samples where it does (_1234); with 930 = 1 the result is the centre sample everywhere, and
-    uam drops the edge search. Only for the shader it was read from (the variable names are that shader's)."""
-    if not name or name.upper() not in NOFXAA_PS or text.count(NOFXAA_OUT) != 1 or 'vec4 _277;' not in text:
+    """FXAA 360's result is its centre sample (the first fetch with its sign / exponent code) where it finds no edge,
+    the blend of its edge samples where it does; with 930 = 1 the result is the centre sample everywhere, and uam
+    drops the edge search. Only for the shader it was read from."""
+    if not name or name.upper() not in NOFXAA_PS or 'g_sasrtNoFxaa' in text:
         return text
-    text = text.replace(NOFXAA_OUT, '    vec4 _1234 = (g_sasrtNoFxaa != 0u) ? _277 : mix(_1230, _1231, bvec4(!_509));')
+    outs = NOFXAA_OUT_RE.findall(text)
+    fetch = NOFXAA_FETCH_RE.search(text)
+    if len(outs) != 1 or not fetch:
+        return text
+    centre = re.search(r'^\s+(_\d+) = ' + re.escape(fetch.group(1)) + r';$', text, re.M)
+    if not centre or ('vec4 ' + centre.group(1) + ';') not in text:
+        return text
+    out, a, b, c = outs[0]
+    line = f'    vec4 {out} = mix({a}, {b}, bvec4(!{c}));'
+    new = f'    vec4 {out} = (g_sasrtNoFxaa != 0u) ? {centre.group(1)} : mix({a}, {b}, bvec4(!{c}));'
+    text = text.replace(line, new)
     return insert_before_main(text, NOFXAA_DECL)
 
 

@@ -3137,8 +3137,9 @@ namespace plume {
     bool Deko3DRefreshPipelineSlow(RenderPipeline *pipeline) {
         auto *p = static_cast<Deko3DGraphicsPipeline *>(pipeline);
         bool changed = false;
-        if (p->device)
-            p->device->refreshPipeline(p, changed);
+        g_deko3dStats.provisionalBinds++;  // sasrt-nx (2026-12-03)
+        if (p->device && p->device->refreshPipeline(p, changed))
+            g_deko3dStats.provisionalWaiting++;
         return changed;
     }
 

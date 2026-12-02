@@ -636,3 +636,13 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 511: tools/run_pc_verify.ps1 keeps its own keys apart from -Extra (they were the same variable).
 - Port 512: frame_cap "Game" reads the presentation interval in D3D_InitializePresentationParameters as well (a
   game with its own device init); docs: a port's own texture size buffer words from entry 96.
+- Port 513: `sasrt_export_cpu_wins` (off): a memory export's late write-back is dropped when the CPU changed its
+  window since the seed (SASRT's frames-ahead-1 crash).
+- Port 514: `sasrt_renut_kick_stream_copies` (off, exact but costly): with frames ahead, the game thread copies the
+  dynamic vertex streams at each kick, and the render thread converts from the copies (no exploding meshes).
+- Port 515: stream cache memory (on, the same pixels): overlapping whole copies refused, eviction for room at the
+  cap, no over-cap whole copies while memory is low, the drain drops drawn, whole and fetch copies too.
+- Port 516: a swapchain image without a memory block skips the present instead of crashing.
+- Port 517: diagnostics: physical-heap read faults logged with the guest context, provisional pipeline binds,
+  `sasrt_diag_fence_callers`.
+- Port 518: tools: pass_nofxaa matches FXAA by shape again; gpu_profile_summary.py item names.

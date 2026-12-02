@@ -59,6 +59,9 @@ namespace plume {
         // compiled in the background, background compiles done, stages that took their own variant afterwards.
         std::atomic<uint64_t> variantFallbacks{0}, variantBackground{0}, variantUpgrades{0};
         std::atomic<uint64_t> variantCacheReadsBackground{0};  // banjo-nx (2026-10-23): asyncCacheReads
+        // sasrt-nx (2026-12-03): binds of a pipeline still provisional (a stage on its generic variant) at a draw, and
+        // of those the ones whose variant was still being made (the draw drew with the generic variant).
+        std::atomic<uint64_t> provisionalBinds{0}, provisionalWaiting{0};
         // banjo-nx (2026-10-23): blocking compiles: those a drawing thread waited for (the game stopped) and the time
         // waited, those a background thread (prebuild) waited for; boost mode during them (compileWaitBoost): times
         // and time; the uam thread's rests between background compiles (backgroundCompileShare).

@@ -1183,6 +1183,9 @@ std::string ReportBody(const plume::Deko3DStats &st, uint64_t compiles) {
   // renut-ultimate (2026-11-10, port 59): descriptor writes and the ones lo_deko3d_descriptor_cache served.
   r += fmt::format("; descriptor writes {} ({} from the cache: lo_deko3d_descriptor_cache)", st.descriptorWrites.load(),
                    st.descriptorCacheHits.load());
+  // sasrt-nx (2026-12-03): draws that bound a provisional pipeline, and those drawn with a generic variant still.
+  r += fmt::format("; provisional pipeline binds {} ({} drawn with a generic variant still)", st.provisionalBinds.load(),
+                   st.provisionalWaiting.load());
   return r;
 }
 

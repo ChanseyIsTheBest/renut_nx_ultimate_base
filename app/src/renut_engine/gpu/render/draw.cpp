@@ -54,6 +54,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/guest/guest_records.h"
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/render/pipeline.h"
+#include "renut_engine/gpu/render/stream_cache_math.h"  // ports 514-515 (tested: tools/tests/stream_cache_math_test.cpp)
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/shader_library.h"  // banjo-nx: ShaderBoolSpecMask
 #include "renut_engine/gpu/render/surfaces.h"
@@ -1450,6 +1451,64 @@ REXCVAR_DEFINE_BOOL(sasrt_stream_cache_drain, true, "SASRT/Graphics",
                     "needed), so the chunk empties and goes back (SASRT's run mem14: 104-146 MB of copies in a 288 MB "
                     "pool)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// sasrt-nx (2026-12-02, the user: "also please figure out why the gpu region keeps growing"): the 1.0.1 console runs
+// (out/console_runs/c1124_101 s2-s6) had the pool at 512-736 MB holding 160-379 MB of copies within 4-5 minutes: the
+// drain fired once a run, dropped 0.2 MB and gave up, because the copies drawn every frame, the whole-buffer copies
+// and the fetch copies (never drained) kept every chunk. The pool's chunks are GPU region blocks, and the region gives
+// back only its bottom, so the region stayed at its high-water mark (942-1448 MB at a player's crashes).
+REXCVAR_DEFINE_BOOL(sasrt_stream_cache_drain_hot, true, "SASRT/Graphics",
+                    "sasrt_stream_cache_drain: the chunk being drained also loses its copies drawn in the last frame, its "
+                    "whole-buffer copies and its fetch copies (their entries go, as the idle pass's do; the draws convert "
+                    "into the upload ring until a copy is made again in another chunk), up to "
+                    "sasrt_stream_cache_drain_hot_kb a pass. The same pixels. false: only copies idle for a frame, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(sasrt_stream_cache_drain_hot_kb, 2048, "SASRT/Graphics",
+                     "sasrt_stream_cache_drain_hot: the bytes of drawn copies a drain pass (every 60 frames) may drop, in "
+                     "KB (each is converted again once: a few ms of the render thread a MB on the console)")
+    .range(64, 65536)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// sasrt-nx (2026-12-02, the user: Sanctuary Falls in World Tour at fixed 720p crashes; console run c1202_round_sf): the
+// track's intro made 507 MB of whole-buffer copies in 10 s (banjo_renut_whole_over_cap_mb lets them pass the 256 MB cap
+// by 256 MB), then every range copy was refused at the cap (220,000-450,000 a 10 s) and each draw converted its
+// vertices again: the render thread 90-137 ms a frame, 7-10 fps for 40 s after each load; the pressure pass (every 60
+// frames, copies idle 150 frames: 8.5 and 21 s at 7 fps) made room only late, and the pool's chunks held 544-784 MB of
+// the GPU region (1.07-1.33 GB; the release build's crashes: the heap out with the region at 1.37-1.6 GB).
+REXCVAR_DEFINE_BOOL(sasrt_stream_cache_evict, true, "SASRT/Graphics",
+                    "In a frame with copies refused at the stream cache's cap (or with the cache past it), the least "
+                    "recently drawn copies not drawn for sasrt_stream_cache_evict_idle_frames go at once (at most every "
+                    "4 frames) until the cache is an eighth under its cap, instead of waiting for the 60-frame pass. "
+                    "The same pixels (a copy dropped is converted again when drawn)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(sasrt_stream_cache_evict_idle_frames, 10, "SASRT/Graphics",
+                     "sasrt_stream_cache_evict: frames a copy must have gone undrawn to be dropped for room")
+    .range(1, 600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(sasrt_whole_over_cap_low, false, "SASRT/Graphics",
+                    "Whether whole-buffer copies may pass the stream cache's cap (banjo_renut_whole_over_cap_mb) while "
+                    "the memory governor reports memory low or critical. false: not then (the cap is the governor's)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(sasrt_whole_no_overlap, true, "SASRT/Graphics",
+                    "A stream's whole-buffer copy is not made when a live whole copy of the same stride holds at least "
+                    "half of its guest range (Sanctuary Falls: each mesh's fetch constant runs from the mesh to its "
+                    "pool's end, and every mesh made a copy of nearly the whole pool, 511 MB of copies of ~4 MB); those "
+                    "draws take the range copies. The same pixels")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(sasrt_whole_overlap_min_kb, 1024, "SASRT/Graphics",
+                     "sasrt_whole_no_overlap: only whole copies of at least this many KB (host bytes) are refused for "
+                     "overlapping a live one (Ocean View's pools are 0.4-0.6 MB and drawing them whole is 5 % faster; "
+                     "Sanctuary Falls' 3.4 MB ones are the waste). 0: every size")
+    .range(0, 65536)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(sasrt_whole_overlap_cache_pct, 75, "SASRT/Graphics",
+                     "sasrt_whole_no_overlap: overlapping whole copies of any size are refused once the stream cache "
+                     "holds this share of its cap (percent; Sanctuary Falls' pools also made hundreds of 0.3-0.9 MB "
+                     "ones). 100: only sasrt_whole_overlap_min_kb")
+    .range(0, 100)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(sasrt_diag_whole_census, false, "SASRT/Diagnostics",
+                    "Every 10 s on the render thread: the whole-buffer copies made (guest and host bytes, layouts a "
+                    "buffer, the largest buffers) and what the stream cache holds by how long since each copy was drawn")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // banjo-nx (package 28, banjo_renut_diag_resolve_trace): draws since the last change of targets.
 uint32_t g_trace_draws = 0;
 
@@ -1555,7 +1614,7 @@ public:
     return best;
   }
   u32 draining_ = UINT32_MAX;
-  u32 drain_passes_ = 0;
+  u32 drain_passes_ = 0;  // passes in a row that dropped nothing (sasrt-nx 2026-12-02; every pass before)
   uint64_t drained_ = 0;
 
   // Host memory the chunks hold.
@@ -1751,6 +1810,9 @@ struct CachedStream {
   uint64_t quiet_flush = UINT64_MAX;
   u32 quiet = 0;
   u32 redeemed = 0;
+  // sasrt-nx (2026-12-02, sasrt_whole_no_overlap): g_stream_cache_frame its whole copy was last refused for overlapping
+  // a live one (not looked at again for kWholeOverlapFrames).
+  uint64_t overlap_frame = UINT64_MAX;
 };
 using StreamCache = std::unordered_map<StreamKey, CachedStream, StreamKeyHash>;
 StreamCache g_stream_cache;
@@ -2342,7 +2404,9 @@ void RedeemQuietStream(const PendingStreamFill &f) {
 
 // After a flush converted 'f': count how long its bytes have held, and give a
 // stream that has held long enough its persistent copy.
-void TrackConvertedStream(const PendingStreamFill &f) {
+// sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies): 'src', when given, holds the bytes the fill converted (the
+// kick's copy); the hash and the cached copy are made from it.
+void TrackConvertedStream(const PendingStreamFill &f, const u8 *src = nullptr) {
   auto it = g_stream_cache.find(f.key);
   if (it == g_stream_cache.end())
     return;
@@ -2357,7 +2421,8 @@ void TrackConvertedStream(const PendingStreamFill &f) {
     c.stable = 0;
     return;
   }
-  const uint64_t hash = HashGuestStream(f.key);
+  const uint64_t hash = src ? banjo::renut_gpu::ContentHash64(src, size_t(f.key.count) * f.key.stride)
+                            : HashGuestStream(f.key);
   // bangaio-nx (2026-10-29, v5, banjo_renut_stream_second_sighting): a range entry (no copy, see above) whose bytes were
   // new at kRangeChanges kicks in a row is dropped at the frame's start (ForgetChangingRanges): Bangai-O rewrites its
   // sprite buffers at the same places every frame, so those ranges recur with new bytes and were never cached, but
@@ -2378,8 +2443,8 @@ void TrackConvertedStream(const PendingStreamFill &f) {
     return;
   // Converted again rather than copied from f.host: upload memory is
   // write-combined, slow to read back.
-  ConvertVertices(g_fill_elements.data() + f.first_element, f.element_count, f.host_stride, f.guest, f.stride, f.count,
-                  f.endian, copy.cpu);
+  ConvertVertices(g_fill_elements.data() + f.first_element, f.element_count, f.host_stride, src ? src : f.guest,
+                  f.stride, f.count, f.endian, copy.cpu);
   c.copy = copy;
   c.bytes = bytes;
   c.checked_frame = g_stream_cache_frame;
@@ -7549,7 +7614,7 @@ void DropIdleFetchCopies(uint64_t idle_frames) {
 enum WholeWhy : u32 {
   kWhyKind, kWhyStreamSource, kWhyStreamExport, kWhyStreamDynamic, kWhyStreamWritten, kWhyStreamFull,
   kWhyStreamDropped, kWhyIndexRange, kWhyIndexExport, kWhyIndexDynamic, kWhyIndexWritten, kWhyIndexFull,
-  kWhyIndexDropped, kWhyAlloc, kWhyCount
+  kWhyIndexDropped, kWhyAlloc, kWhyStreamOverlap /* sasrt-nx (2026-12-02, sasrt_whole_no_overlap) */, kWhyCount
 };
 uint64_t g_whole_why[kWhyCount] = {};
 u32 g_whole_why_last = kWhyKind;
@@ -7615,7 +7680,86 @@ void ClearWholeLast() {
 // DropReplacedRanges brings the total back down.
 bool WholeCopyFits(uint64_t bytes) {
   static const uint64_t over = uint64_t(std::max(REXCVAR_GET(banjo_renut_whole_over_cap_mb), 0)) << 20;
-  return g_stream_cache_bytes + bytes <= banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes) + over;
+  // sasrt-nx (2026-12-02, sasrt_whole_over_cap_low): not past the cap while memory is low (the governor's cap).
+  static const bool over_low = REXCVAR_GET(sasrt_whole_over_cap_low);
+  const bool low = !over_low && (banjo::renut_gpu::MemoryLow() || banjo::renut_gpu::MemoryCritical());
+  return g_stream_cache_bytes + bytes <= banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes) + (low ? 0 : over);
+}
+
+// sasrt-nx (2026-12-02, sasrt_diag_whole_census): the whole copies made since the census's last line.
+struct WholeCensusRec {
+  uintptr_t guest = 0;
+  uint64_t guest_bytes = 0, host_bytes = 0, layout = 0;
+  u32 stride = 0, host_stride = 0;
+  bool index = false;
+};
+std::vector<WholeCensusRec> g_whole_census;
+bool WholeCensusOn() {
+  static const bool on = REXCVAR_GET(sasrt_diag_whole_census);
+  return on;
+}
+
+// sasrt-nx (2026-12-02, sasrt_whole_no_overlap; console run c1202_round_sf2's census): Sanctuary Falls draws its meshes
+// from one pool of a few MB, each draw's fetch constant starting at its mesh and running to the pool's end. A stream's
+// whole copy is its fetch constant's whole extent, so every mesh made a copy of nearly all the pool: 569 copies, 511 MB
+// of copies of ~4 MB, in the race's first seconds (each hashed and converted whole: 3.4 MB apiece), every one drawn each
+// frame. The live whole stream copies by guest start; a new one at least half inside a live one of the same stride is
+// refused (those draws take the range copies, the path every draw took before whole buffers).
+struct WholeLive {
+  const u8 *hi;
+  StreamKey key;
+};
+std::map<const u8 *, WholeLive> g_whole_live;
+uint64_t g_whole_overlap_refused = 0, g_whole_live_purged = 0;  // the census line's
+bool WholeNoOverlapOn() {
+  static const bool on = REXCVAR_GET(sasrt_whole_no_overlap);
+  return on;
+}
+// Whether a live whole stream copy of the same stride covers at least half of [lo, hi). Entries whose copy has gone are
+// erased as they are met.
+bool WholeOverlapsLive(const StreamKey &key, const u8 *lo, const u8 *hi) {
+  if (hi <= lo)  // port 515: an empty range overlaps nothing
+    return false;
+  const auto covers = [&](std::map<const u8 *, WholeLive>::iterator it) -> int {  // 1 covers, 0 not, -1 stale
+    const WholeLive &w = it->second;
+    if (w.key.stride != key.stride)
+      return 0;
+    // Port 515: stream_cache_math.h's rule (tested).
+    if (!CoversHalf(reinterpret_cast<uintptr_t>(lo), reinterpret_cast<uintptr_t>(hi),
+                    reinterpret_cast<uintptr_t>(it->first), reinterpret_cast<uintptr_t>(w.hi)))
+      return 0;
+    const auto f = g_stream_cache.find(w.key);
+    if (f == g_stream_cache.end() || !f->second.copy)
+      return -1;
+    return 1;
+  };
+  // Those starting at or after lo (and below hi), then those before it, a few each way.
+  auto it = g_whole_live.lower_bound(lo);
+  for (int n = 0; it != g_whole_live.end() && it->first < hi && n < 8; ++n) {
+    const int c = covers(it);
+    if (c > 0)
+      return true;
+    if (c < 0) {
+      it = g_whole_live.erase(it);
+      ++g_whole_live_purged;
+    } else {
+      ++it;
+    }
+  }
+  it = g_whole_live.lower_bound(lo);
+  for (int n = 0; it != g_whole_live.begin() && n < 8; ++n) {
+    --it;
+    if (it->second.hi <= lo)
+      continue;
+    const int c = covers(it);
+    if (c > 0)
+      return true;
+    if (c < 0) {
+      it = g_whole_live.erase(it);  // the entry after the erased one: --it next steps back past it
+      ++g_whole_live_purged;
+    }
+  }
+  return false;
 }
 
 CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) {
@@ -7632,6 +7776,27 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
   if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen))
     return WholeMiss<CachedStream>(kWhyStreamWritten);
   const u32 bytes = key.count * hs.host_stride;
+  // sasrt-nx (2026-12-02, sasrt_whole_no_overlap): not a copy of what a live whole copy mostly holds already, for a
+  // copy of sasrt_whole_overlap_min_kb or more (2026-12-03: Ocean View's pools are 0.4-0.6 MB, and refusing their
+  // overlapping copies cost 5 % of its frame rate, the render thread 34.6 ms a frame against 29.7, for 64 MB of region;
+  // Sanctuary Falls' are 3.4 MB).
+  // (2026-12-03, run c1203_sf4: with the size alone, Sanctuary Falls' pools made hundreds of 0.3-0.9 MB overlapping
+  // copies: the cache at 443 MB again, 9-12 fps. So any size once the cache holds sasrt_whole_overlap_cache_pct of its
+  // cap: Ocean View's stays under 68 %.)
+  constexpr uint64_t kWholeOverlapFrames = 300;
+  static const uint64_t overlap_min = uint64_t(std::max(REXCVAR_GET(sasrt_whole_overlap_min_kb), 0)) << 10;
+  static const uint64_t overlap_pct = uint64_t(std::clamp(REXCVAR_GET(sasrt_whole_overlap_cache_pct), 0, 100));
+  if (WholeNoOverlapOn() &&
+      (bytes >= overlap_min ||
+       g_stream_cache_bytes * 100 >= banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes) * overlap_pct)) {
+    if (c.overlap_frame != UINT64_MAX && g_stream_cache_frame - c.overlap_frame < kWholeOverlapFrames)
+      return WholeMiss<CachedStream>(kWhyStreamOverlap);
+    if (WholeOverlapsLive(key, key.guest, key.guest + size_t(key.count) * key.stride)) {
+      c.overlap_frame = g_stream_cache_frame;
+      ++g_whole_overlap_refused;
+      return WholeMiss<CachedStream>(kWhyStreamOverlap);
+    }
+  }
   if (!WholeCopyFits(bytes)) {
     ++g_stream_cache_refused;
     return WholeMiss<CachedStream>(kWhyStreamFull);
@@ -7652,6 +7817,11 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
   g_whole_bytes += bytes;
   g_whole_spans.push_back({key.guest, key.guest + size_t(key.count) * key.stride, key.layout_hash, key.stream,
                            key.stride, g_stream_cache_frame});
+  if (WholeCensusOn()) [[unlikely]]  // sasrt-nx (2026-12-02)
+    g_whole_census.push_back({reinterpret_cast<uintptr_t>(key.guest), uint64_t(key.count) * key.stride, bytes,
+                              key.layout_hash, key.stride, hs.host_stride, false});
+  if (WholeNoOverlapOn())  // sasrt-nx (2026-12-02, sasrt_whole_no_overlap)
+    g_whole_live[key.guest] = {key.guest + size_t(key.count) * key.stride, key};
   return &c;
 }
 
@@ -7699,6 +7869,9 @@ CachedIndices *WholeIndexCopy(const IndexKey &key) {
   g_whole_bytes += bytes;
   g_whole_spans.push_back({key.src, key.src + guest_bytes, 0, 0x100u | key.endian, key.is32 ? 4u : 2u,
                            g_stream_cache_frame});
+  if (WholeCensusOn()) [[unlikely]]  // sasrt-nx (2026-12-02)
+    g_whole_census.push_back({reinterpret_cast<uintptr_t>(key.src), guest_bytes, bytes, 0, key.is32 ? 4u : 2u,
+                              key.is32 ? 4u : 2u, true});
   return &c;
 }
 
@@ -10327,6 +10500,31 @@ inline bool ExportChangedWordsOn() {
 }
 std::unordered_map<uint64_t, std::vector<u8>> g_export_snapshots[kFramesInFlight];
 uint64_t g_export_bytes_kept = 0, g_export_bytes_written = 0, g_export_whole_writes = 0;
+// sasrt-nx (2026-12-03, sasrt_export_cpu_wins): the windows not written back because the CPU had changed them since
+// their seed, and their bytes.
+uint64_t g_export_windows_dropped = 0, g_export_cpu_kept = 0;
+// sasrt-nx (2026-12-03), SASRT's frames-ahead-1 crash (console, Ocean View, 2.5 min in): sub_827866E0 read a game
+// object's "pointer" at physical 0x16C4AE80 that held float triples (-63.7, -136.5, -77.3, ...: exported skinned
+// positions, stride 12), beside the per-frame dynamic vertex allocations the skinning exports write. The write-back
+// comes when the slot's fence is waited, a frame or more after the draw (two with frames ahead 1); the D3D fence
+// the game waits completes when the render thread has read the work, before that, so the game had freed the
+// memory and handed it to an object, and the old results went over it. Port 408's word rule did not catch it: the
+// new owner's zero-initialised fields matched the seed's zeros. So: if the CPU changed any word of a window since
+// its seed, the memory is the CPU's again (reused, or the next frame's) and none of the late results is written;
+// the next frame's export makes its own. In SASRT's race about half the windows (3,000 of 6,000 a 10 s) are
+// dropped so, with the picture right and no crash in 10 minutes at frames ahead 1.
+// The exact alternative is banjo_fence_waits_exports (the D3D fence waits for the write-back): it stalls the
+// render thread at every fence.
+REXCVAR_DEFINE_BOOL(sasrt_export_cpu_wins, false, "Banjo/Enhancements",
+                    "A memory export's write-back is dropped whole when the CPU changed any word of its window "
+                    "since the export's seed: on the console the GPU's write came during the frame, before the game "
+                    "freed and reused the memory; here it comes a frame or two later (SASRT's frames-ahead-1 crash: "
+                    "a game object's pointer overwritten with exported positions). false: port 408's words")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool SasrtExportCpuWinsOn() {
+  static const bool on = REXCVAR_GET(sasrt_export_cpu_wins);
+  return on;
+}
 
 // Port 408: the seed of a fresh window as the GPU will have it: guest memory now, then every pending window's own
 // seed that covers part of it laid over, oldest first so the newest one wins where they overlap (as
@@ -12076,11 +12274,270 @@ static size_t GuestReadablePrefix(const u8 *p, size_t len) {
   return done;
 }
 
+// sasrt-nx (2026-12-02, the user: "try and fix vertex explosions with the other frames ahead setting"):
+// sasrt_renut_kick_stream_copies. One frame ahead (rr6_frames_ahead 1; SASRT's sasrt_renut_frames_ahead), the game writes the next frame's dynamic
+// vertex data (its per-draw allocations from a ring) while the render thread still converts this frame's at the kicks
+// (FlushVertexFillsLocked): those draws took the next frame's vertices with this frame's constants, the skinned and
+// animated meshes' "explosions" (sasrt_renut_diag_late_streams on the PC, one frame ahead with the render thread 40 ms
+// late: 400-3,200 of ~20,000 streams a 10 s changed between the draw call and the conversion; none at 0 frames ahead).
+// So the game thread copies, at each kick and at the Swap's flush (banjo_renut_checks.cpp QueueKickFlush), before it can
+// write the next frame, the vertex streams its draws since the last kick bound (SasrtNoteKickStreams, from the device at
+// the draw's capture) that lie on pages the render thread's fills read recently (g_fill_page_stamp: the dynamic ones;
+// a static stream is converted once and cached, so its pages go quiet); the render thread converts that kick's fills
+// (and fetch data copies) from the copies. Exact: the bytes the draw would have read at its call. Only with frames ahead
+// (at 0 the game waits at its Swap for the render thread, and nothing is late).
+// renut-ultimate (from sasrt-nx 2026-12-03): OFF by default here. Its cost is on the game thread: on SASRT's console
+// race 0.5 s a 10 s (629 MB copied: copy 413 ms, page scan 103 ms); the PC 86-129 ms a 10 s. A port whose skinned or
+// animated meshes 'explode' with frames ahead 1 turns it on (SASRT does).
+}  // namespace renut::gpu
+REXCVAR_DECLARE(int32_t, rr6_frames_ahead);  // backend/render_thread.cpp (global)
+namespace renut::gpu {
+REXCVAR_DEFINE_BOOL(sasrt_renut_kick_stream_copies, false, "Banjo/Enhancements",
+                    "With frames ahead (rr6_frames_ahead 1): at each kick and at the Swap the game thread copies "
+                    "the dynamic vertex streams its draws since the last kick bound, and the render thread converts "
+                    "those draws' vertices from the copies, not from guest memory the game may already have rewritten "
+                    "for the next frame (the skinned meshes' explosions one frame ahead). Exact. Nothing at 0 frames "
+                    "ahead")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(sasrt_renut_kick_copy_max_kb, 16384, "Banjo/Enhancements",
+                     "sasrt_renut_kick_stream_copies: a stream buffer larger than this (KB) is not looked at (read at the "
+                     "kick as before); within the others only the pages the render thread's fills read recently are copied")
+    .range(4, 65536)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+struct SasrtKickCopies {
+  using Range = KickRange;  // port 514: stream_cache_math.h (offset: in data)
+  std::vector<Range> ranges;  // by physical address, not overlapping
+  std::vector<u8> data;
+};
+
+namespace {
+
+bool KickCopiesOn() {
+  static const bool on = [] {
+    const int ahead = int(REXCVAR_GET(rr6_frames_ahead));
+    const bool want = REXCVAR_GET(sasrt_renut_kick_stream_copies) && ahead >= 1;
+    if (want)
+      RGPU_INFO("[sasrt] kick stream copies on (sasrt_renut_kick_stream_copies, {} frame(s) ahead)", ahead);
+    return want;
+  }();
+  return on;
+}
+
+// The pages (physical, 4 KB) the kicks' fills read, by the render thread's frame (low byte + 1; 0: never). Written by the
+// render thread at each flush, read by the game thread at its kicks (a stale byte only copies one stream more or less).
+uint8_t g_fill_page_stamp[0x20000];
+std::atomic<uint32_t> g_fill_stamp_now{1};
+constexpr uint32_t kRecentFrames = 32;
+
+uint8_t FillStampNow() { return uint8_t(g_fill_stamp_now.load(std::memory_order_relaxed) % 255u + 1u); }
+
+void StampFilledPages(u32 physical, size_t bytes) {
+  if (!bytes || physical >= 0x20000000u)
+    return;
+  const uint8_t now = FillStampNow();
+  const u32 first = physical >> 12, last = std::min<u32>(u32((uint64_t(physical) + bytes - 1) >> 12), 0x1FFFFu);
+  for (u32 page = first; page <= last; ++page)
+    g_fill_page_stamp[page] = now;
+}
+
+// The game thread's streams since its last kick (physical address, size).
+std::mutex g_kick_note_mutex;
+std::vector<std::pair<u32, u32>> g_kick_notes;
+
+// The copies of the kick being flushed (render thread), and the buffers to reuse.
+std::shared_ptr<SasrtKickCopies> g_kick_copies;
+std::mutex g_kick_pool_mutex;
+std::vector<std::vector<u8>> g_kick_pool;
+
+// 10 s figures.
+std::atomic<uint64_t> g_kick_noted{0}, g_kick_copied{0}, g_kick_copied_bytes{0}, g_kick_too_big{0};
+std::atomic<uint64_t> g_kick_ns_scan{0}, g_kick_ns_check{0}, g_kick_ns_copy{0};  // the game thread's time in the takes
+uint64_t g_kick_fills_from_copies = 0, g_kick_fill_bytes_from_copies = 0, g_kick_fills = 0;
+
+// The copy holding [physical, physical + bytes), or null.
+const u8 *KickCopyOf(u32 physical, size_t bytes) {
+  const SasrtKickCopies *k = g_kick_copies.get();
+  if (!k || k->ranges.empty() || physical == UINT32_MAX)
+    return nullptr;
+  // Port 514: stream_cache_math.h's lookup (tested); an offset past the data (never: the ranges are built from it) reads
+  // guest memory as before.
+  const size_t at = KickRangeOffset(k->ranges.data(), k->ranges.size(), physical, bytes);
+  if (at == SIZE_MAX || at > k->data.size() || bytes > k->data.size() - at)
+    return nullptr;
+  return k->data.data() + at;
+}
+
+}  // namespace
+
+// Game thread, at a draw's capture: the vertex streams the device binds (as SasrtHashStreams finds them).
+void SasrtNoteKickStreams(const u8 *device_bytes) {
+  if (!KickCopiesOn() || !device_bytes)
+    return;
+  std::pair<u32, u32> found[4];
+  u32 n = 0;
+  for (u32 s = 0; s < 16u && n < 4; ++s) {
+    if (!u32(*reinterpret_cast<const be_u32 *>(device_bytes + d3d::kDeviceOffsetStreamSources + s * 4)))
+      continue;
+    const u8 *w = device_bytes + offsetof(d3d::Device, m_Constants) +
+                  (d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(s)) * 8;
+    const u32 w0 = *reinterpret_cast<const be_u32 *>(w), w1 = *reinterpret_cast<const be_u32 *>(w + 4);
+    const u32 va = w0 & ~3u, size = w1 & 0x3FFFFFCu;
+    if (va && size && va < 0x20000000u)
+      found[n++] = {va, size};
+  }
+  if (!n)
+    return;
+  std::lock_guard lock(g_kick_note_mutex);
+  g_kick_notes.insert(g_kick_notes.end(), found, found + n);
+}
+
+// Game thread, at a kick or the Swap's flush (before the fence lets the game write the next frame): the noted streams
+// on recently filled pages, copied now.
+std::shared_ptr<SasrtKickCopies> SasrtTakeKickCopies() {
+  if (!KickCopiesOn())
+    return nullptr;
+  std::vector<std::pair<u32, u32>> notes;
+  {
+    std::lock_guard lock(g_kick_note_mutex);
+    notes.swap(g_kick_notes);
+  }
+  if (notes.empty())
+    return nullptr;
+  g_kick_noted.fetch_add(notes.size(), std::memory_order_relaxed);
+  const auto t0 = std::chrono::steady_clock::now();
+  static const u32 max_bytes = u32(REXCVAR_GET(sasrt_renut_kick_copy_max_kb)) << 10;
+  std::sort(notes.begin(), notes.end());
+  // The buffers' extents merged (a buffer's draws share it; an allocator's neighbours touch), then within them only
+  // the pages the render thread's fills read recently: what the conversions will read (a dynamic VB of 1 MB whose draws
+  // read 8 KB of it copies those pages), in runs of whole pages.
+  std::vector<std::pair<u32, u32>> extents;  // [start, end)
+  for (const auto &[va, size] : notes) {
+    if (size > max_bytes) {
+      g_kick_too_big.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
+    const u32 end = va + size;
+    if (!extents.empty() && va <= extents.back().second)
+      extents.back().second = std::max(extents.back().second, end);
+    else
+      extents.emplace_back(va, end);
+  }
+  std::vector<std::pair<u32, u32>> ranges;  // [start, end) on page bounds
+  const uint8_t now = FillStampNow();
+  for (const auto &[a, b] : extents) {
+    const u32 first = a >> 12, last = std::min<u32>((b - 1) >> 12, 0x1FFFFu);
+    for (u32 page = first; page <= last; ++page) {
+      const uint8_t st = g_fill_page_stamp[page];
+      if (!st || uint8_t(now - st) >= kRecentFrames)
+        continue;
+      const u32 lo = page << 12, hi = lo + 0x1000u;
+      if (!ranges.empty() && lo <= ranges.back().second)
+        ranges.back().second = std::max(ranges.back().second, hi);
+      else
+        ranges.emplace_back(lo, hi);
+    }
+  }
+  const auto t1 = std::chrono::steady_clock::now();
+  g_kick_ns_scan.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+                           std::memory_order_relaxed);
+  if (ranges.empty())
+    return nullptr;
+  auto copies = std::make_shared<SasrtKickCopies>();
+  size_t total = 0;
+  for (const auto &[a, b] : ranges)
+    total += b - a;
+  {
+    std::lock_guard lock(g_kick_pool_mutex);
+    if (!g_kick_pool.empty()) {
+      copies->data = std::move(g_kick_pool.back());
+      g_kick_pool.pop_back();
+    }
+  }
+  if (copies->data.size() < total)  // a reused buffer keeps its size: only the growth is zeroed
+    copies->data.resize(total);
+  copies->ranges.reserve(ranges.size());
+  size_t at = 0;
+  uint64_t check_ns = 0;
+  for (const auto &[a, b] : ranges) {
+    const u8 *src = GuestPhysicalPtr<const u8>(a);
+    const auto c0 = std::chrono::steady_clock::now();
+    const size_t readable = src ? GuestReadablePrefix(src, b - a) : 0;
+    check_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - c0).count());
+    if (readable < size_t(b - a))
+      continue;  // a page not committed: read at the kick as before
+    std::memcpy(copies->data.data() + at, src, b - a);
+    copies->ranges.push_back({a, b - a, at});
+    at += b - a;
+  }
+  const uint64_t all_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t1).count());
+  g_kick_ns_check.fetch_add(check_ns, std::memory_order_relaxed);
+  g_kick_ns_copy.fetch_add(all_ns > check_ns ? all_ns - check_ns : 0, std::memory_order_relaxed);
+  g_kick_copied.fetch_add(copies->ranges.size(), std::memory_order_relaxed);
+  g_kick_copied_bytes.fetch_add(at, std::memory_order_relaxed);
+  return copies;
+}
+
+// Render thread, around the kick's FlushVertexFillsLocked (QueueKickFlush): the copies its fills read, then none. The
+// buffer goes back to the pool once nothing holds it.
+void SasrtSetKickCopies(std::shared_ptr<SasrtKickCopies> copies) {
+  if (!copies && g_kick_copies && g_kick_copies.use_count() == 1) {
+    std::vector<u8> data = std::move(g_kick_copies->data);
+    std::lock_guard lock(g_kick_pool_mutex);
+    if (g_kick_pool.size() < 8 && data.size() <= (16u << 20))
+      g_kick_pool.push_back(std::move(data));
+  }
+  g_kick_copies = std::move(copies);
+}
+
+// The render thread's frame, for the page stamps (AdvanceStreamCacheFrameLocked), and the 10 s line.
+void SasrtKickCopiesFrame() {
+  if (!KickCopiesOn())
+    return;
+  g_fill_stamp_now.fetch_add(1, std::memory_order_relaxed);
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  if (std::chrono::steady_clock::now() < next)
+    return;
+  next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  RGPU_INFO("[sasrt] kick stream copies in 10 s: {} streams noted, {} ranges copied ({:.1f} MB), {} too big; {} of {} "
+            "fills ({:.1f} MB) converted from them (sasrt_renut_kick_stream_copies)",
+            g_kick_noted.exchange(0), g_kick_copied.exchange(0), double(g_kick_copied_bytes.exchange(0)) / 1048576.0,
+            g_kick_too_big.exchange(0), g_kick_fills_from_copies, g_kick_fills,
+            double(g_kick_fill_bytes_from_copies) / 1048576.0);
+  RGPU_INFO("[sasrt] kick stream copies in 10 s, the game thread's time: scan {:.1f} ms, commit checks {:.1f} ms, "
+            "copy {:.1f} ms", g_kick_ns_scan.exchange(0) / 1e6, g_kick_ns_check.exchange(0) / 1e6,
+            g_kick_ns_copy.exchange(0) / 1e6);
+  g_kick_fills_from_copies = g_kick_fill_bytes_from_copies = g_kick_fills = 0;
+}
+
 void FlushVertexFillsLocked() {
   ++g_flush_serial;  // banjo-nx: banjo_renut_exact_streams' intervals
   banjo::renut_gpu::CountKick();
   static uint32_t unreadable_logged = 0;  // dishonored-nx (2026-10-30; port 101)
+  static const bool redeem = REXCVAR_GET(banjo_renut_stream_redeem);  // port 145 (tw2de_nx's), on by default
   for (const PendingStreamFill &f : g_stream_fills) {
+    // sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies): the kick's copy of these bytes when there is one: the
+    // conversion and the stream cache's tracking (its hash and its copy) read it, not the guest bytes, which may be the
+    // next frame's already. The pages stamped either way.
+    if (KickCopiesOn()) [[unlikely]] {
+      const size_t fill_bytes = size_t(f.count) * f.stride;
+      const u32 physical = PhysicalOf(f.guest);
+      StampFilledPages(physical, fill_bytes);
+      ++g_kick_fills;
+      if (const u8 *copy = KickCopyOf(physical, fill_bytes)) {
+        ++g_kick_fills_from_copies;
+        g_kick_fill_bytes_from_copies += fill_bytes;
+        if (::renut::gpu::host_batch::CensusOn())  // port 514: counted as the guest path counts it (blur-nx's #12)
+          ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertRangeBytes, uint64_t(f.count) * f.host_stride);
+        ConvertVertices(g_fill_elements.data() + f.first_element, f.element_count, f.host_stride, copy, f.stride,
+                        f.count, f.endian, f.host);
+        if (f.cacheable)
+          TrackConvertedStream(f, copy);
+        else if (redeem && f.stride)
+          RedeemQuietStream(f);
+        continue;
+      }
+    }
     // dishonored-nx (2026-10-30/31; port 101): a range with an uncommitted page: the vertices before the first such page
     // convert, the rest are zeros, and the stream is not cached.
     const size_t bytes = size_t(f.count) * f.stride;
@@ -12109,7 +12566,6 @@ void FlushVertexFillsLocked() {
       ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertRangeBytes, uint64_t(f.count) * f.host_stride);
     ConvertVertices(g_fill_elements.data() + f.first_element, f.element_count, f.host_stride, f.guest, f.stride,
                     f.count, f.endian, f.host);
-    static const bool redeem = REXCVAR_GET(banjo_renut_stream_redeem);  // port 145 (tw2de_nx's), on by default
     if (f.cacheable)
       TrackConvertedStream(f);
     else if (redeem && f.stride)
@@ -12125,6 +12581,16 @@ void FlushVertexFillsLocked() {
   g_held_retired.clear();  // sasrt-nx (2026-10-21, sasrt_renut_exports_held): no fill points into them now
   ++g_queued_generation;  // banjo-nx (2026-10-19): the table emptied
   for (const PendingCopy &c : g_copy_fills) {
+    // sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies): the kick's copy when there is one.
+    if (KickCopiesOn()) [[unlikely]] {
+      const u32 physical = PhysicalOf(c.src);
+      StampFilledPages(physical, c.size);
+      if (const u8 *copy = KickCopyOf(physical, c.size)) {
+        std::memcpy(c.dst, copy, c.size);
+        g_fetch_fill_bytes += c.size;
+        continue;
+      }
+    }
     // dishonored-nx (2026-10-30/31; port 101): the fetch data copies the same way: the readable part, the rest zeros.
     const size_t readable = GuestReadablePrefix(c.src, c.size);
     if (readable)
@@ -18991,6 +19457,14 @@ void CompleteMemExportsLocked(uint32_t slot) {
         // Port 408 (renut_export_changed_words): only the words the GPU changed from the window's seed; the whole
         // window when there is none.
         const auto snap = g_export_snapshots[slot].find(p.offset);
+        // sasrt-nx (2026-12-03, sasrt_export_cpu_wins): the CPU changed the window since its seed: none of it written.
+        if (SasrtExportCpuWinsOn() && snap != g_export_snapshots[slot].end() && snap->second.size() >= p.size &&
+            std::memcmp(guest, snap->second.data(), p.size) != 0) {
+          ++g_export_windows_dropped;
+          g_export_cpu_kept += p.size;
+          g_export_bytes_kept += p.size;
+          continue;
+        }
         if (snap != g_export_snapshots[slot].end() && snap->second.size() >= p.size) {
           const u8 *gpu = data + p.offset, *was = snap->second.data();
           // Port 446: equal 16-byte blocks skipped two 8-byte compares at a time, and each run of changed words
@@ -19261,15 +19735,19 @@ std::string ConvertReuseReport() {
   // Port 408 (renut_export_changed_words): what the write-backs wrote and kept.
   const double written_kb = double(g_export_bytes_written) / 1024.0, kept_kb = double(g_export_bytes_kept) / 1024.0;
   const uint64_t whole = g_export_whole_writes;
+  const uint64_t windows_dropped = g_export_windows_dropped, cpu_kept = g_export_cpu_kept;  // sasrt-nx (2026-12-03)
   g_export_bytes_written = g_export_bytes_kept = g_export_whole_writes = 0;
+  g_export_windows_dropped = g_export_cpu_kept = 0;
   m.reused = m.dispatched = 0;
   g_memexport_draws = g_readback_groups = g_seed_bytes = g_exports_in_place = 0;
   return fmt::format("memexport GPU work: {} memexport draws ({:.0f} KB of seeds from guest memory, {} streams written in place, "
                      "banjo_renut_export_in_place), {} readback copy "
                      "groups (banjo_renut_batched_readbacks); exported stream conversions {} dispatched, {} used again "
                      "(banjo_renut_convert_reuse); written back {:.0f} KB the GPU changed, {:.0f} KB kept as the CPU "
-                     "left them, {} windows whole (renut_export_changed_words)",
-                     draws, seed_kb, in_place, groups, dispatched, reused, written_kb, kept_kb, whole);
+                     "left them, {} windows whole (renut_export_changed_words); {} windows ({} bytes) not written "
+                     "back: the CPU changed them since the seed (sasrt_export_cpu_wins)",
+                     draws, seed_kb, in_place, groups, dispatched, reused, written_kb, kept_kb, whole, windows_dropped,
+                     cpu_kept);
 }
 
 // bangaio-nx (2026-10-29): WholeBuffersReport's "kind" split (CountKindWhy) and the ranges drawn without an entry
@@ -19530,7 +20008,151 @@ void AgeRanges() {
   g_range_age_head = head;
 }
 
+// sasrt-nx (2026-12-02, sasrt_stream_cache_evict): room made in the frame the cache refuses copies, the least recently
+// drawn first. Only the copies go (the entries stay, as the drain's do: a draw finds no copy and converts into the upload
+// ring, and the copy is made again once it holds); a freed span is reused only once its frame slot has finished on the
+// GPU (CopyPool::Free). A whole copy among them clears the last-copy pointers and raises the objects' generations, as
+// the idle pass does.
+uint64_t g_evict_refused_seen = 0;  // g_stream_cache_refused at the last look (the 60-frame pass zeroes it)
+uint64_t g_evict_last_frame = 0;
+uint64_t g_evict_passes = 0, g_evict_copies = 0, g_evict_whole = 0, g_evict_bytes = 0;  // the census line's
+void EvictForRoomLocked() {
+  static const bool on = REXCVAR_GET(sasrt_stream_cache_evict);
+  if (!on)
+    return;
+  const uint64_t refused = g_stream_cache_refused;
+  const bool new_refusals = refused != 0 && refused != g_evict_refused_seen;
+  g_evict_refused_seen = refused;
+  const uint64_t cap = banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes);
+  if (!new_refusals && g_stream_cache_bytes <= cap)
+    return;
+  if (g_stream_cache_frame - g_evict_last_frame < 4)
+    return;
+  g_evict_last_frame = g_stream_cache_frame;
+  // Down to an eighth under the cap, or an eighth of the cap freed when the cache is already under that (a big copy
+  // refused).
+  // Port 515: stream_cache_math.h's EvictTargetBytes (tested).
+  const uint64_t target = EvictTargetBytes(g_stream_cache_bytes, cap);
+  static const uint64_t min_idle = uint64_t(std::max(REXCVAR_GET(sasrt_stream_cache_evict_idle_frames), 1));
+  struct Candidate {
+    uint64_t last_used;
+    CachedStream *stream;
+    CachedIndices *indices;
+  };
+  static std::vector<Candidate> candidates;
+  candidates.clear();
+  for (auto &[skey, c] : g_stream_cache)
+    if (c.copy && g_stream_cache_frame - c.last_used >= min_idle)
+      candidates.push_back({c.last_used, &c, nullptr});
+  for (auto &[ikey, c] : g_index_cache)
+    if (c.copy && g_stream_cache_frame - c.last_used >= min_idle)
+      candidates.push_back({c.last_used, nullptr, &c});
+  ++g_evict_passes;
+  if (candidates.empty())
+    return;
+  std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate &a, const Candidate &b) { return a.last_used < b.last_used; });
+  bool whole_gone = false;
+  for (const Candidate &k : candidates) {
+    if (g_stream_cache_bytes <= target)
+      break;
+    if (k.stream) {
+      g_evict_bytes += k.stream->bytes;
+      whole_gone |= k.stream->whole;
+      g_evict_whole += k.stream->whole;
+      DropCachedCopy(*k.stream);
+    } else {
+      g_evict_bytes += k.indices->bytes;
+      whole_gone |= k.indices->whole;
+      g_evict_whole += k.indices->whole;
+      DropCachedIndices(*k.indices);
+    }
+    ++g_evict_copies;
+  }
+  if (whole_gone)
+    ClearWholeLast();
+}
+
+// sasrt-nx (2026-12-02, sasrt_diag_whole_census): every 10 s, on the render thread (the caches are its own).
+void WholeCensusLocked() {
+  if (!WholeCensusOn())
+    return;
+  static auto last = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last < std::chrono::seconds(10))
+    return;
+  last = now;
+  // Made since the last line, by guest buffer.
+  struct ByGuest {
+    uint64_t guest_bytes = 0, host_bytes = 0;
+    u32 copies = 0, stride = 0, host_stride = 0;
+    bool index = false;
+  };
+  std::unordered_map<uintptr_t, ByGuest> by_guest;
+  uint64_t guest_total = 0, host_total = 0, index_host = 0;
+  for (const WholeCensusRec &r : g_whole_census) {
+    ByGuest &b = by_guest[r.guest];
+    if (!b.copies)
+      guest_total += r.guest_bytes;
+    b.guest_bytes = std::max(b.guest_bytes, r.guest_bytes);
+    b.host_bytes += r.host_bytes;
+    ++b.copies;
+    b.stride = r.stride;
+    b.host_stride = r.host_stride;
+    b.index = r.index;
+    host_total += r.host_bytes;
+    if (r.index)
+      index_host += r.host_bytes;
+  }
+  std::vector<std::pair<uintptr_t, ByGuest>> top(by_guest.begin(), by_guest.end());
+  std::sort(top.begin(), top.end(), [](const auto &a, const auto &b) { return a.second.host_bytes > b.second.host_bytes; });
+  std::string biggest;
+  for (size_t i = 0; i < top.size() && i < 8; ++i) {
+    const ByGuest &b = top[i].second;
+    biggest += fmt::format("{}{:08X} {} {:.1f} MB x{} -> {:.1f} MB (stride {} -> {})", i ? "; " : "",
+                           u32(top[i].first), b.index ? "indices" : "vertices", double(b.guest_bytes) / 1048576.0,
+                           b.copies, double(b.host_bytes) / 1048576.0, b.stride, b.host_stride);
+  }
+  const double mb = 1048576.0;
+  RGPU_INFO("[renut] whole census (sasrt_diag_whole_census), 10 s: {} whole copies made of {} guest buffers, {:.1f} MB "
+            "of guest bytes -> {:.1f} MB of copies ({:.1f} MB of them indices); refused for overlapping a live one "
+            "(sasrt_whole_no_overlap) {}, live whole copies indexed {} ({} stale ones purged); the largest: {}",
+            g_whole_census.size(), by_guest.size(), double(guest_total) / mb, double(host_total) / mb,
+            double(index_host) / mb, g_whole_overlap_refused, g_whole_live.size(), g_whole_live_purged,
+            biggest.empty() ? "none" : biggest);
+  g_whole_census.clear();
+  g_whole_overlap_refused = g_whole_live_purged = 0;
+  // What the cache holds, by frames since each copy was drawn: [0, 1], [2, 10], [11, 150], older.
+  uint64_t whole_b[4] = {}, range_b[4] = {};
+  u32 whole_n[4] = {}, range_n[4] = {};
+  const auto bucket = [](uint64_t idle) { return idle <= 1 ? 0 : idle <= 10 ? 1 : idle <= 150 ? 2 : 3; };
+  for (const auto &[skey, c] : g_stream_cache) {
+    if (!c.copy)
+      continue;
+    const int k = bucket(g_stream_cache_frame - c.last_used);
+    (c.whole ? whole_b : range_b)[k] += c.bytes;
+    ++(c.whole ? whole_n : range_n)[k];
+  }
+  for (const auto &[ikey, c] : g_index_cache) {
+    if (!c.copy)
+      continue;
+    const int k = bucket(g_stream_cache_frame - c.last_used);
+    (c.whole ? whole_b : range_b)[k] += c.bytes;
+    ++(c.whole ? whole_n : range_n)[k];
+  }
+  RGPU_INFO("[renut] whole census: the cache {:.1f} MB (cap {:.0f} MB), by frames since drawn (0-1 / 2-10 / 11-150 / "
+            "older): whole copies {} {:.1f} MB / {} {:.1f} / {} {:.1f} / {} {:.1f}; range copies {} {:.1f} / {} {:.1f} / "
+            "{} {:.1f} / {} {:.1f}; evictions (sasrt_stream_cache_evict) {} passes, {} copies ({} whole), {:.1f} MB",
+            double(g_stream_cache_bytes) / mb,
+            double(banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes)) / mb, whole_n[0], whole_b[0] / mb,
+            whole_n[1], whole_b[1] / mb, whole_n[2], whole_b[2] / mb, whole_n[3], whole_b[3] / mb, range_n[0],
+            range_b[0] / mb, range_n[1], range_b[1] / mb, range_n[2], range_b[2] / mb, range_n[3], range_b[3] / mb,
+            g_evict_passes, g_evict_copies, g_evict_whole, double(g_evict_bytes) / mb);
+  g_evict_passes = g_evict_copies = g_evict_whole = g_evict_bytes = 0;
+}
+
 void AdvanceStreamCacheFrameLocked() {
+  SasrtKickCopiesFrame();  // sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies)
   banjo::renut_gpu::ResolveTraceFrameStart();
   SweepUnusedTargetsLocked();  // port 145 (tw2de_nx's, banjo_renut_keep_unused_targets): nothing kept when off
   ForgetChangingRanges();  // bangaio-nx (2026-10-29, v5)
@@ -19646,8 +20268,17 @@ void AdvanceStreamCacheFrameLocked() {
               double(g_page_hash_stats[2]) / 1048576.0, g_page_hash_stats[3]);
     std::fill(std::begin(g_page_hash_stats), std::end(g_page_hash_stats), 0);
   }
+  EvictForRoomLocked();  // sasrt-nx (2026-12-02, sasrt_stream_cache_evict)
+  WholeCensusLocked();   // sasrt-nx (2026-12-02, sasrt_diag_whole_census)
   if (++g_stream_cache_frame % 60)
     return;
+  // sasrt-nx (2026-12-02, sasrt_whole_no_overlap): the index's entries whose copy has gone, once it is big.
+  if (g_whole_live.size() > 2048) {
+    g_whole_live_purged += std::erase_if(g_whole_live, [](const auto &entry) {
+      const auto f = g_stream_cache.find(entry.second.key);
+      return f == g_stream_cache.end() || !f->second.copy;
+    });
+  }
   // banjo-nx: banjo_renut_memory_policy's idle time (Renut's kStreamCacheIdleFrames without it), or under pressure
   // (copies refused at the cap since the last pass, banjo_renut_stream_cache_pressure) kPressureIdleFrames.
   uint64_t idle_frames = banjo::renut_gpu::StreamCacheIdleFrames(kStreamCacheIdleFrames);
@@ -19702,6 +20333,7 @@ void AdvanceStreamCacheFrameLocked() {
   // converted into the upload ring meanwhile and copied again when it holds, as after any drop); empty, the chunk goes
   // back (ReleaseSlot). Whole-buffer copies (objects hold them) stay; a drain not done in 10 passes is given up. The
   // same pixels. SASRT: one chunk back in its first run, the pool refilled (copies spread with small holes): weak.
+  size_t drain_erased = 0;  // sasrt-nx (2026-12-02, sasrt_stream_cache_drain_hot): entries the drain erased
   {
     static const bool drain_on = REXCVAR_GET(sasrt_stream_cache_drain);
     CopyPool &pool = g_copy_pool;
@@ -19725,14 +20357,54 @@ void AdvanceStreamCacheFrameLocked() {
           DropCachedIndices(c);
         }
       }
+      // sasrt-nx (2026-12-02, sasrt_stream_cache_drain_hot): what kept the chunk: the copies drawn in the last frame and
+      // the whole-buffer copies (their entries erased, as the idle pass erases idle ones: the memos and, for a whole
+      // one, the objects' answers are cleared below), up to the budget a pass; and the fetch copies (DropIdleFetchCopies'
+      // way, whatever their age).
+      uint64_t hot = 0;
+      static const bool drain_hot = REXCVAR_GET(sasrt_stream_cache_drain_hot);
+      if (drain_hot) {
+        static const uint64_t budget = uint64_t(REXCVAR_GET(sasrt_stream_cache_drain_hot_kb)) << 10;
+        const u32 chunk = pool.draining_;
+        drain_erased += std::erase_if(g_stream_cache, [chunk, &hot, &whole_gone](auto &entry) {
+          CachedStream &c = entry.second;
+          if (!c.copy || c.copy.chunk != chunk || hot >= budget)
+            return false;
+          hot += c.bytes;
+          whole_gone |= c.whole;
+          DropCachedCopy(c);
+          return true;
+        });
+        drain_erased += std::erase_if(g_index_cache, [chunk, &hot, &whole_gone](auto &entry) {
+          CachedIndices &c = entry.second;
+          if (!c.copy || c.copy.chunk != chunk || hot >= budget)
+            return false;
+          hot += c.bytes;
+          whole_gone |= entry.first.primitive == kWholeIndexPrimitive;
+          DropCachedIndices(c);
+          return true;
+        });
+        for (FetchPoolEntry &e : g_fetch_pool) {
+          if (e.copy && e.copy.chunk == chunk && hot < budget) {
+            hot += e.copy.size;
+            DropFetchCopy(e);
+            e = {};
+          }
+        }
+        dropped += hot;
+      }
       static uint32_t drain_logged = 0;
       if (dropped && drain_logged++ < 16)
-        RGPU_INFO("[renut] stream cache: chunk {} drained ({:.1f} MB of copies dropped; {:.0f} MB of copies in a {:.0f} MB "
-                  "pool; {} chunks given back so far by draining, sasrt_stream_cache_drain)", pool.draining_,
-                  double(dropped) / 1048576.0, double(g_stream_cache_bytes) / 1048576.0,
-                  double(pool.Bytes()) / 1048576.0, pool.drained_);
-      if (++pool.drain_passes_ >= 10)
-        pool.draining_ = UINT32_MAX;  // whole copies or ones used every frame keep it: given up
+        RGPU_INFO("[renut] stream cache: chunk {} drained ({:.1f} MB of copies dropped, {:.1f} MB of them drawn, whole or "
+                  "fetch copies; {:.0f} MB of copies in a {:.0f} MB pool; {} chunks given back so far by draining, "
+                  "sasrt_stream_cache_drain)", pool.draining_, double(dropped) / 1048576.0, double(hot) / 1048576.0,
+                  double(g_stream_cache_bytes) / 1048576.0, double(pool.Bytes()) / 1048576.0, pool.drained_);
+      // Given up after 10 passes that dropped nothing (whole copies or ones used every frame keep it without
+      // sasrt_stream_cache_drain_hot); one that drops goes on until the chunk is empty (ReleaseSlot ends it).
+      if (dropped && drain_hot)
+        pool.drain_passes_ = 0;
+      else if (++pool.drain_passes_ >= 10)
+        pool.draining_ = UINT32_MAX;
     }
   }
   const size_t indices_gone = std::erase_if(g_index_cache, [idle_frames, &whole_gone](auto &entry) {
@@ -19745,7 +20417,7 @@ void AdvanceStreamCacheFrameLocked() {
   // The memos, the last-copy pointers and every mesh and geometry object's answer name entries: cleared when entries
   // went. banjo-nx (2026-10-28, per-draw night): only then (they were cleared at every pass, before it: the frame after
   // each pass, a frame in sixty, took every draw's geometry the full way). Nothing reads them in between.
-  if (streams_gone > ranges_gone || indices_gone) {  // bangaio-nx: the short-idle ones forgot their own slots
+  if (streams_gone > ranges_gone || indices_gone || drain_erased) {  // bangaio-nx: the short-idle ones forgot their own slots
     g_stream_memo.Clear();
     g_index_memo.Clear();
     if (whole_gone || banjo::renut_gpu::g_ab_off_plain == 60)  // banjo-nx (2026-10-28)

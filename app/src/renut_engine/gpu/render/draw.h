@@ -17,6 +17,7 @@
 #include <string>
 
 #include <cstdint>
+#include <memory>  // sasrt-nx (2026-12-02): SasrtKickCopies
 #include <vector>
 
 #include <rex/types.h>
@@ -67,6 +68,14 @@ struct DrawCall {
 // ring is kicked; the game may write them after the draw call until then.
 // Also before the command list is submitted.
 void FlushVertexFillsLocked();
+// sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies; draw.cpp): the dynamic vertex streams copied at the kick for
+// frames ahead. Game thread: SasrtNoteKickStreams at a draw's capture, SasrtTakeKickCopies at QueueKickFlush; render
+// thread: SasrtSetKickCopies around the kick's flush, SasrtKickCopiesFrame once a frame.
+struct SasrtKickCopies;
+void SasrtNoteKickStreams(const u8 *device_bytes);
+std::shared_ptr<SasrtKickCopies> SasrtTakeKickCopies();
+void SasrtSetKickCopies(std::shared_ptr<SasrtKickCopies> copies);
+void SasrtKickCopiesFrame();
 
 // banjo-nx (2026-10-27, the user's "export checks first", record-time translation): a texture fetch slot's guest
 // extent (TextureGuestExtent: the base level's pages and bytes, the mip chain's), worked out by the recording threads

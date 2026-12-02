@@ -837,7 +837,24 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
         "guest_protect={:08X} physical_protect={:08X}",
         virtual_address, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(host_address)),
         physical_address, current_guest_protect, physical_protect);
+  } else {
+    // sasrt-nx (2026-12-03): a read fault in a physical heap that no watch answered logged nothing but the host PC
+    // (the console's frames-ahead-1 crash in sub_827866E0, run c1202_fa1): the address, what the heaps say of it, and
+    // the guest context, as the virtual heaps' faults have.
+    uint32_t current_guest_protect = 0;
+    HeapAllocationInfo info{};
+    const bool have_info = heap->QueryRegionInfo(virtual_address, &info);
+    heap->QueryProtect(virtual_address, &current_guest_protect);
+    REXSYS_ERROR(
+        "Unhandled guest physical read fault: guest={:08X} host={:016X} phys={:08X} guest_protect={:08X} "
+        "region {:08X}+{:X} state {:X} allocation_protect {:X} (info {}) on thread 0x{:X}",
+        virtual_address, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(host_address)),
+        GetPhysicalAddress(virtual_address), current_guest_protect, info.base_address, info.region_size, info.state,
+        info.allocation_protect, have_info ? "yes" : "no", rex::thread::current_thread_id());
   }
+#if REX_PLATFORM_SWITCH || REX_PLATFORM_WIN32
+  DumpGuestCrashContext(virtual_membase_);
+#endif
 
   return false;
 }
