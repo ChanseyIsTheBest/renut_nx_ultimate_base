@@ -70,6 +70,12 @@ first run does not compile while it draws. `renut_release_shaders.py` makes the 
 shader table without SPIR-V, and `sd/deko3d_glsl.bin` to put next to the NRO for tests). `BANJO_CENTROID=0` (or
 `switch_shaders.ps1 -NoCentroid`) translates without centroid sampling.
 
+A port that adds its own words to plume's texture size buffer (the "texture sizes" block the shaders read a fetch's size
+from) puts them at entry 96 or above: entries 0-95 are the base's, 64-95 since port 478 (`ssasr_gpu_texel_step_size`:
+the texel step of fetch constant k at entry 64 + k, which plume writes per draw; the buffer has 96 entries). Viva
+Pinata's own floats were at 64-127 and collided after its sync (vivapinata-nx moved them to 96-159, the buffer 160
+entries).
+
 ## 4. The Switch build
 
 The everyday build (`app/out/switch`, every shader built in, no LTO):

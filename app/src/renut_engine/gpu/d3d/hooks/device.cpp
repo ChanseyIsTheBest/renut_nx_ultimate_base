@@ -1347,6 +1347,13 @@ void D3D_InitializeApiState_hook(u32 device) {
   InitializeApiState(native::DeviceAt(device));
 }
 u32 D3D_InitializePresentationParameters_hook(u32 device, u32 parameters) {
+  // Port 512 (vivapinata-nx 7cd9761f, 2026-12-02): port 496's frame_cap "Game" read the presentation interval only in
+  // InitializeTitleDevice (Direct3D_CreateDevice's path). A game that sets its device up with its own init calls this
+  // instead (Viva Pinata: sub_821C0480 calls the init sub_8246BB88 itself), so "Game" never saw its interval 2 and
+  // paced as "Off". Every path through the presentation parameters passes here: read it here as well (a reset's new
+  // parameters too). frame_cap "Off" or a number still decides as before.
+  if (parameters)
+    renutSetPresentationInterval(LoadGuestU32(parameters + 52));
   return InitializePresentationParameters(native::DeviceAt(device), parameters) ? 1 : 0;
 }
 void D3D_CDevice_Uninitialize_hook(u32 device) {

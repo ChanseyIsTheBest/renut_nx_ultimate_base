@@ -633,3 +633,6 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   --res-copies; tools/predict_curve.py, tools/res_check.py). Guide: docs/shader-variant-predictor.md.
 - Port 510: the compressed (version 2) DKSH cache: the NRO unpacks dictionary-compressed records;
   tools/deko3d_dksh_dict.py, deko3d_variant_cache.py --dksh-dict.
+- Port 511: tools/run_pc_verify.ps1 keeps its own keys apart from -Extra (they were the same variable).
+- Port 512: frame_cap "Game" reads the presentation interval in D3D_InitializePresentationParameters as well (a
+  game with its own device init); docs: a port's own texture size buffer words from entry 96.
