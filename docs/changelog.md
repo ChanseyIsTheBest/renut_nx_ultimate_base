@@ -626,3 +626,6 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   (the new default), uam's register allocator fix, the translator's cube directions in registers and unguarded
   reordered blocks, page hashes for cached ranges, async overlapped reads (off), bound fetch byte order, cube-face
   resolves drawn, analysis tools; hardened (keys, guards, a verify key, tests).
+- Ports 505-508: dmc_devil-nx v1.0.1: STFS chains end at a missing hash entry; dmc_upload_ring_reclaim (on): GPU
+  memory reclaimed and smaller upload chunks when one cannot be made; gears_fused_fp10_resolve (off, near-exact);
+  tools/dmc_ue3_shader_scan.cpp.

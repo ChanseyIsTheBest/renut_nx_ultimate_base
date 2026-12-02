@@ -364,6 +364,8 @@ HostTexture *FindHostTextureLocked(u32 texture_va);
 uint32_t RawViewSlotLocked(HostTexture &t);
 
 void ReleaseHostTextureLocked(u32 texture_va);
+// Port 506 (dmc_upload_ring_reclaim): UploadRing::AddChunk's callback when a chunk could not be made (render/textures.cpp).
+void ReclaimUploadMemoryLocked();
 
 // The game freed the guest memory at physical address 'physical' ('size'
 // bytes): the host textures whose data was there go. N&B's level textures are

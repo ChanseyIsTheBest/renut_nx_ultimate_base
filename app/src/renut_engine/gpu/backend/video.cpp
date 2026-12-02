@@ -43,6 +43,7 @@ bool SsasrPresentComputeOn();
 #include "renut_engine/gpu/ultimate.h"  // ilomilo-nx (2026-11-25): IlomiloGsNoClipOn
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
+#include "renut_engine/gpu/render/textures.h"  // port 506: ReclaimUploadMemoryLocked
 #include <rex/frame_latency.h>  // banjo-nx (2026-10-20): the latency probe's "input -> GPU done"
 #include <rex/cvar.h>  // sa2-nx (2026-10-20): pacman_renut_double_buffer
 #if defined(PLUME_DEKO3D)
@@ -148,6 +149,17 @@ bool SsasrPresentComputeOn();
 // there). A clean (dc cvac, plume Deko3DBuffer::unmap) can be repeated and run on two cores at once: the render thread
 // cleans that range itself instead of waiting for the thread to finish it (RingCleaner::Wait).
 // banjo-nx (2026-11-21, the next batch's item 5): banjo_renut_record.h StageCall.
+// Port 506 (dmc_devil-nx v1.0.1, 546fed5: its repeated createBuffer failures, GPU memory short).
+REXCVAR_DEFINE_BOOL(dmc_upload_ring_reclaim, true, "Banjo/Renut",
+                    "An upload chunk that could not be made: cold, parked and pooled textures released and deko3d's spare "
+                    "GPU memory given back, the chunk tried again, then smaller chunks (8 MB, 4 MB, the request). false: "
+                    "one try, the upload failing as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(dmc_upload_ring_fail_inject, 0, "Banjo/Debug",
+                     "A test of dmc_upload_ring_reclaim: every this many new upload chunks, the full-size tries are "
+                     "refused as a driver short of memory would (0: off; a test run only)")
+    .range(0, 100000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_stage_submit, true, "Banjo/Enhancements",
                     "deko3d command stage (banjo_deko3d_command_stage): the stage ends the frame's list, submits it "
                     "(once the ring cleaner has its ranges) and presents, in stream order: the render thread hands the "
@@ -1555,6 +1567,9 @@ bool Video::CreateHostDevice() {
     if (!s.uploads[i].Init(s.device.get(), i == 0 ? "upload ring 0" : "upload ring 1", UsesVulkanBindings(),
                            banjo::renut_gpu::UploadCached()))
       return false;
+    if (REXCVAR_GET(dmc_upload_ring_reclaim))  // port 506: render/textures.cpp ReclaimUploadMemoryLocked
+      s.uploads[i].SetReclaimCallback([] { ReclaimUploadMemoryLocked(); });
+    s.uploads[i].SetFailInject(uint32_t(std::max(REXCVAR_GET(dmc_upload_ring_fail_inject), 0)));  // port 506's test
     if (s.device->getCapabilities().queryPools)
       s.timestamps[i] = s.device->createQueryPool(2 * VideoState::kTimedLists);
   }

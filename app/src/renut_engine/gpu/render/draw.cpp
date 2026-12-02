@@ -22071,6 +22071,114 @@ void SyncColorViewLocked(HostSurface *surface) {
     SyncColorViewHalo3Locked(surface);
 }
 
+// Port 507 (Gears-NX's gears_fused_fp10_resolve of 2026-11-20, as dmc_devil-nx v1.0.1 (546fed5) carries it; base row
+// 395 had left it out as near-exact). A resolve of a 2_10_10_10 view (AS_16, 0x36) whose 2_10_10_10_FLOAT (7e3, 0x3F)
+// view over the same EDRAM was drawn after it: the 7e3 words encoded from that view straight into the destination in
+// one draw (view_fp10_encode_ps, times the resolve's exponent scale), instead of the view carried into the 2_10_10_10
+// target and then resolved. Near-exact: the carried target held the 10-bit words exactly, but its 2-bit alpha was
+// quantised there and here it is the 7e3 view's alpha times the scale. Off: as before.
+REXCVAR_DEFINE_BOOL(gears_fused_fp10_resolve, false, "Banjo/Renut",
+                    "Gears-NX / dmc_devil-nx: a resolve of a 2_10_10_10 view whose 7e3 view was drawn after it encodes "
+                    "the 7e3 words straight into the destination in one draw (no view carry first). Near-exact (the "
+                    "alpha is not quantised to 2 bits first); off: carried, then resolved, as before")
+    .lifecycle(::rex::cvar::Lifecycle::kInitOnly);
+inline bool GearsFusedFp10On() {
+  static const bool on = REXCVAR_GET(gears_fused_fp10_resolve);
+  return on;
+}
+
+// The 7e3 view to encode from, or null (then the view is carried as before). Only a whole single-sampled 2D level 0
+// destination, a source not handed over, a 7e3 view of the same scale at least as large, written after the source.
+HostSurface *FusedEncodeSourceLocked(HostSurface *surface, const HostTexture *dest, uint32_t dest_level,
+                                     uint32_t dest_slice) {
+  auto &s = State();
+  if (!GearsFusedFp10On() || dest_level != 0 || dest_slice != 0 || !s.view_fp10_encode_ps || !dest || !dest->texture ||
+      !dest->render_target || dest->dimension != TextureDimension::Tex2D || dest->stacked || surface->handed ||
+      surface->samples != plume::RenderSampleCount::COUNT_1)
+    return nullptr;
+  constexpr u32 kFormat2_10_10_10_Float_Edram = 0x3F, kFormat2_10_10_10_As_16 = 0x36;
+  if ((surface->format_word & 0x3F) != kFormat2_10_10_10_As_16)
+    return nullptr;
+  static std::vector<HostSurface *> aliases;
+  ColorAliasesLocked(surface, aliases);
+  HostSurface *latest = nullptr;
+  for (HostSurface *alias : aliases) {
+    if (alias && alias->write_seq > surface->write_seq && (!latest || alias->write_seq > latest->write_seq))
+      latest = alias;
+  }
+  if (!latest || (surface->synced_view == latest && surface->synced_writes == latest->writes))
+    return nullptr;
+  if ((latest->format_word & 0x3F) != kFormat2_10_10_10_Float_Edram || !latest->texture ||
+      latest->samples != plume::RenderSampleCount::COUNT_1 || latest->scale.Factor() != surface->scale.Factor() ||
+      latest->width < surface->width || latest->height < surface->height)
+    return nullptr;
+  return latest;
+}
+
+// The encode into the destination; false (nothing drawn) when a pipeline, framebuffer or descriptor cannot be had: the
+// caller then carries the view and resolves as before.
+bool DrawFusedEncodeResolveLocked(HostSurface *latest, HostTexture *dest, const plume::RenderRect &rect, uint32_t host_x,
+                                  uint32_t host_y, float exp_scale) {
+  auto &s = State();
+  const uint32_t source_slot = SurfaceSampleSlotLocked(latest);
+  if (source_slot == kInvalidDescriptor)
+    return false;
+  auto &pipeline = s.view_fp10_encode_pipelines[uint32_t(dest->host_format)];
+  if (!pipeline) {
+    plume::RenderGraphicsPipelineDesc desc;
+    desc.pipelineLayout = s.utility_layout.get();
+    desc.vertexShader = s.present_vs.get();
+    desc.pixelShader = s.view_fp10_encode_ps.get();
+    desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+    desc.cullMode = plume::RenderCullMode::NONE;
+    desc.renderTargetCount = 1;
+    desc.renderTargetFormat[0] = dest->host_format;
+    desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
+    desc.depthTargetFormat = plume::RenderFormat::UNKNOWN;
+    pipeline = s.device->createGraphicsPipeline(desc);
+    if (!pipeline)
+      return false;
+    pipeline->setName("renut view fp10 encode");
+  }
+  if (!dest->copy_framebuffer) {
+    const plume::RenderTexture *targets[] = {dest->texture.get()};
+    dest->copy_framebuffer = s.device->createFramebuffer(plume::RenderFramebufferDesc(targets, 1));
+    if (!dest->copy_framebuffer)
+      return false;
+  }
+  plume::RenderCommandList *cmd = s.command_list;
+  TransitionSurfaceLocked(latest, plume::RenderTextureLayout::SHADER_READ);
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::COLOR_WRITE);
+  cmd->setFramebuffer(dest->copy_framebuffer.get());
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(dest->alloc_width), float(dest->alloc_height)));
+  cmd->setScissors(plume::RenderRect(int32_t(host_x), int32_t(host_y), int32_t(host_x) + (rect.right - rect.left),
+                                     int32_t(host_y) + (rect.bottom - rect.top)));
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  cmd->setPipeline(pipeline.get());
+  cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
+  cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
+  UtilityPush push{};
+  push.scale[0] = exp_scale;  // view_fp10_encode_ps: the resolve's exponent scale (1 for the view carries)
+  push.scale[1] = 1.0f;
+  push.translate[0] = float(rect.left - int32_t(host_x));
+  push.translate[1] = float(rect.top - int32_t(host_y));
+  push.texture_index = source_slot;
+  push.sampler_index = kPointClampSamplerSlot;
+  push.param0 = banjo::renut_gpu::TargetBiasRgbOn() ? 1.0f : std::ldexp(1.0f, int32_t(latest->color_info_word << 6) >> 26);
+  cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+  cmd->drawInstanced(3, 1, 0, 0);
+  banjo::renut_gpu::CountDrawnResolve();
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 4))
+    RGPU_INFO("[renut] resolve of a 2_10_10_10 view encoded straight from its 7e3 view ({}x{}, times {}; "
+              "gears_fused_fp10_resolve)", rect.right - rect.left, rect.bottom - rect.top, exp_scale);
+  g_bound.framebuffer = nullptr;
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+  return true;
+}
+
 plume::RenderRect ClampRect(const ClearRect *rect, uint32_t width, uint32_t height) {
   if (!rect)
     return plume::RenderRect(0, 0, int32_t(width), int32_t(height));
@@ -23173,7 +23281,11 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
                  return GetResolveTextureLocked(dest_texture_va, surface->format, surface->scale, dest_format,
                                                 ResolveCoverPixels(surface, source_rect));  // port 76 (212)
                })) {
-      SyncColorViewLocked(surface);  // halo3-nx (2026-11-03)
+      // Port 507 (gears_fused_fp10_resolve, off): a 2_10_10_10 view whose newer 7e3 view is encoded straight into dest
+      // below is not carried first (never while a frame capture records the carried source).
+      HostSurface *fused_from = S4CaptureActive() ? nullptr : FusedEncodeSourceLocked(surface, dest, dest_level, dest_slice);
+      if (!fused_from)
+        SyncColorViewLocked(surface);  // halo3-nx (2026-11-03)
       if (S4CaptureActive()) [[unlikely]]
         S4CaptureResolveSourceLocked(surface, dest);  // S4ep2-XBLA-nx: the frame captures (after the view carry-over)
       ClearRect src;
@@ -23182,6 +23294,10 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
       const uint32_t slice = volume ? 0 : dest_slice;
       const uint32_t z = volume ? dest_slice : 0;
       const bool fits = fit(dest, src);
+      if (fused_from && !fits) {  // port 507: the encode needs the whole rect: carried as before
+        fused_from = nullptr;
+        SyncColorViewLocked(surface);
+      }
       // sasrt-nx (2026-11-08, sasrt_gpu_diag_export_order): R<target w>x<h>f<host format>[<rect>]><texture w>x<h>f<host
       // format, guest format>@<x>,<y> (l: a level or slice; x: ResolveCopyPossible says no; s: stacked or not 2D)
       if (SasrtOrderEvery() > 0 && g_sasrt_order.on && fits) [[unlikely]]
@@ -23198,6 +23314,12 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
       uint64_t sig = fits ? ResolveSignature(surface, src, dest_x, dest_y, dest_level, dest_slice) : 0;
       if (sig && exp_bias)
         sig ^= (uint64_t(uint32_t(exp_bias) & 63u) + 1u) * 0x9E3779B97F4A7C15ull;  // a biased resolve is another one
+      if (sig && fused_from) {  // port 507: what the encode reads, the 7e3 view's image and writes
+        sig ^= (uint64_t(fused_from->generation) * 0xC2B2AE3D27D4EB4Full) ^
+               (uint64_t(fused_from->writes) * 0x165667B19E3779F9ull) ^ 0x5851F42D4C957F2Dull;
+        if (!sig)
+          sig = 1;
+      }
       // blur-nx (2026-11-17, the menu backdrop): a resolve the sample grid draws (below) reads the grid's target, not the
       // view, which the game never draws into (its writes and image never change). Its signature takes the grid target's
       // image, writes and last draw too: with the view's alone, banjo_renut_resolve_skip kept the first resolve for good.
@@ -23216,7 +23338,7 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
         banjo::renut_gpu::CountSkippedResolve(false);
         if (S4CaptureActive()) [[unlikely]]
           S4CaptureNote("path: skipped (the same resolve of an unchanged source is in the destination already)");
-      } else if (fits && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 &&
+      } else if (fits && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 && !fused_from &&  // port 507
                  !dest->has_stacked_alias &&  // asura-nx: its stacked alias copies from the image (key on only)
                  HandOverResolveLocked(surface, dest, src, dest_x, dest_y, false)) {
         // kameo-nx (2026-11-03, banjo_deko3d_color_handover): left in the target's image; the target stays bound
@@ -23307,8 +23429,18 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
         // blur-nx (2026-11-10, port 76; its key 219: blur_renut_resolve_exp_bias): with a bias, a resolve is drawn (a copy
         // cannot scale): a single-sampled source straight from its view, a multisampled one through a staging image of its
         // own format (resolved whole by the API).
+        // Port 507 (gears_fused_fp10_resolve): the encode first. When it cannot be drawn the view is carried now and the
+        // resolve goes on as before (the bias staging below included).
+        bool fused_drawn = false;
+        if (fused_from) {
+          fused_drawn = DrawFusedEncodeResolveLocked(fused_from, dest, rect, host_x, host_y, exp_scale);
+          if (!fused_drawn) {
+            SyncColorViewLocked(surface);
+            fused_from = nullptr;
+          }
+        }
         uint32_t biased_slot = kInvalidDescriptor;
-        if (exp_bias != 0 && !grid_alias && slice == 0 && z == 0 && dest_level == 0) {
+        if (exp_bias != 0 && !grid_alias && !fused_from && slice == 0 && z == 0 && dest_level == 0) {  // port 507
           if (!multisampled) {
             biased_slot = SurfaceSampleSlotLocked(surface);
             if (biased_slot != kInvalidDescriptor)
@@ -23331,7 +23463,9 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
                       surface->width, surface->height, exp_bias, exp_scale,
                       grid_alias || biased_slot != kInvalidDescriptor ? "" : ": not drawable here, copied without it");
         }
-        if (grid_alias && DrawSampleGridResolveLocked(grid_alias, dest, rect, host_x, host_y, grid_x, 2u, exp_scale)) {
+        if (fused_drawn) {
+          // gears-nx (2026-11-20, gears_fused_fp10_resolve; port 507): 7e3 encoded straight into dest.
+        } else if (grid_alias && DrawSampleGridResolveLocked(grid_alias, dest, rect, host_x, host_y, grid_x, 2u, exp_scale)) {
           static uint32_t logged = 0;
           if (logged++ < 4)
             RGPU_INFO("[renut] resolve of a {}x{} {}x view drawn from the {}x{} target of its sample grid "

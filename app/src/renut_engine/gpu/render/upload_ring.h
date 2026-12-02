@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -84,6 +85,11 @@ public:
   }
   UploadAllocation Upload(const void *data, uint64_t size, uint64_t alignment = 256);
   uint64_t Bytes() const;
+  // Port 506 (dmc_upload_ring_reclaim): called when a chunk could not be made, before the smaller sizes are tried; without
+  // one, a failed chunk fails as before.
+  void SetReclaimCallback(std::function<void()> cb) { reclaim_fn_ = std::move(cb); }
+  // Port 506's test (dmc_upload_ring_fail_inject): every this many new chunks, the full-size tries are refused here.
+  void SetFailInject(uint32_t every) { fail_inject_ = every; }
 
 private:
   struct Chunk {
@@ -108,6 +114,9 @@ private:
   size_t window_chunks_ = 1;
   uint32_t window_resets_ = 0;
   static inline uint64_t s_resets_ = 1;
+  std::function<void()> reclaim_fn_;  // port 506
+  uint32_t fail_inject_ = 0;  // port 506's test
+  uint64_t chunks_tried_ = 0;
 };
 
 } // namespace renut::gpu
