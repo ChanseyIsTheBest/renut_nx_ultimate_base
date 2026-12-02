@@ -629,3 +629,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Ports 505-508: dmc_devil-nx v1.0.1: STFS chains end at a missing hash entry; dmc_upload_ring_reclaim (on): GPU
   memory reclaimed and smaller upload chunks when one cannot be made; gears_fused_fp10_resolve (off, near-exact);
   tools/dmc_ue3_shader_scan.cpp.
+- Port 509: ssasr-nx's shader variant predictor (tools/deko3d_variant_predict.py, --predicted, --shipped-only,
+  --res-copies; tools/predict_curve.py, tools/res_check.py). Guide: docs/shader-variant-predictor.md.
+- Port 510: the compressed (version 2) DKSH cache: the NRO unpacks dictionary-compressed records;
+  tools/deko3d_dksh_dict.py, deko3d_variant_cache.py --dksh-dict.
