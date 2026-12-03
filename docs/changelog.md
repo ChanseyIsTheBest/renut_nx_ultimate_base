@@ -682,3 +682,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Ports 541-544 (from wwe2k14-nx): volatile streams hashed at every 16th conversion and tiny colour resolves copied;
   DLC packages' tree from an index on disk and an audio gap counter; float depth as 24-bit unorm, the rumble
   shaper and a widened physical allocation (all off); type-0 fetch constants by base page (off, with a census).
+- Port 545: `ssasr_gpu_fetch_scale_spec` and `ssasr_gpu_texel_step_size` off by default (PGR3's console: slower on the
+  render thread and the GPU on the grid, no gain in a race).

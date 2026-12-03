@@ -10026,10 +10026,16 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_fetch_conversion_hi, true, "SSASR/GPU",
 // in any port at another resolution than its game's). With the codes of fetch constants 0-15 as constants (1350-1355;
 // tools/deko3d_glsl_opt.py pass scalespec) each select folds: the race's heaviest shaders 16-20 % fewer instructions
 // (uam, their console variants), some fewer registers. The same values: the same pixels.
-REXCVAR_DEFINE_BOOL(ssasr_gpu_fetch_scale_spec, true, "SSASR/GPU",
+// Port 545 (2026-12-03, the user through pgr3-nx's session: "turn off the two small shader optimisations that made
+// PGR3's render thread worse"): off by default. PGR3's console, in-run A/B pairs against two no-op controls (targets 1
+// and 509, within 0.07 ms render / 0.04 ms GPU): on a still start grid, off minus on = render -0.31 ms and GPU -0.76 ms
+// (off faster on both); in a race, no gain measured. With it off, sasrt_gpu_one_x still folds the codes at 1x, and
+// ssasr_gpu_size_roundtrip (pass sizert) works where that says the code is 0. docs/off-by-default.md, 3a.
+REXCVAR_DEFINE_BOOL(ssasr_gpu_fetch_scale_spec, false, "SSASR/GPU",
                     "deko3d renderer: fetch constants 0-15's texture scale codes (2D, 3D and cube words) as constants "
                     "of the draw (1350-1355), at any resolution (sasrt_gpu_one_x folds them at 1x only); same pixels "
-                    "(A/B 307). false: read at run time")
+                    "(A/B 307). Off by default since port 545 (PGR3's console: render -0.31 ms and GPU -0.76 ms a frame "
+                    "with it off, no gain in a race). false: read at run time")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 [[gnu::always_inline]] inline bool SsasrScaleSpecOn() {
   static const bool on = REXCVAR_GET(ssasr_gpu_fetch_scale_spec);
@@ -10075,7 +10081,8 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_base_index_spec, true, "SSASR/GPU",
 //   Pass layers.
 // - 331 ssasr_gpu_flt_max_neg: the Xenos clamps' lower bound -FLT_MAX read from the shared block (pad_1512[1], every draw)
 //   instead of negated in the shader: a register held across the shader and an instruction. Constant 1403. Pass fltneg.
-// - 332 ssasr_gpu_texel_step_size: a fetch's texel step at a scaled texture's size (Renut's
+// - 332 ssasr_gpu_texel_step_size (off since port 545: PGR3's console, off minus on on the grid, render -0.24 ms and GPU
+//   -0.80 ms; nothing in a race): a fetch's texel step at a scaled texture's size (Renut's
 //   uvec2(roundEven(vec2(size) / factor)): conversions both ways, a reciprocal, the code's select) from the texture size
 //   buffer's entry 64 + k, which plume computes per draw (plume::Deko3DTexelStepSize) where this draw's spec word says
 //   it is certain: constant 1401 (2D words) / 1402 (3D words), bit r for fetch constant r (SsasrTexelStepWords), and
@@ -10097,9 +10104,12 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_flt_max_neg, true, "SSASR/GPU",
                     "deko3d renderer: the Xenos clamps' -FLT_MAX read from the shared constants, not negated in the "
                     "shader (constant 1403; same pixels, A/B 331). false: negated as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_size, true, "SSASR/GPU",
+REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_size, false, "SSASR/GPU",
                     "deko3d renderer: a fetch's texel step size at a scaled texture's size made on the CPU where it is "
-                    "certain (constants 1401, 1402, 1404; same pixels, A/B 332). false: made in the shader")
+                    "certain (constants 1401, 1402, 1404; same pixels, A/B 332). Off by default since port 545 (PGR3's "
+                    "console: render -0.24 ms and GPU -0.80 ms a frame with it off, no gain in a race; "
+                    "ssasr_gpu_texel_step_rcp, A/B 333, acts only where this says the size is certain). false: made in "
+                    "the shader")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_rcp, true, "SSASR/GPU",
                     "deko3d renderer: a fetch's texel step divided as the GPU's own reciprocal of the size (a table the "
