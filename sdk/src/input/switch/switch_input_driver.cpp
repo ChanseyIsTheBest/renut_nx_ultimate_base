@@ -24,11 +24,13 @@
 #include <mutex>
 
 #include <rex/chrono/clock.h>
+#include <rex/input/right_stick_throttle_rule.h>  // port 540
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ui/keybinds.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/virtual_key.h>
+#include <rex/input/rumble_shaper.h>  // port 543
 
 #include <switch.h>
 
@@ -105,6 +107,14 @@ REXCVAR_DEFINE_BOOL(input_joycon_sideways_stick, true, "Input",
                     "With input_joycon_sideways: a single Joy-Con's stick turned a quarter for the sideways grip (left "
                     "Joy-Con: its top points left; right Joy-Con: its top points right); false = as the Joy-Con "
                     "reports it");
+// Port 540 (pgr3-nx, its 2026-12-03 hand-off; hardened): the right stick pushed right is the right trigger, as far as it
+// is pushed (the Switch's ZR is digital: full or nothing), for a racing game whose throttle is a trigger. The game then
+// gets a centred right stick (its camera). Off by default: it takes the camera off the right stick.
+// Live (the game menu's row).
+REXCVAR_DEFINE_BOOL(input_right_stick_throttle, false, "Input",
+                    "The right stick pushed right is the right trigger (RT), as far as it is pushed: all the way is the "
+                    "whole trigger, halfway half (a 6 % dead zone at the centre); the game then gets no right stick. ZR "
+                    "still gives the whole trigger. Applied at once (the game menu's row)");
 // sasrt-nx (2026-11-03; port 52): a pad HID reports absent for a moment (a Bluetooth hiccup, a style change) reached the
 // game as a disconnect at once, and Sonic Transformed stops a race for it about once a race; shipped games wait before
 // they say so.
@@ -139,6 +149,8 @@ REXCVAR_DEFINE_STRING(input_play, "", "Input",
 // S4ep2-XBLA-nx (its ab828155, after its 0.5.1): the frame capture button (both sticks in, L3 + R3), set by the app with
 // s4ep2_capture_combo (app/src/renut_app.h); null: the combo is not looked at.
 void (*rex_switch_capture_combo)() = nullptr;
+
+REXCVAR_DECLARE(bool, input_rumble_shaped);  // input_system.cpp (port 543)
 
 namespace rex::ui {
 // rex/ui/overlay/debug_overlay.h (not included here because it pulls in ImGui).
@@ -636,6 +648,244 @@ bool RumbleThreadOn() {
 }
 }  // namespace
 
+// Port 543 (wwe2k14-nx v1.0.1, its a79e8407 + 71c3dd35, tuned in 0906b13f; hardened): input_rumble_shaped, off. The two
+// motors shaped into HD bands (rex/input/rumble_shaper.h) by a thread of their own. SetDeviceVibration only stores the
+// motor values (atomics); this thread, ticking every kTickMs while anything rumbles, steps a shaper per pad and sends
+// only when the shaped value changes; it waits on a condition variable while every pad is still, so it costs nothing
+// outside rumble. It lets a pad go: when the game sets zero (after the short release), when the game has not set
+// vibration for input_rumble_hold_ms, at once when the application leaves focus (HOME, sleep: no release), and when
+// the SDK's menus take the input (zeros are stored). At exit the driver's destructor joins it first. If the thread
+// cannot start, Set() says so and the base's own path (input_switch_rumble_thread or the game thread) sends as before.
+namespace {
+class ShapedRumble {
+ public:
+  static constexpr uint32_t kTickMs = 8;
+  static constexpr uint32_t kIdleWaitMs = 250;
+  static constexpr size_t kKeys = RumbleSender::kKeys;
+
+  // true: the values are taken (or dropped for a stopped driver); false: the thread is not running, send the old way.
+  bool Set(HidNpadIdType id, uint32_t style, const HidVibrationDeviceHandle* handles, int count, uint16_t left,
+           uint16_t right) {
+    if (!handles || count < 1 || count > 2) return false;
+    const size_t k = RumbleSender::KeyOf(id);
+    {
+      std::lock_guard<std::mutex> lock(m_);
+      if (stop_.load(std::memory_order_relaxed)) return true;  // the driver's teardown: nothing more is sent
+      if (!started_) {
+        if (!(left | right)) return true;  // no thread until the first real vibration
+        started_ = true;
+        StartLocked();
+      }
+      if (failed_start_) return false;
+      Pad& p = pads_[k];
+      // A new controller or layout on this npad: the thread sends it the current value even if unchanged.
+      if (p.count != count || p.style != style || p.npad != uint32_t(id) ||
+          std::memcmp(handles, p.handles.data(), size_t(count) * sizeof(HidVibrationDeviceHandle)) != 0) {
+        std::copy(handles, handles + count, p.handles.begin());
+        p.count = count;
+        p.style = style;
+        p.npad = uint32_t(id);
+        ++p.generation;
+      }
+    }
+    Pad& p = pads_[k];
+    p.motors.store((uint32_t(left) << 16) | right, std::memory_order_relaxed);
+    // Highest value per motor since the thread last looked, so a pulse shorter than its tick is still felt.
+    uint32_t peaks = p.peaks.load(std::memory_order_relaxed);
+    uint32_t merged;
+    do {
+      merged = (std::max(peaks >> 16, uint32_t(left)) << 16) | std::max(peaks & 0xFFFFu, uint32_t(right));
+    } while (merged != peaks && !p.peaks.compare_exchange_weak(peaks, merged, std::memory_order_relaxed));
+    p.last_call_tick.store(armGetSystemTick(), std::memory_order_relaxed);
+    if (left | right) {
+      p.used.store(true, std::memory_order_release);
+      // The fences pair with the one before the thread's wait: either it sees the new peaks and does not wait, or this
+      // sees it sleeping and wakes it.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      if (sleeping_.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(wake_m_);
+        wake_.notify_one();
+      }
+    }
+    return true;
+  }
+
+  // The thread has ended when this returns; nothing is sent after it.
+  void Stop() {
+    {
+      std::lock_guard<std::mutex> lock(m_);
+      stop_.store(true, std::memory_order_release);
+    }
+    {
+      std::lock_guard<std::mutex> lock(wake_m_);
+      wake_.notify_one();
+    }
+    if (thread_created_) {
+      threadWaitForExit(&thread_);
+      threadClose(&thread_);
+      thread_created_ = false;
+    }
+  }
+
+ private:
+  struct Pad {
+    std::atomic<uint32_t> motors{0};  // left << 16 | right, as last set
+    std::atomic<uint32_t> peaks{0};   // highest left / right set since the thread last looked
+    std::atomic<uint64_t> last_call_tick{0};
+    std::atomic<bool> used{false};  // the game has asked this pad for vibration at least once
+    // Under m_ (the game thread writes, the rumble thread copies):
+    std::array<HidVibrationDeviceHandle, 2> handles{};
+    int count = 0;
+    uint32_t style = 0;
+    uint32_t npad = 0;
+    uint32_t generation = 0;
+    // The rumble thread's own:
+    rex::input::RumbleShaper shaper;
+    rex::input::RumbleFrame sent;
+    bool sent_valid = false;
+    uint32_t seen_generation = 0;
+  };
+
+  void StartLocked() {
+    // As the base's RumbleSender (port 148): priority 0x3B (the game threads', the lowest this process may give) on the
+    // process's default core. wwe2k14-nx ran its shaper at 0x2C on the last core; the base keeps rumble from pre-empting
+    // the game's threads (renut-ultimate's hardening).
+    const int core = -2;
+    Result rc = threadCreate(&thread_, &ShapedRumble::Entry, this, nullptr, 0x8000, 0x3B, core);
+    if (R_SUCCEEDED(rc)) {
+      rc = threadStart(&thread_);
+      if (R_SUCCEEDED(rc)) {
+        thread_created_ = true;
+      } else {
+        threadClose(&thread_);  // never started: nothing to wait for
+      }
+    }
+    if (R_FAILED(rc)) {
+      failed_start_ = true;
+      REXLOG_WARN("input: the shaped rumble thread could not start (0x{:X}): rumble sent unshaped", unsigned(rc));
+    } else {
+      const rex::input::RumbleTuning t = rex::input::RumbleTuningFromCvars();
+      REXLOG_INFO(
+          "input: shaped rumble thread started on core {} (input_rumble_shaped): strength {:.2f} floor {:.2f} cap "
+          "{:.2f} gamma {:.2f} gate {:.2f} sustain {:.2f} kick {:.2f}/{:.0f} ms fade {:.0f} ms release {:.0f} ms",
+          core, t.strength, t.floor, t.cap, t.gamma, t.gate, t.sustain, t.kick, t.kick_ms, t.fade_ms, t.release_ms);
+    }
+  }
+
+  static void Entry(void* self) { static_cast<ShapedRumble*>(self)->Main(); }
+
+  static HidVibrationValue ToHid(const rex::input::RumbleValue& v) {
+    HidVibrationValue out{};
+    out.amp_low = v.amp_low;
+    out.freq_low = v.freq_low;
+    out.amp_high = v.amp_high;
+    out.freq_high = v.freq_high;
+    return out;
+  }
+
+  static bool Send(const std::array<HidVibrationDeviceHandle, 2>& handles, int count,
+                   const rex::input::RumbleFrame& frame) {
+    std::array<HidVibrationValue, 2> values{};
+    if (count == 2) {
+      // Handheld, Joy-Con pair and Pro Controller: [0] is the left actuator, [1] the right one.
+      values[0] = ToHid(frame.hand[0]);
+      values[1] = ToHid(frame.hand[1]);
+    } else {
+      values[0] = ToHid(frame.single);
+    }
+    return R_SUCCEEDED(hidSendVibrationValues(handles.data(), values.data(), count));
+  }
+
+  void Main() {
+    const uint64_t tick_hz = armGetSystemTickFreq();
+    uint64_t last_tick = armGetSystemTick();
+    uint32_t failures = 0;
+    while (!stop_.load(std::memory_order_acquire)) {
+      const uint64_t now = armGetSystemTick();
+      const float dt_ms = tick_hz ? float(double(now - last_tick) * 1000.0 / double(tick_hz)) : float(kTickMs);
+      last_tick = now;
+      const bool focused = appletGetFocusState() == AppletFocusState_InFocus;
+      const rex::input::RumbleTuning tuning = rex::input::RumbleTuningFromCvars();
+      const uint32_t hold_ms = rex::input::RumbleHoldMs();
+      bool busy = false;
+      for (size_t k = 0; k < kKeys; ++k) {
+        Pad& p = pads_[k];
+        if (!p.used.load(std::memory_order_acquire)) continue;
+        std::array<HidVibrationDeviceHandle, 2> handles{};
+        int count = 0;
+        uint32_t generation = 0;
+        {
+          std::lock_guard<std::mutex> lock(m_);
+          handles = p.handles;
+          count = p.count;
+          generation = p.generation;
+        }
+        const uint32_t motors = p.motors.load(std::memory_order_relaxed);
+        const uint32_t peaks = p.peaks.exchange(0, std::memory_order_relaxed);
+        const uint64_t last_call = p.last_call_tick.load(std::memory_order_relaxed);
+        const bool stale = hold_ms && tick_hz && now > last_call && (now - last_call) * 1000 / tick_hz > hold_ms;
+        if (!focused) {
+          p.shaper.Reset();  // out of focus: stop at once, no release
+        } else if (stale) {
+          p.shaper.Step(0, 0, 0, 0, dt_ms, tuning);  // released like a zero from the game
+        } else {
+          p.shaper.Step(uint16_t(motors >> 16), uint16_t(motors), uint16_t(peaks >> 16), uint16_t(peaks), dt_ms,
+                        tuning);
+        }
+        if (generation != p.seen_generation) {
+          p.seen_generation = generation;
+          p.sent_valid = false;  // a new controller or layout: it gets the current value
+        }
+        const rex::input::RumbleFrame frame = p.shaper.Output(tuning);
+        if (count && (!p.sent_valid || frame != p.sent)) {
+          if (Send(handles, count, frame)) {
+            p.sent = frame;
+            p.sent_valid = true;
+          } else {
+            p.sent_valid = false;  // retried on the next tick
+            if (failures++ < 4) REXLOG_WARN("input: shaped rumble send failed (pad key {})", k);
+          }
+        }
+        if (!p.shaper.idle() || (motors && focused && !stale) || (count && !p.sent_valid)) busy = true;
+      }
+      if (busy) {
+        svcSleepThread(int64_t(kTickMs) * 1000000);
+      } else {
+        // Every pad still and told so: wait for the game to set vibration again (or a periodic look, which also picks
+        // up focus changes).
+        std::unique_lock<std::mutex> lock(wake_m_);
+        sleeping_.store(true, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        bool pending = stop_.load(std::memory_order_relaxed);
+        for (const Pad& p : pads_) pending = pending || p.peaks.load(std::memory_order_relaxed) != 0;
+        if (!pending) wake_.wait_for(lock, std::chrono::milliseconds(kIdleWaitMs));
+        sleeping_.store(false, std::memory_order_release);
+        last_tick = armGetSystemTick();  // no catch-up step after a long wait
+      }
+    }
+  }
+
+  std::mutex m_;  // started_, failed_start_, the pads' handles
+  std::array<Pad, kKeys> pads_{};
+  ::Thread thread_{};
+  bool started_ = false, failed_start_ = false, thread_created_ = false;
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> sleeping_{false};
+  std::mutex wake_m_;
+  std::condition_variable wake_;
+};
+
+ShapedRumble& Shaped() {
+  static ShapedRumble* shaped = new ShapedRumble;  // never destroyed: the driver stops its thread
+  return *shaped;
+}
+
+bool ShapedRumbleOn() {
+  static const bool on = REXCVAR_GET(input_rumble_shaped);
+  return on;
+}
+}  // namespace
+
 SwitchInputDriver::SwitchInputDriver(rex::ui::Window* window, size_t window_z_order)
     : InputDriver(window, window_z_order) {}
 
@@ -645,6 +895,8 @@ SwitchInputDriver::~SwitchInputDriver() {
   }
   // XInput vibration holds until changed, so a pad left rumbling would keep
   // rumbling after the process exits.
+  if (ShapedRumbleOn())
+    Shaped().Stop();  // port 543: its thread ends first; the stops below silence every pad
   if (RumbleThreadOn())
     Rumble().Stop();  // blur-nx (2026-11-17, audit #6): nothing of the thread's after the stops below
   std::lock_guard<std::mutex> lock(mutex_);
@@ -934,6 +1186,14 @@ void SwitchInputDriver::Poll(size_t index) {
   gamepad.thumb_ly = ClampStickAxis(left.y);
   gamepad.thumb_rx = ClampStickAxis(right.x);
   gamepad.thumb_ry = ClampStickAxis(right.y);
+  // Port 540 (input_right_stick_throttle): the right stick's push to the right as RT (rex/input/
+  // right_stick_throttle_rule.h: 0 to 255 from a 6 % dead zone, ZR's whole trigger kept); the game sees the right stick
+  // centred. After the stick's own dead zone and swaps above, so a worn stick's rest position gives no throttle.
+  if (REXCVAR_GET(input_right_stick_throttle)) {
+    gamepad.right_trigger = ::rex::input::ThrottleTrigger(gamepad.right_trigger, right.x);
+    gamepad.thumb_rx = 0;
+    gamepad.thumb_ry = 0;
+  }
   /*
    * With the debug overlay open, L+R and the right stick move it (debug_overlay.cpp,
    * on the UI thread). While L and R are held, the game sees neither those two
@@ -1304,6 +1564,17 @@ X_RESULT SwitchInputDriver::SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* v
                 : style == HidNpadStyleTag_NpadJoyLeft  ? "left Joy-Con"
                                                         : "right Joy-Con",
                 count, count == 1 ? "" : "s");
+  }
+
+  // Port 543 (wwe2k14-nx v1.0.1, input_rumble_shaped, off): the shaped path. The values go to the shaper thread (zeros
+  // while the SDK's menus have the input, as the pads' buttons read unpressed there); if that thread is not running
+  // the base's path below sends them as before.
+  if (vibration && ShapedRumbleOn()) {
+    const bool active = is_active();
+    if (Shaped().Set(npad_id, style, slot->vibration_handles.data(), slot->vibration_count,
+                     active ? uint16_t(vibration->left_motor_speed) : uint16_t(0),
+                     active ? uint16_t(vibration->right_motor_speed) : uint16_t(0)))
+      return X_ERROR_SUCCESS;
   }
 
   // See the vibration_sent comment in Slot: same value as the last one sent, nothing to do.

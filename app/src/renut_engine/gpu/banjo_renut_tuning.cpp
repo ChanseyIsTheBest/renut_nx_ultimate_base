@@ -15,6 +15,7 @@
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
 #include "renut_engine/perf/frame_stats.h"  // blur-nx (2026-11-13): #37's census
+#include "renut_engine/gpu/render/mode_pick_rule.h"  // port 540: MSAA and SMAA per mode
 #include "renut_engine/gpu/render/graphics_options.h"  // banjo-nx (2026-10-28): dynamic resolution's ranges
 #include "renut_engine/gpu/guest/command_buffers.h"  // banjo-nx (2026-10-26): TagsReport
 #include "renut_engine/gpu/banjo_renut_record.h"
@@ -315,6 +316,33 @@ REXCVAR_DEFINE_INT32(banjo_renut_portrait_fur_shells_percent, 100, "Banjo/Enhanc
 REXCVAR_DEFINE_INT32(msaa_level, 1, "Katamari/Graphics",
                      "Samples per pixel of the game's MSAA targets: 1 (off, the base's default: SMAA smooths the edges "
                      "instead), 2 or 4 (the game's own). Fewer: rougher edges, less GPU work");
+// Port 540 (pgr3-nx's 2026-12-03 hand-off; hardened): each console mode its own MSAA and SMAA, for a game that wants
+// 4x on the TV and none handheld. A key's default is the single key's (msaa_level 1, banjo_renut_smaa true), so a config
+// that sets none of them is unchanged. A config that sets only msaa_level / banjo_renut_smaa still means both modes
+// (SplitModeKeys, decided once from where the keys' values came from). The mode is the one latched at each frame
+// (NoteConsoleMode, from surfaces.cpp's latch): a dock or an undock remakes the MSAA targets at that frame, as a menu
+// change of msaa_level does.
+namespace renut::gpu {
+bool ConsoleDocked();  // render/surfaces.cpp
+}  // namespace renut::gpu
+REXCVAR_DEFINE_BOOL(renut_msaa_smaa_per_mode, true, "Katamari/Graphics",
+                    "Port 540 (pgr3-nx): MSAA and SMAA can differ between handheld and docked: msaa_level_handheld / "
+                    "msaa_level_docked and banjo_renut_smaa_handheld / banjo_renut_smaa_docked rule (their defaults are "
+                    "the single keys', so nothing changes for a config that sets none), except for a config that sets "
+                    "only msaa_level / banjo_renut_smaa, which stays both modes'. false: only msaa_level and "
+                    "banjo_renut_smaa, as before. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(msaa_level_handheld, 1, "Katamari/Graphics",
+                     "Handheld mode: samples per pixel of the game's MSAA targets, 1 (off), 2 or 4 (the game's own). "
+                     "msaa_level's, for this mode; applied at once (the game menu's row)");
+REXCVAR_DEFINE_INT32(msaa_level_docked, 1, "Katamari/Graphics",
+                     "TV mode (docked): samples per pixel of the game's MSAA targets, 1 (off), 2 or 4 (the game's own). "
+                     "msaa_level's, for this mode; applied at once (the game menu's row)");
+REXCVAR_DEFINE_BOOL(banjo_renut_smaa_handheld, true, "Banjo/Enhancements",
+                    "Handheld mode: SMAA 1x on the game's 3D image (banjo_renut_smaa's, for this mode). Applied at once");
+REXCVAR_DEFINE_BOOL(banjo_renut_smaa_docked, true, "Banjo/Enhancements",
+                    "TV mode (docked): SMAA 1x on the game's 3D image (banjo_renut_smaa's, for this mode). Applied at "
+                    "once");
 REXCVAR_DEFINE_INT32(banjo_renut_portrait_msaa_samples, 0, "Banjo/Enhancements",
                      "NOT exact, the user's call (2026-10-21): the samples of the colour and depth targets of 128 x 128 "
                      "or less that the game makes with MSAA (the dialogue portrait's 96 x 96 box, 4x). 0 as the game; 2: "
@@ -1709,9 +1737,17 @@ void StatsGameFrame() {
                 g_depth_resolve_skip[1].exchange(0, std::memory_order_relaxed),
                 g_depth_resolve_skip[2].exchange(0, std::memory_order_relaxed));
   // banjo-nx (2026-10-21): how many frames had SMAA (banjo_renut_smaa), against the game frames of the line above.
-  if (REXCVAR_GET(banjo_renut_smaa))
-    REXLOG_INFO("[renut] SMAA (banjo_renut_smaa, quality {}, threshold {:.3f}): {} frames", SmaaQuality(),
-                SmaaThreshold(), g_smaa_runs.exchange(0, std::memory_order_relaxed));
+  // Port 540: per mode when the per-mode keys rule (the line then names both modes' values and the mode now).
+  if (SmaaPerMode() ? (REXCVAR_GET(banjo_renut_smaa_handheld) || REXCVAR_GET(banjo_renut_smaa_docked))
+                    : REXCVAR_GET(banjo_renut_smaa))
+    REXLOG_INFO("[renut] SMAA (banjo_renut_smaa{}, handheld {}, docked {}, now {}; quality {}, threshold {:.3f}): {} frames",
+                SmaaPerMode() ? "_handheld / _docked" : "", SmaaPerMode() ? REXCVAR_GET(banjo_renut_smaa_handheld) : REXCVAR_GET(banjo_renut_smaa),
+                SmaaPerMode() ? REXCVAR_GET(banjo_renut_smaa_docked) : REXCVAR_GET(banjo_renut_smaa),
+                ConsoleModeDocked() ? "docked" : "handheld", SmaaQuality(), SmaaThreshold(),
+                g_smaa_runs.exchange(0, std::memory_order_relaxed));
+  if (MsaaPerMode())
+    REXLOG_INFO("[renut] MSAA (msaa_level_handheld {}, msaa_level_docked {}; now {}x)", REXCVAR_GET(msaa_level_handheld),
+                REXCVAR_GET(msaa_level_docked), MsaaLevel());
   // banjo-nx (2026-10-21): the internal resolution's frames.
   {
     const uint64_t scaled = g_ui_upscales[0].exchange(0, std::memory_order_relaxed);
@@ -1969,8 +2005,37 @@ bool ProgressiveSubmitOn() {  // port 164
   static const bool on = REXCVAR_GET(banjo_deko3d_progressive_submit);
   return on;
 }
+// Port 540: whether the per-mode keys rule (see msaa_level_handheld). Decided once: the menu changes the per-mode keys'
+// values (and so their sources) while the game runs, which must not flip it. With renut_msaa_smaa_per_mode off, never.
+static bool SplitKeys(const char *handheld, const char *docked, const char *single) {
+  if (!REXCVAR_GET(renut_msaa_smaa_per_mode))
+    return false;
+  using rex::cvar::Source;
+  return ::renut::gpu::SplitModeKeys(rex::cvar::GetFlagSource(single) != Source::kDefault,
+                                     rex::cvar::GetFlagSource(handheld) != Source::kDefault,
+                                     rex::cvar::GetFlagSource(docked) != Source::kDefault);
+}
+bool MsaaPerMode() {
+  static const bool split = SplitKeys("msaa_level_handheld", "msaa_level_docked", "msaa_level");
+  return split;
+}
+bool SmaaPerMode() {
+  static const bool split = SplitKeys("banjo_renut_smaa_handheld", "banjo_renut_smaa_docked", "banjo_renut_smaa");
+  return split;
+}
+// Port 540: the console's mode, read once a frame (surfaces.cpp's latch, which asks ConsoleDocked() for the resolution
+// anyway) so the per-draw SmaaOn() stays an atomic load: -1 before the first latch (then asked directly), 0 handheld,
+// 1 docked.
+static std::atomic<int32_t> g_mode_docked{-1};
+void NoteConsoleMode(bool docked) { g_mode_docked.store(docked ? 1 : 0, std::memory_order_relaxed); }
+bool ConsoleModeDocked() {
+  const int32_t m = g_mode_docked.load(std::memory_order_relaxed);
+  return m >= 0 ? m != 0 : ::renut::gpu::ConsoleDocked();
+}
 bool SmaaOn() {
-  return REXCVAR_GET(banjo_renut_smaa) && g_ab_off.load(std::memory_order_relaxed) != 19;
+  const bool on = ::renut::gpu::PickByMode<bool>(SmaaPerMode(), SmaaPerMode() && ConsoleModeDocked(), REXCVAR_GET(banjo_renut_smaa),
+                                                 REXCVAR_GET(banjo_renut_smaa_handheld), REXCVAR_GET(banjo_renut_smaa_docked));
+  return on && g_ab_off.load(std::memory_order_relaxed) != 19;
 }
 int SmaaQuality() { return REXCVAR_GET(banjo_renut_smaa_quality); }
 double SmaaThreshold() { return REXCVAR_GET(banjo_renut_smaa_threshold); }
@@ -1997,8 +2062,10 @@ uint32_t FurShellPercent() { return uint32_t(REXCVAR_GET(banjo_renut_fur_shells_
 uint32_t PortraitFurShellPercent() { return uint32_t(REXCVAR_GET(banjo_renut_portrait_fur_shells_percent)); }
 uint32_t PortraitMsaaSamples() { return uint32_t(REXCVAR_GET(banjo_renut_portrait_msaa_samples)); }
 uint32_t MsaaLevel() {
-  const int32_t level = REXCVAR_GET(msaa_level);
-  return level >= 4 ? 4u : level >= 2 ? 2u : 1u;
+  const bool split = MsaaPerMode();
+  return ::renut::gpu::MsaaSamples(::renut::gpu::PickByMode<int32_t>(
+      split, split && ConsoleModeDocked(), REXCVAR_GET(msaa_level), REXCVAR_GET(msaa_level_handheld),
+      REXCVAR_GET(msaa_level_docked)));
 }
 void CountFurShell(bool drawn) { Bump(g_fur_shells[drawn ? 0 : 1], 1); }
 void CountChainReuseN(const uint64_t counts[5][2]) {
@@ -2015,6 +2082,23 @@ void CountChainReuse(int what, bool reused) {
 uint32_t TxqMode() {
   return REXCVAR_GET(banjo_deko3d_txq_verify) ? 2u : REXCVAR_GET(banjo_deko3d_txq_constants) ? 1u : 0u;
 }
+// Port 539 (pgr3-nx, 2026-12-03, its shader round; uam's nv50_ir_peephole.cpp): three exact uam passes, on by default
+// (the default flags stay 1471 and the cache file deko3d_shaders.bin), each turned off by a banjo flag of its own; off
+// changes the flags and so the DKSH cache's file name. PGR3: select arms -1.8 % pixel and -0.5 % vertex instructions,
+// constant selects -0.75 % / -0.65 %, early discards nothing in its hot shaders; checked exact on its console variants
+// (tools/nvir_equiv.py) and here on Katamari's 195 test shaders.
+REXCVAR_DEFINE_BOOL(banjo_deko3d_uam_select_arms, true, "Banjo/Enhancements",
+                    "From pgr3-nx (uam; off: flag 33554432): a select of selects, or a value used only under a select's "
+                    "own condition, takes the arm directly. The same results. false: as before (another DKSH cache)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(banjo_deko3d_uam_const_selects, true, "Banjo/Enhancements",
+                    "From pgr3-nx (uam; off: flag 67108864): a select whose condition is a constant becomes the operand "
+                    "it picks. The same results. false: as before (another DKSH cache)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(banjo_deko3d_uam_early_discards, true, "Banjo/Enhancements",
+                    "From pgr3-nx (uam; off: flag 134217728): the alpha test's discard moved up to just after its "
+                    "predicate is known. The same pixels. false: as before (another DKSH cache)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 unsigned Deko3DUamFlags() {
   // PRMT (1), offsets in the load (2), the shift distribution (4), the input interpolation cache (8), the choice
   // per pixel shader (16), value numbering (32) keeping the interpolations (128), no reconvergence around uniform
@@ -2041,6 +2125,13 @@ unsigned Deko3DUamFlags() {
     flags |= 4194304u;
   if (REXCVAR_GET(dmc_deko3d_uam_rescue_40) && (flags & 2048u))
     flags |= 8388608u;
+  // Port 539 (pgr3-nx): its three passes, on unless their flag is set.
+  if (!REXCVAR_GET(banjo_deko3d_uam_select_arms))
+    flags |= 33554432u;
+  if (!REXCVAR_GET(banjo_deko3d_uam_const_selects))
+    flags |= 67108864u;
+  if (!REXCVAR_GET(banjo_deko3d_uam_early_discards))
+    flags |= 134217728u;
   return flags;
 }
 // banjo-nx (2026-10-27): the background threads' core: the system core when the process has it

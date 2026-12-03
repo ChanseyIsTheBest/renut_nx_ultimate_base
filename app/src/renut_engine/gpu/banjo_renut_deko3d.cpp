@@ -424,7 +424,9 @@ const PackageEntry *Find(InstalledPackage &p, uint64_t hash) {
 // before may have lost a power of two (tools/tests/uam_chained_mul_test.py), so a cache tagged bnx4 is compiled again.
 // tools/deko3d_cache_index.py and tools/deko3d_variant_cache.py carry the same tag, and so must the web installer's
 // lib/variants.js and its wasm uam (rebuilt from this tree: docs/building.md).
-constexpr char kCacheTag[16] = "uam110-sw8-bnx5";
+// Port 535 (wwe2k14-nx, 2026-11-06): bnx6 with uam patch 10 (a zero test of a SET_AND / SET_OR folded by inverting only
+// its compare, PATCHES.md): binaries compiled before may test the wrong condition (tools/tests/uam_set_and_fold_test.py).
+constexpr char kCacheTag[16] = "uam110-sw8-bnx6";
 
 constexpr uint32_t kDkshMagic = 0x48534B44u;  // "DKSH", the first word of every record's data
 // ssasr-nx (2026-12-02; the user: "Add dictionary-compressed shader caches"): a version 2 cache has a zstd dictionary
@@ -1155,7 +1157,11 @@ void InstallShaderCache() {
           if (written) {
             c.dirty.store(true, std::memory_order_release);
             if (!c.sync_started.exchange(true, std::memory_order_acq_rel))
-              std::thread(DkshCacheSyncMain, &c).detach();
+              // Port 537 (pgr3-nx, 2026-12-03, con94: the game closed at its first stored compile): not detached. This libnx
+              // has no pthread_detach, so std::thread::detach threw std::system_error ("Function not implemented")
+              // and std::terminate ended the game. The thread runs for the process's life (as StartLongLivedThread's
+              // fallback in banjo_renut_tuning.cpp: its std::thread is never joined nor destroyed).
+              new std::thread(DkshCacheSyncMain, &c);
           }
           return;
         }

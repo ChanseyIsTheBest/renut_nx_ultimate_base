@@ -667,3 +667,18 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   keeps it (`mw3_thread_cpu_inherit`, off; from mw3-nx).
 - Port 532: port 478's preshader off by default (`ssasr_gpu_preshader`, `ssasr_gpu_preshader_rcp`): they move GPU work
   onto the render thread (PGR3's console: +1.5 ms and +0.51 ms a frame); the 32 MB reciprocal model only with the second on.
+- Ports 533-535 (from wwe2k14-nx): the read caches key files by their absolute path (`io_cache_id_absolute`); a stale
+  stashed kernel handle replaced and a critical section's stash cleared at its initialisation (`kernel_stale_stash_check`);
+  uam patch 10 (an inverted zero test of a SET_AND / SET_OR no longer folded), DKSH cache tag bnx6.
+- Port 536: the kick copies (`sasrt_renut_kick_stream_copies`, off) also cover the vertex fetch data (bone palettes,
+  instance data) and replayed recordings (`sasrt_renut_kick_fetch_notes`, `sasrt_renut_kick_recording_notes`, on; from sasrt-nx).
+- Port 537: the DKSH cache sync thread is no longer detached (libnx has no thread detach: the game closed at its first
+  stored run-time compile); tools/nvir_equiv.py, shader_equiv.py, renut_ab_pairs.py, deko3d_variant_cache.py --drop (from pgr3-nx).
+- Port 538: pgr3-nx's exact GLSL passes in the default (nan7e3, selarm, switchif, dowhile2, vfetchbound); selconst and
+  negabs out of it, tools/glsl_pass_exclude.txt for per-shader exclusions.
+- Port 539: pgr3-nx's three exact uam passes (select arms, constant selects, early discards), on, each with a key.
+- Port 540: MSAA and SMAA per mode (`msaa_level_handheld` / `_docked`, `banjo_renut_smaa_handheld` / `_docked`; the base
+  menu's rows split), the right stick as the accelerator (`input_right_stick_throttle`, off; from pgr3-nx).
+- Ports 541-544 (from wwe2k14-nx): volatile streams hashed at every 16th conversion and tiny colour resolves copied;
+  DLC packages' tree from an index on disk and an audio gap counter; float depth as 24-bit unorm, the rumble
+  shaper and a widened physical allocation (all off); type-0 fetch constants by base page (off, with a census).

@@ -55,6 +55,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/render/pipeline.h"
 #include "renut_engine/gpu/render/stream_cache_math.h"  // ports 514-515 (tested: tools/tests/stream_cache_math_test.cpp)
+#include "renut_engine/gpu/render/fetch_by_base.h"  // port 544 (tested: tools/tests/fetch_by_base_test.cpp)
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/shader_library.h"  // banjo-nx: ShaderBoolSpecMask
 #include "renut_engine/gpu/render/surfaces.h"
@@ -1519,6 +1520,45 @@ REXCVAR_DEFINE_BOOL(sasrt_diag_whole_census, false, "SASRT/Diagnostics",
                     "Every 10 s on the render thread: the whole-buffer copies made (guest and host bytes, layouts a "
                     "buffer, the largest buffers) and what the stream cache holds by how long since each copy was drawn")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 541 (wwe2k14-nx v1.0.1, its 0906b13f wwe2k14_stream_volatile; hardened): the vertex streams converted at every
+// flush are guest buffers the game rewrites (WWE 2K14, its console run: 22-48 a frame hashed whole after their
+// conversion, almost none ever promoted to a copy). A stream whose bytes changed at 8 conversions in a row is hashed
+// again only at every 16th (stream_cache_math.h VolatileStreamSkip); a probe that finds the bytes held puts it back on
+// the normal path. Only the caching decision changes: a skipped stream keeps stable 0 and no copy, so its next draw
+// converts it at the flush exactly as after a differing hash. Exact.
+REXCVAR_DEFINE_BOOL(renut_stream_volatile_skip, true, "Renut",
+                    "A vertex stream whose bytes changed at 8 conversions in a row is not hashed after each "
+                    "conversion, only at every 16th (a probe that finds the bytes held puts it back on the cache path); "
+                    "the converted geometry is unchanged. false: hashed at every conversion, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 541 (wwe2k14-nx v1.0.1, its 0906b13f wwe2k14_handover_min_texels; hardened): WWE 2K14 resolves each character's
+// wetness map (the ones it has none of: 1x1) from a 1x1 colour target; handed over (left in the target's image), the
+// map read high and the characters came out dark to black. A copy that small costs nothing, so a colour resolve into a
+// destination under this many texels is copied as before the hand-over existed. Exact (the copy is what the resolve
+// writes), and a hand-over of a tiny destination saves nothing.
+REXCVAR_DEFINE_INT32(renut_handover_min_texels, 4096, "Renut",
+                     "Colour hand-over (the resolve left in the target's image) only for destinations of at least this "
+                     "many texels (width x height); smaller colour resolves are drawn or copied. 0: any size (as "
+                     "before)")
+    .range(0, 268435456)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 544 (wwe2k14-nx v1.0.1, its ee55418a; hardened): WWE 2K14 draws with texture fetch constants whose type bits are
+// 0 and nothing in the device's slot (the crowd's light map in the crowd atlas, the blur and shadow passes). The base
+// address and format stay in the constant and the console's GPU samples them; Renut binds by header, so those draws
+// sampled nothing (a dark crowd, missing arena lights). On: such a slot takes the header last bound at, or resolved to,
+// its base page (fetch_by_base.h), treated as type 2. Closer to the 360, but the header may be stale (checked: still a
+// texture at that page; the bind falls back to the constant when it describes other data), so OFF.
+REXCVAR_DEFINE_BOOL(renut_fetch_by_base, false, "Renut",
+                    "Texture fetch constants with type bits 0 and no texture in the device's slot (WWE 2K14's crowd "
+                    "atlas, blur and shadow passes) are sampled from their base page: the header last bound or resolved "
+                    "to there is used, as type 2. The 360's GPU samples them; false: nothing is sampled for them")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_fetch_by_base_census, true, "Renut",
+                    "A count, whatever renut_fetch_by_base is, of the draws that met a fetch constant of type 0 with no "
+                    "texture and a base page, and of how many the header-by-page map could have answered (a \"[renut] "
+                    "fetch by base\" line, at most 12, 10 s apart). The map is kept from the first such draw. false: "
+                    "no count, and the map is kept only with renut_fetch_by_base")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // banjo-nx (package 28, banjo_renut_diag_resolve_trace): draws since the last change of targets.
 uint32_t g_trace_draws = 0;
 
@@ -1823,6 +1863,10 @@ struct CachedStream {
   // sasrt-nx (2026-12-02, sasrt_whole_no_overlap): g_stream_cache_frame its whole copy was last refused for overlapping
   // a live one (not looked at again for kWholeOverlapFrames).
   uint64_t overlap_frame = UINT64_MAX;
+  // Port 541 (renut_stream_volatile_skip): the conversions TrackConvertedStream counted, and the run of hashed ones whose
+  // bytes had changed (stream_cache_math.h VolatileStreamSkip, VolatileChangesAfter).
+  u32 volatile_seen = 0;
+  u8 volatile_changes = 0;
 };
 using StreamCache = std::unordered_map<StreamKey, CachedStream, StreamKeyHash>;
 StreamCache g_stream_cache;
@@ -1883,6 +1927,7 @@ size_t g_range_age_head = 0;
 constexpr uint64_t kRangeAgeFrames = 8;
 std::vector<StreamKey> g_doomed_ranges;
 uint64_t g_ranges_forgotten = 0;
+uint64_t g_stream_volatile_skipped = 0;  // port 541: conversions whose hash was skipped (the 10 s line's)
 
 inline bool SecondSightingOn() {
   static const bool on = REXCVAR_GET(banjo_renut_stream_second_sighting);
@@ -2423,6 +2468,19 @@ void TrackConvertedStream(const PendingStreamFill &f, const u8 *src = nullptr) {
   CachedStream &c = it->second;
   if (c.dynamic || c.copy)
     return;
+  // Port 541 (renut_stream_volatile_skip; wwe2k14-nx's wwe2k14_stream_volatile): a stream whose bytes changed at 8
+  // conversions in a row is hashed again only at every 16th. Skipped, it keeps stable 0 (its last hash differed) and no
+  // copy: its next draw converts it at the flush as after a differing hash. A probe that finds the bytes held clears the
+  // run, so from then on it is hashed at every conversion and promoted as before. This is the whole-stream counterpart
+  // of the range entries' kRangeChanges (below), which drops a changing range entry instead; the two counts are separate
+  // and neither changes the other's rule.
+  static const bool volatile_skip = REXCVAR_GET(renut_stream_volatile_skip);
+  const u32 volatile_seen = volatile_skip ? c.volatile_seen++ : 0u;
+  if (VolatileStreamSkip(volatile_skip, c.volatile_changes, volatile_seen)) {
+    ++g_stream_volatile_skipped;
+    c.stable = 0;
+    return;
+  }
   // banjo-nx (2026-10-23, batch 5): at the cap a stream gets no copy whatever its hash says: the hash (its guest bytes,
   // every flush) is not made then. Its count of stable flushes starts again once there is room.
   const u32 bytes = f.count * f.host_stride;
@@ -2439,6 +2497,8 @@ void TrackConvertedStream(const PendingStreamFill &f, const u8 *src = nullptr) {
   // kept ~100,000 entries that the replaced-range and idle passes walked (the v4 console storm). Not here: a kick may
   // come in the middle of a draw's BindStreams, which holds its entry.
   const bool same = hash == c.hash;
+  if (volatile_skip)  // port 541: a first conversion has nothing to hold against
+    c.volatile_changes = u8(VolatileChangesAfter(c.volatile_changes, same && c.hashed));
   if (same)
     c.changes = 0;
   else if (c.hashed && !c.whole && ++c.changes == kRangeChanges && SecondSightingOn())
@@ -5977,6 +6037,61 @@ const FetchFilterOverrides *DrawFetchFiltersLocked(const ShaderRecord *vs, const
   return &merged;
 }
 
+// Port 544 (renut_fetch_by_base; wwe2k14-nx's g_wwe_header_by_base): the header last bound at, or resolved to, each base
+// page (FillTextures' bound slots, ResolveTargetsLockedImpl's destinations), kept from the key's start or, for the
+// census, from the first draw that met a fetch constant of type 0 with no texture. Render thread, under the lock.
+HeaderByBaseMap g_header_by_base;
+bool g_by_base_seen = false;
+uint64_t g_by_base_draws = 0, g_by_base_draws_answerable = 0, g_by_base_slots = 0, g_by_base_slots_answerable = 0,
+         g_by_base_logged_draws = 0;
+uint32_t g_by_base_lines = 0;
+uint64_t g_by_base_last_ms = 0;
+inline bool FetchByBaseOn() {
+  static const bool on = REXCVAR_GET(renut_fetch_by_base);
+  return on;
+}
+inline bool FetchByBaseCensusOn() {
+  static const bool on = REXCVAR_GET(renut_fetch_by_base_census);
+  return on;
+}
+// Whether the header and base page notes are kept now: with the key, or once the census has seen a draw that wanted them.
+inline bool FetchByBaseKeeping() { return FetchByBaseOn() || (g_by_base_seen && FetchByBaseCensusOn()); }
+// The header the map holds for a fetch constant's base page when it still describes that page (a texture at the same
+// base), else 0.
+u32 FetchByBaseHeader(const TextureFetch &fetch) {
+  const u32 va = g_header_by_base.Find(fetch.BasePage());
+  if (!va)
+    return 0;
+  const auto *header = GuestPtr<const d3d::BaseTexture>(va);
+  if (!header)
+    return 0;
+  const TextureFetch held = TextureFetch::FromHeader(header->Format);
+  return FetchByBaseHeaderHolds(fetch.dword[1], held.dword[0], held.dword[1]) ? va : 0u;
+}
+// The census of one FillTextures call that met 'slots' such constants, 'answerable' of which the map could answer.
+[[gnu::noinline]] void FetchByBaseCount(u32 slots, u32 answerable) {
+  g_by_base_seen = true;
+  ++g_by_base_draws;
+  g_by_base_slots += slots;
+  if (answerable) {
+    ++g_by_base_draws_answerable;
+    g_by_base_slots_answerable += answerable;
+  }
+  if ((g_by_base_draws & 63u) != 1u)  // the clock only now and then
+    return;
+  const uint64_t now_ms = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch()).count());
+  if (!ByBaseCensusDue(now_ms, g_by_base_last_ms, g_by_base_lines, 12, g_by_base_draws, g_by_base_logged_draws))
+    return;
+  ++g_by_base_lines;
+  g_by_base_last_ms = now_ms;
+  g_by_base_logged_draws = g_by_base_draws;
+  RGPU_INFO("[renut] fetch by base (renut_fetch_by_base {}): {} draws met a fetch constant of type 0 with no texture and a "
+            "base page ({} slots); the header map could have answered {} of them ({} slots); {} pages held, {} restarts",
+            FetchByBaseOn() ? "on" : "off", g_by_base_draws, g_by_base_slots, g_by_base_draws_answerable,
+            g_by_base_slots_answerable, g_header_by_base.size(), g_header_by_base.clears());
+}
+
 // banjo-nx (2026-11-20, N&B's render thread against renut-nx 1.0.2 in Showdown Town): one copy (noclone): LTO's
 // constant propagation made three 18-20 KB copies of it, and both ran every draw (the instruction cache; 1.0.2 had one).
 [[gnu::noclone]] void FillTextures(const GuestDevice &device, u32 fetch_mask, SharedConstants &sc, BindEffects *slot_fx = nullptr,
@@ -6115,10 +6230,35 @@ const FetchFilterOverrides *DrawFetchFiltersLocked(const ShaderRecord *vs, const
       last_set = h;
     }
   }
+  // Port 544 (renut_fetch_by_base): the notes of bound headers are kept with the key, or for the census once it has
+  // seen a draw that wanted them; 'watch' looks at the slots without a header (the key's lookup and the census). Key off
+  // and census off (or nothing met yet): one test a slot, nothing else changes.
+  const bool by_base_keep = FetchByBaseKeeping(), by_base_on = FetchByBaseOn(),
+             by_base_watch = by_base_on || FetchByBaseCensusOn();
+  TextureFetch by_base_fetch;  // the slot's constant as type 2, when the lookup answered
+  u32 by_base_met = 0, by_base_could = 0;
   for (u32 bits = fetch_mask; bits; bits &= bits - 1) {
     const u32 r = u32(std::countr_zero(bits));
-    const TextureFetch &fetch = fetches[r];
-    const u32 texture_va = SlotTextureVa(device, r);
+    const TextureFetch *fetch_in = &fetches[r];
+    u32 texture_va = SlotTextureVa(device, r);
+    bool by_base_used = false;
+    if (texture_va) {
+      if (by_base_keep && fetch_in->IsTexture())
+        g_header_by_base.Note(fetch_in->BasePage(), texture_va);
+    } else if (by_base_watch && FetchByBaseCandidate(0, fetch_in->dword[0], fetch_in->dword[1])) [[unlikely]] {
+      ++by_base_met;
+      if (const u32 found = FetchByBaseHeader(*fetch_in)) {
+        ++by_base_could;
+        if (by_base_on) {
+          by_base_fetch = *fetch_in;
+          by_base_fetch.dword[0] = FetchAsTextureWord0(by_base_fetch.dword[0]);
+          fetch_in = &by_base_fetch;
+          texture_va = found;
+          by_base_used = true;
+        }
+      }
+    }
+    const TextureFetch &fetch = *fetch_in;
     const auto *header = SlotHeader(texture_va);  // sasrt-nx (2026-10-29, sasrt_renut_texture_memo_fetch_only)
     const bool memo = banjo::renut_gpu::CpuMemosOn() && header;
     if (all_memo && !memo)
@@ -6128,7 +6268,7 @@ const FetchFilterOverrides *DrawFetchFiltersLocked(const ShaderRecord *vs, const
     // while the binding generation holds).
     // (The record made it from this slot's address word, which the op's chunks give the device here: its identity line
     // is not read on this path, only in verify.)
-    TextureObject *const obj = objs && ((objs->mask >> r) & 1) ? objs->slot[r] : nullptr;
+    TextureObject *const obj = !by_base_used && objs && ((objs->mask >> r) & 1) ? objs->slot[r] : nullptr;
     // banjo-nx (2026-10-28, per-draw night, banjo_renut_texture_slot_skip / A/B 53): the slot's object as this path last
     // answered it, for the same fetch words, in the same frame, binding generation and layout epoch, into the same
     // caller's effects array: the object path below would find the same answer (TextureObjectHolds: the epoch and the
@@ -6386,6 +6526,8 @@ const FetchFilterOverrides *DrawFetchFiltersLocked(const ShaderRecord *vs, const
       last.obj_fx = nullptr;  // banjo-nx (2026-10-28)
     }
   }
+  if (by_base_met) [[unlikely]]
+    FetchByBaseCount(by_base_met, by_base_could);  // port 544: the census (with the key or without it)
   // banjo-nx (2026-10-23, batch 6): see same_as_last. The slots outside the mask hold the defaults in both.
   static u32 last_mask = ~0u;
   static u32 last_words[d3d::kTextureFetchSlots][4];
@@ -12345,6 +12487,23 @@ REXCVAR_DEFINE_BOOL(sasrt_renut_kick_stream_copies, false, "Banjo/Enhancements",
                     "for the next frame (the skinned meshes' explosions one frame ahead). Exact. Nothing at 0 frames "
                     "ahead")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 536 (sasrt-nx's patch 7; hardened): the two holes patch 7 closed, each with a key of its own (both on: exact, and
+// nothing unless sasrt_renut_kick_stream_copies is on with frames ahead).
+REXCVAR_DEFINE_BOOL(sasrt_renut_kick_fetch_notes, true, "Banjo/Enhancements",
+                    "sasrt_renut_kick_stream_copies: a draw's notes cover every vertex fetch constant 64-95 with a "
+                    "buffer (the data vertex shaders fetch by address: bone palettes, instance data), each with the 256 "
+                    "bytes before it. Off: the four bound stream sources only, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(sasrt_renut_kick_recording_notes, true, "Banjo/Enhancements",
+                    "sasrt_renut_kick_stream_copies: a recorded command buffer's draws are noted at each of its runs "
+                    "(their ranges collected as they are recorded) with the running device's own. Off: replayed "
+                    "recordings' data is read at the kick, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(sasrt_renut_diag_kick_late, false, "Banjo/Enhancements",
+                    "Diagnostic (sasrt-nx 2026-12-03): each fill and fetch-data copy converted from a kick copy is "
+                    "compared with guest memory at the conversion; a difference is a late read the copy kept out "
+                    "(counted in the kick copies' 10 s line). Costs a compare of every converted byte")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(sasrt_renut_kick_copy_max_kb, 16384, "Banjo/Enhancements",
                      "sasrt_renut_kick_stream_copies: a stream buffer larger than this (KB) is not looked at (read at the "
                      "kick as before); within the others only the pages the render thread's fills read recently are copied")
@@ -12367,6 +12526,12 @@ bool KickCopiesOn() {
       RGPU_INFO("[sasrt] kick stream copies on (sasrt_renut_kick_stream_copies, {} frame(s) ahead)", ahead);
     return want;
   }();
+  return on;
+}
+
+// Port 536 (sasrt_renut_kick_fetch_notes): every vertex fetch constant's buffer noted, not only the bound streams'.
+bool KickFetchNotesOn() {
+  static const bool on = REXCVAR_GET(sasrt_renut_kick_fetch_notes);
   return on;
 }
 
@@ -12400,6 +12565,11 @@ std::vector<std::vector<u8>> g_kick_pool;
 std::atomic<uint64_t> g_kick_noted{0}, g_kick_copied{0}, g_kick_copied_bytes{0}, g_kick_too_big{0};
 std::atomic<uint64_t> g_kick_ns_scan{0}, g_kick_ns_check{0}, g_kick_ns_copy{0};  // the game thread's time in the takes
 uint64_t g_kick_fills_from_copies = 0, g_kick_fill_bytes_from_copies = 0, g_kick_fills = 0;
+std::atomic<uint64_t> g_kick_run_ranges{0}, g_kick_runs{0};  // sasrt-nx (2026-12-03): SasrtNoteKickRanges's
+uint64_t g_kick_fetch_fills = 0, g_kick_fetch_fills_from_copies = 0;  // sasrt-nx (2026-12-03): the fetch-data copies
+// sasrt-nx (2026-12-03, sasrt_renut_diag_kick_late): fills and fetch-data copies whose kick copy differs from guest memory
+// at the conversion: each a late read (the next frame's bytes) the copy kept out.
+uint64_t g_kick_late_streams = 0, g_kick_late_fetch = 0;
 
 // The copy holding [physical, physical + bytes), or null.
 const u8 *KickCopyOf(u32 physical, size_t bytes) {
@@ -12416,31 +12586,84 @@ const u8 *KickCopyOf(u32 physical, size_t bytes) {
 
 }  // namespace
 
-// Game thread, at a draw's capture: the vertex streams the device binds (as SasrtHashStreams finds them).
+// Game thread, at a draw's capture: the device's vertex fetch constants with a buffer.
+// sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, part 1): every vertex fetch constant with a buffer, not
+// only the four bound stream sources'. The data the vertex shaders fetch by address (bone palettes, instance data:
+// UploadVertexFetchData's copies, converted at the kick from guest memory as the streams were) was never noted, so never
+// copied, and one frame ahead a skinned mesh could take the next frame's bones; a draw with more than four streams had
+// the rest uncovered too. 64-95: UploadVertexFetchData fetches from 64 + bit, below the streams' 78 as well; there only a
+// vertex fetch constant (type 3) counts, not a texture's words. Each range with the 256 bytes before it, which a
+// fetch-data copy also reads (renut_fetch_lead_bytes). A constant still holding an old buffer costs only a copy of the
+// pages the render thread read recently.
+// (SASRT, Carrier Zone, sasrt_renut_diag_kick_late: 140-1,160 fetch-data copies a 10 s differed from guest memory at the
+// conversion, each a late read the copies now keep out.)
 void SasrtNoteKickStreams(const u8 *device_bytes) {
   if (!KickCopiesOn() || !device_bytes)
     return;
-  std::pair<u32, u32> found[4];
-  u32 n = 0;
-  for (u32 s = 0; s < 16u && n < 4; ++s) {
-    if (!u32(*reinterpret_cast<const be_u32 *>(device_bytes + d3d::kDeviceOffsetStreamSources + s * 4)))
-      continue;
-    const u8 *w = device_bytes + offsetof(d3d::Device, m_Constants) +
-                  (d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(s)) * 8;
-    const u32 w0 = *reinterpret_cast<const be_u32 *>(w), w1 = *reinterpret_cast<const be_u32 *>(w + 4);
-    const u32 va = w0 & ~3u, size = w1 & 0x3FFFFFCu;
-    if (va && size && va < 0x20000000u)
-      found[n++] = {va, size};
-  }
+  std::pair<u32, u32> found[kSasrtKickFetchSlots];
+  const u32 n = SasrtKickFetchRanges(device_bytes, found);
   if (!n)
     return;
   std::lock_guard lock(g_kick_note_mutex);
-  // sasrt-nx (2026-12-03, the race starts' slow stretches, run c1203_sf_prof): a stream noted by one of the last eight
-  // notes of this kick is not noted again (consecutive draws bind the same buffers); the take sorted and merged every
-  // note (its sort 2.8 % of the game's render thread there). The same set reaches the take: under the same lock, so a
-  // take in between empties the list and the next note goes in.
-  // (Port 520: stream_cache_math.h's AppendUnseen, tested.)
-  AppendUnseen(g_kick_notes, found, n, 8);
+  // sasrt-nx (2026-12-03, the race starts' slow stretches, run c1203_sf_prof): a range noted by one of the last notes of
+  // this kick is not noted again (consecutive draws bind the same buffers); the take sorted and merged every note (its
+  // sort 2.8 % of the game's render thread there). The same set reaches the take: under the same lock, so a take in
+  // between empties the list and the next note goes in. (Port 520: stream_cache_math.h's AppendUnseen, tested. The
+  // look-back 8 -> 24 with the fetch data's ranges; 8 with sasrt_renut_kick_fetch_notes off, as port 520 had it.)
+  AppendUnseen(g_kick_notes, found, n, KickFetchNotesOn() ? 24 : 8);
+}
+
+// Port 536: the recording thread's check before it collects a recorded draw's ranges (command_buffers.cpp NewOp), and the
+// game thread's at a run.
+bool SasrtKickRecordingNotesOn() {
+  static const bool on = KickCopiesOn() && REXCVAR_GET(sasrt_renut_kick_recording_notes);
+  return on;
+}
+
+// Any thread: the device's vertex fetch constants with a buffer (64-95; each with the 256 bytes before it). Returns how
+// many it wrote (kSasrtKickFetchSlots at most). Port 536: the rule is stream_cache_math.h's KickFetchRange (tested); with
+// sasrt_renut_kick_fetch_notes off, port 513's: the bound stream sources' constants, four at most, without the lead.
+u32 SasrtKickFetchRanges(const u8 *device_bytes, std::pair<u32, u32> *out) {
+  if (!device_bytes || !out)
+    return 0;
+  const u8 *constants = device_bytes + offsetof(d3d::Device, m_Constants);
+  u32 n = 0;
+  if (!KickFetchNotesOn()) {
+    for (u32 s = 0; s < 16u && n < 4; ++s) {
+      if (!u32(*reinterpret_cast<const be_u32 *>(device_bytes + d3d::kDeviceOffsetStreamSources + s * 4)))
+        continue;
+      const u8 *w = constants + (d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(s)) * 8;
+      const u32 w0 = *reinterpret_cast<const be_u32 *>(w), w1 = *reinterpret_cast<const be_u32 *>(w + 4);
+      const u32 va = w0 & ~3u, size = w1 & 0x3FFFFFCu;
+      if (va && size && va < 0x20000000u)
+        out[n++] = {va, size};
+    }
+    return n;
+  }
+  static_assert(kSasrtKickFetchFirst + kSasrtKickFetchSlots == 96, "the vertex fetch constants end at 95");
+  for (u32 k = 0; k < kSasrtKickFetchSlots; ++k) {
+    const u32 index = kSasrtKickFetchFirst + k;
+    const u8 *w = constants + index * 8;
+    const u32 w0 = *reinterpret_cast<const be_u32 *>(w), w1 = *reinterpret_cast<const be_u32 *>(w + 4);
+    if (KickFetchRange(index, d3d::kFirstVertexFetchIndex, w0, w1, 256u, out[n]))
+      ++n;
+  }
+  return n;
+}
+
+// Game thread, at a recorded command buffer's run (QueueRunCommandBuffer): its recordings' ranges.
+// sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, part 2): about half of SASRT's race draws are replays of
+// recordings (its Model Instance thread's: the characters), and none of their streams or fetch data were noted: only
+// 45-92 % of the fetch-data copies came from the kick's copies; the rest read guest memory late, which one frame ahead
+// can be the next frame's bones (a character "spaghetti" for a few frames). Each recording's ranges are unique within
+// it; the take sorts and merges.
+void SasrtNoteKickRanges(const std::pair<u32, u32> *ranges, size_t count) {
+  if (!count || !KickCopiesOn())
+    return;
+  g_kick_run_ranges.fetch_add(count, std::memory_order_relaxed);
+  g_kick_runs.fetch_add(1, std::memory_order_relaxed);
+  std::lock_guard lock(g_kick_note_mutex);
+  g_kick_notes.insert(g_kick_notes.end(), ranges, ranges + count);
 }
 
 // Game thread, at a kick or the Swap's flush (before the fence lets the game write the next frame): the noted streams
@@ -12551,14 +12774,19 @@ void SasrtKickCopiesFrame() {
     return;
   next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   RGPU_INFO("[sasrt] kick stream copies in 10 s: {} streams noted, {} ranges copied ({:.1f} MB), {} too big; {} of {} "
-            "fills ({:.1f} MB) converted from them (sasrt_renut_kick_stream_copies)",
+            "fills ({:.1f} MB) converted from them; {} of {} fetch-data copies from them; late reads kept out "
+            "(sasrt_renut_diag_kick_late): {} fills, {} fetch-data copies (sasrt_renut_kick_stream_copies)",
             g_kick_noted.exchange(0), g_kick_copied.exchange(0), double(g_kick_copied_bytes.exchange(0)) / 1048576.0,
             g_kick_too_big.exchange(0), g_kick_fills_from_copies, g_kick_fills,
-            double(g_kick_fill_bytes_from_copies) / 1048576.0);
+            double(g_kick_fill_bytes_from_copies) / 1048576.0, g_kick_fetch_fills_from_copies, g_kick_fetch_fills,
+            g_kick_late_streams, g_kick_late_fetch);
   RGPU_INFO("[sasrt] kick stream copies in 10 s, the game thread's time: scan {:.1f} ms, commit checks {:.1f} ms, "
-            "copy {:.1f} ms", g_kick_ns_scan.exchange(0) / 1e6, g_kick_ns_check.exchange(0) / 1e6,
-            g_kick_ns_copy.exchange(0) / 1e6);
+            "copy {:.1f} ms; recordings' fetch ranges noted at their runs: {} ranges from {} recordings",
+            g_kick_ns_scan.exchange(0) / 1e6, g_kick_ns_check.exchange(0) / 1e6, g_kick_ns_copy.exchange(0) / 1e6,
+            g_kick_run_ranges.exchange(0), g_kick_runs.exchange(0));
   g_kick_fills_from_copies = g_kick_fill_bytes_from_copies = g_kick_fills = 0;
+  g_kick_fetch_fills = g_kick_fetch_fills_from_copies = 0;
+  g_kick_late_streams = g_kick_late_fetch = 0;
 }
 
 void FlushVertexFillsLocked() {
@@ -12577,6 +12805,9 @@ void FlushVertexFillsLocked() {
       ++g_kick_fills;
       if (const u8 *copy = KickCopyOf(physical, fill_bytes)) {
         ++g_kick_fills_from_copies;
+        static const bool diag_late = REXCVAR_GET(sasrt_renut_diag_kick_late);
+        if (diag_late && std::memcmp(copy, f.guest, fill_bytes) != 0) [[unlikely]]
+          ++g_kick_late_streams;
         g_kick_fill_bytes_from_copies += fill_bytes;
         if (::renut::gpu::host_batch::CensusOn())  // port 514: counted as the guest path counts it (blur-nx's #12)
           ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertRangeBytes, uint64_t(f.count) * f.host_stride);
@@ -12636,7 +12867,12 @@ void FlushVertexFillsLocked() {
     if (KickCopiesOn()) [[unlikely]] {
       const u32 physical = PhysicalOf(c.src);
       StampFilledPages(physical, c.size);
+      ++g_kick_fetch_fills;
       if (const u8 *copy = KickCopyOf(physical, c.size)) {
+        ++g_kick_fetch_fills_from_copies;
+        static const bool diag_late = REXCVAR_GET(sasrt_renut_diag_kick_late);
+        if (diag_late && std::memcmp(copy, c.src, c.size) != 0) [[unlikely]]
+          ++g_kick_late_fetch;
         std::memcpy(c.dst, copy, c.size);
         g_fetch_fill_bytes += c.size;
         continue;
@@ -19812,14 +20048,17 @@ std::string KindWhyReport() {
   const uint64_t points = g_kind_up_points, first = g_first_sightings, quads = g_quad_static_draws;
   const uint64_t forgotten = g_ranges_forgotten;
   g_kind_up_points = g_first_sightings = g_quad_static_draws = g_ranges_forgotten = 0;
+  const uint64_t volatile_skipped = g_stream_volatile_skipped;  // port 541
+  g_stream_volatile_skipped = 0;
   return fmt::format("\n\"kind\" was: tessellation {}, immediate vertices {} ({} point lists), immediate indices {}, no "
                      "count {}, triangle fans {}, quad lists {}, skinned once {}, off or not deko3d {}; ranges drawn "
                      "at their first sighting, no entry made {}, range entries with no copy dropped (new at every "
                      "kick, or unused 120 frames) {} "
                      "(banjo_renut_stream_second_sighting, A/B 71); quad lists drawn with the index buffer made once "
-                     "{} (banjo_renut_quad_indices, A/B 72)",
+                     "{} (banjo_renut_quad_indices, A/B 72); streams rewritten at 8 conversions in a row, hash skipped {} "
+                     "(renut_stream_volatile_skip)",
                      k[kKindTess], k[kKindUpVertices], points, k[kKindUpIndices], k[kKindNoCount], k[kKindFan],
-                     k[kKindQuads], k[kKindSkin], k[kKindOff], first, forgotten, quads);
+                     k[kKindQuads], k[kKindSkin], k[kKindOff], first, forgotten, quads, volatile_skipped);
 }
 
 std::string WholeBuffersReport() {
@@ -21498,8 +21737,12 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
                            bool words) {
   const bool whole = src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(s->height) &&
                      dest_x == 0 && dest_y == 0;
+  // Port 541 (renut_handover_min_texels; wwe2k14-nx's wwe2k14_handover_min_texels): a colour destination of fewer texels
+  // is not handed over (copied, as before the hand-over). Covers the row hand-overs below too (they need kind_on).
+  static const int64_t min_texels = REXCVAR_GET(renut_handover_min_texels);
   bool kind_on = s->depth ? banjo::renut_gpu::DepthHandOverOn() && !words
-                          : banjo::renut_gpu::ColorHandOverOn() &&
+                          : HandOverSizeEnough(d->width, d->height, min_texels) &&
+                                      banjo::renut_gpu::ColorHandOverOn() &&
                                       (!banjo::renut_gpu::SmaaOn() ||  // sasrt-nx (2026-11-08, sasrt_gpu_handover_with_smaa)
                                        sasrt::gpu_round::On(sasrt::gpu_round::kHandoverSmaa)) &&
                                       ResolveCopyPossible(s, d) &&
@@ -23790,6 +24033,9 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
   SyncBound(s);
   if (!targets)  // blur-nx (2026-11-13, M-35): was a null device state
     return;
+  // Port 544 (renut_fetch_by_base): the destination's header is the one a later fetch constant of that page finds.
+  if (dest_texture_va && dest_format && FetchByBaseKeeping())
+    g_header_by_base.Note(TextureFetch::FromHeader(*dest_format).BasePage(), dest_texture_va);
 
   const u32 source = flags & 7;
   // blur-nx (2026-11-13, M-35): word 4 is the depth-stencil surface (kDeviceOffsetDepthStencil), as before.

@@ -631,9 +631,12 @@ void LatchResolutionScaleLocked() {
   }
   // blur-nx (2026-11-18, the game menu: MSAA at once): the level once a frame; a change makes the MSAA targets anew (their
   // key has it), the old ones retired as idle targets are.
+  // Port 540: the console's mode once a frame, before the level (which may be per mode): a dock or an undock then
+  // changes the level at this frame, and the MSAA targets are made anew as for a menu change.
+  banjo::renut_gpu::NoteConsoleMode(ConsoleDocked());
   if (const uint32_t level = banjo::renut_gpu::MsaaLevel(); level != g_msaa_latched) {
     if (g_msaa_latched != 0)
-      RGPU_INFO("[renut] MSAA {}x from this frame (msaa_level; the MSAA targets made again)", level);
+      RGPU_INFO("[renut] MSAA {}x from this frame (msaa_level, per mode with msaa_level_handheld / _docked; the MSAA targets made again)", level);
     g_msaa_latched = level;
     ++g_surface_epoch;
   }
@@ -1858,7 +1861,9 @@ HostSurface *GetHostSurfaceSlow(u32 surface_va, const d3d::SurfaceDesc *desc) {
   if (depth && banjo::renut_gpu::Depth24On()) {
     // banjo-nx (2026-10-19, banjo_deko3d_depth24): one view, one format (g_depth_view_formats).
     uint8_t &seen = g_depth_view_formats[TargetKey(*desc, true, plume::RenderFormat::UNKNOWN, scale)];
-    const uint8_t bit = (desc->Format & 0x3F) == 23 ? 2 : 1;
+    // Port 543 (wwe2k14-nx v1.0.1, banjo_deko3d_float_depth_unorm24): with it on D24FS8 is a 24-bit unorm view like D24S8,
+    // so the two formats on one view do not need the 32-bit float (one format, one bit).
+    const uint8_t bit = (desc->Format & 0x3F) == 23 && !FloatDepthAsUnormOn() ? 2 : 1;
     if ((seen | bit) == 3 && seen != 3) {
       static uint32_t logged = 0;
       if (logged++ < 8)

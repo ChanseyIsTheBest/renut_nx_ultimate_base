@@ -12,6 +12,7 @@
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/host_path_entry.h>
 #include <rex/filesystem/devices/host_path_file.h>
+#include <rex/filesystem/cache_id_rule.h>  // port 533 (tested)
 #include "startup_trace.h"
 
 #include <algorithm>
@@ -172,6 +173,14 @@ REXCVAR_DEFINE_INT32(masseffect_io_cache_mb, 0, "Filesystem",
  * Memory: it comes from the host heap (1,024 MB), not from the GPU heap. With ~506 MB for the guest
  * and the thread stacks, 64 MB leaves margin; 128 would not in the pessimistic case.
  */
+// Port 533 (wwe2k14-nx v1.0.1; rex/filesystem/cache_id_rule.h): the caches' file id by the absolute path, not the path
+// within the device (two packages' same names shared one id, and one's bytes answered the other's read).
+REXCVAR_DEFINE_BOOL(io_cache_id_absolute, true, "Filesystem",
+                    "The read caches key a file by its absolute path (its device's mount path included), so the same "
+                    "name in two devices (every DLC package's catalog files) is two files. false: the path within the "
+                    "device, as before (a read could be answered with another package's bytes)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 REXCVAR_DEFINE_INT32(masseffect_io_ranges_mb, 64, "Filesystem",
                      "Cache of reads by exact range, total cap in MB (0 = off). 64 = the measured "
                      "footprint of a session (56.6 MB) without evictions; more buys nothing.");
@@ -663,7 +672,9 @@ HostPathFile::HostPathFile(uint32_t file_access, HostPathEntry* entry,
    */
   if (file_handle_ && entry && entry->is_read_only() && !wants_write &&
       (REXCVAR_GET(masseffect_io_cache_mb) > 0 || REXCVAR_GET(masseffect_io_ranges_mb) > 0)) {
-    cache_id_ = IdOfPath(entry->path());
+    // Port 533 (wwe2k14-nx, 2026-11-20): the absolute path, mount path included (io_cache_id_absolute).
+    static const bool absolute = REXCVAR_GET(io_cache_id_absolute);
+    cache_id_ = IdOfPath(::rex::filesystem::CacheIdKey(absolute, entry->path(), entry->absolute_path()));
   }
   // Startup trace / preload (startup_trace.cpp): same read-only condition, so saves and profiles
   // are never recorded or served from the preload store.

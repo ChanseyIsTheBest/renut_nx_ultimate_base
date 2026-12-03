@@ -25,6 +25,7 @@
 #include <rex/input/input_system.h>
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/input/nop/nop_input_driver.h>
+#include <rex/input/rumble_shaper.h>  // port 543
 #if REX_PLATFORM_SWITCH
 #include <rex/input/switch/switch_input_driver.h>
 #else
@@ -78,7 +79,98 @@ REXCVAR_DEFINE_STRING(input_script_p4, "", "Input",
 REXCVAR_DEFINE_BOOL(input_rumble, true, "Input",
                     "Controller vibration: the game's own rumble (on by default). false = controllers only get zero "
                     "vibration");
+// Port 543 (wwe2k14-nx v1.0.1, its a79e8407 + 71c3dd35, tuned in 0906b13f; hardened): the Switch driver shapes the two
+// motors into HD bands (rex/input/rumble_shaper.h) on its own thread. Off: the base's rumble path, unchanged.
+REXCVAR_DEFINE_BOOL(input_rumble_shaped, false, "Input",
+                    "wwe2k14-nx (Switch only, a feel not a fix): the game's two motors shaped into HD rumble: a dead "
+                    "zone, a floor/cap/gamma curve, a kick on each rise, a sustain, then a fade so a held rumble goes "
+                    "quiet (only changes are felt), a short release; the heavy motor favours the left hand, the light "
+                    "one the right. Sent from its own thread every 8 ms while a motor is on. The input_rumble_* keys "
+                    "below tune it (their defaults are WWE 2K14's 1.0.1 values). false: the two motors sent as the "
+                    "low and the high band as they are, only on change")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(input_rumble_strength, 100, "Input",
+                     "Port 543 (input_rumble_shaped): Rumble strength, percent (0-100), applied on top of the "
+                     "floor/cap curve");
+REXCVAR_DEFINE_INT32(input_rumble_floor, 10, "Input",
+                     "Port 543 (input_rumble_shaped): Amplitude of the lightest motor value above the gate, "
+                     "percent (light moments: steps, grapples, taunts). Higher = light moments stronger");
+REXCVAR_DEFINE_INT32(input_rumble_cap, 65, "Input",
+                     "Port 543 (input_rumble_shaped): Amplitude of a full motor value, percent (slams, finishers). "
+                     "Higher = big hits stronger");
+REXCVAR_DEFINE_INT32(input_rumble_gamma, 160, "Input",
+                     "Port 543 (input_rumble_shaped): Curve from floor to cap, x100 (100 = straight line; higher = "
+                     "mid values nearer the floor, lighter; lower = mid values nearer the cap, heavier)");
+REXCVAR_DEFINE_INT32(input_rumble_low_hz, 160, "Input",
+                     "Port 543 (input_rumble_shaped): Heavy (left) motor: low-band pitch in Hz when soft (41-626)");
+REXCVAR_DEFINE_INT32(input_rumble_low_hz_hit, 120, "Input",
+                     "Port 543 (input_rumble_shaped): Heavy (left) motor: low-band pitch in Hz at full strength (a "
+                     "deeper thump)");
+REXCVAR_DEFINE_INT32(input_rumble_high_hz, 260, "Input",
+                     "Port 543 (input_rumble_shaped): Light (right) motor: high-band pitch in Hz when soft "
+                     "(82-1252)");
+REXCVAR_DEFINE_INT32(input_rumble_high_hz_hit, 320, "Input",
+                     "Port 543 (input_rumble_shaped): Light (right) motor: high-band pitch in Hz at full strength "
+                     "(brighter)");
+REXCVAR_DEFINE_INT32(input_rumble_blend, 15, "Input",
+                     "Port 543 (input_rumble_shaped): Percent of each motor also played in the other band (heavy "
+                     "adds edge, light adds body)");
+REXCVAR_DEFINE_INT32(input_rumble_other_hand, 70, "Input",
+                     "Port 543 (input_rumble_shaped): Percent of the heavy motor felt in the right hand and the "
+                     "light motor in the left (100 = same in both hands)");
+REXCVAR_DEFINE_INT32(input_rumble_kick, 40, "Input",
+                     "Port 543 (input_rumble_shaped): Extra strength on each rise, percent of the rise (hits and "
+                     "slams land harder; 0 = off)");
+REXCVAR_DEFINE_INT32(input_rumble_kick_ms, 80, "Input",
+                     "Port 543 (input_rumble_shaped): How fast the kick fades, ms (time constant)");
+REXCVAR_DEFINE_INT32(input_rumble_sustain, 60, "Input",
+                     "Port 543 (input_rumble_shaped): Held rumble level relative to a hit, percent (lower = long "
+                     "rumbles buzz less)");
+REXCVAR_DEFINE_INT32(input_rumble_fade_ms, 450, "Input",
+                     "Port 543 (input_rumble_shaped): A held rumble fades after its hit, ms (time constant): "
+                     "constant rumble during play goes quiet and only changes are felt. 0 = no fade");
+REXCVAR_DEFINE_INT32(input_rumble_fade_floor, 0, "Input",
+                     "Port 543 (input_rumble_shaped): Where a held rumble fades to, percent of the sustain level "
+                     "(0 = silent)");
+REXCVAR_DEFINE_INT32(input_rumble_gate, 4, "Input",
+                     "Port 543 (input_rumble_shaped): Dead zone: motor values below this percent are dropped "
+                     "(raise to silence the game's low background rumble)");
+REXCVAR_DEFINE_INT32(input_rumble_release_ms, 30, "Input",
+                     "Port 543 (input_rumble_shaped): Fall time when the game lowers a motor, ms (0 = cut at once)");
+REXCVAR_DEFINE_INT32(input_rumble_hold_ms, 1000, "Input",
+                     "Port 543 (input_rumble_shaped): Let a motor go after this long without the game setting "
+                     "vibration, ms (a stall or a pause that stops the game's pad updates). 0 = hold until "
+                     "changed, as XInput does");
 namespace rex::input {
+
+// Port 543: the input_rumble_* keys as a tuning, every value clamped to its range (the shaper clamps again).
+RumbleTuning RumbleTuningFromCvars() {
+  auto pct = [](int32_t v) { return float(std::clamp(v, 0, 100)) / 100.0f; };
+  auto ms = [](int32_t v) { return float(std::clamp(v, 0, 2000)); };
+  RumbleTuning t;
+  t.strength = pct(REXCVAR_GET(input_rumble_strength));
+  t.low_hz = float(std::clamp(REXCVAR_GET(input_rumble_low_hz), 41, 626));
+  t.low_hz_hit = float(std::clamp(REXCVAR_GET(input_rumble_low_hz_hit), 41, 626));
+  t.high_hz = float(std::clamp(REXCVAR_GET(input_rumble_high_hz), 82, 1252));
+  t.high_hz_hit = float(std::clamp(REXCVAR_GET(input_rumble_high_hz_hit), 82, 1252));
+  t.blend = pct(REXCVAR_GET(input_rumble_blend));
+  t.other_hand = pct(REXCVAR_GET(input_rumble_other_hand));
+  t.kick = pct(REXCVAR_GET(input_rumble_kick));
+  t.kick_ms = ms(REXCVAR_GET(input_rumble_kick_ms));
+  t.sustain = pct(REXCVAR_GET(input_rumble_sustain));
+  t.release_ms = ms(REXCVAR_GET(input_rumble_release_ms));
+  t.fade_ms = ms(REXCVAR_GET(input_rumble_fade_ms));
+  t.fade_floor = pct(REXCVAR_GET(input_rumble_fade_floor));
+  t.gate = float(std::clamp(REXCVAR_GET(input_rumble_gate), 0, 95)) / 100.0f;
+  t.floor = pct(REXCVAR_GET(input_rumble_floor));
+  t.cap = pct(REXCVAR_GET(input_rumble_cap));
+  t.gamma = float(std::clamp(REXCVAR_GET(input_rumble_gamma), 20, 500)) / 100.0f;
+  return t;
+}
+
+uint32_t RumbleHoldMs() {
+  return uint32_t(std::clamp(REXCVAR_GET(input_rumble_hold_ms), 0, 60000));
+}
 
 namespace {
 // blur-nx (2026-11-17, the Renut audit's #27, exact): the device list of a controller call kept per thread, so a call

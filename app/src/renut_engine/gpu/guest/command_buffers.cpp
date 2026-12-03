@@ -47,6 +47,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 #include "renut_engine/gpu/ultimate.h"
 #include "renut_engine/gpu/render/draw.h"  // banjo-nx (2026-10-20): ChainHint
+#include "renut_engine/gpu/render/stream_cache_math.h"  // port 536: AppendUnseenCapped (tested)
 #include "renut_engine/gpu/guest/resources.h"  // banjo-nx (2026-10-23): PrefetchShaderLocked
 #include "renut_engine/gpu/render/texture_layout.h"  // banjo-nx (2026-10-27): the slots' extents (GetTextureDataSizes)
 #include "renut_engine/gpu/render/textures.h"  // banjo-nx (2026-10-28): TextureFrameLocked (the packet census's frames)
@@ -339,6 +340,15 @@ static_assert(kFetchBegin % kChunkBytes == 0 && kChainFirstFetchChunk + kFetchCh
 // banjo-nx (2026-10-26): as shifts (a loop over the chunks before): the fetch constants' up by 18, the tail's from 30.
 static_assert(kFetchChunks == 12 && kChainFirstFetchChunk == 18 && kChainHeadChunks == 30 &&
               kChainHeadChunks + kPlainChunks - kFetchChunks <= 128);
+// sasrt-nx (2026-12-03): the plain chunks holding the vertex fetch constants 64-95 (render/draw.h kSasrtKickFetchFirst:
+// chunks 8-11), for NewOp's kick ranges.
+constexpr u32 kSasrtVertexFetchFirstChunk = kSasrtKickFetchFirst * 8 / kChunkBytes;
+constexpr u32 kSasrtVertexFetchLastChunk = (kSasrtKickFetchFirst + kSasrtKickFetchSlots) * 8 / kChunkBytes - 1;
+constexpr uint64_t kSasrtVertexFetchChunks =
+    ((uint64_t(1) << (kSasrtVertexFetchLastChunk + 1)) - 1) & ~((uint64_t(1) << kSasrtVertexFetchFirstChunk) - 1);
+static_assert(kSasrtVertexFetchFirstChunk == 8 && kSasrtVertexFetchLastChunk == 11 &&
+              kSasrtVertexFetchLastChunk < kFetchChunks);
+constexpr size_t kSasrtRecordingRangesMax = 16384;  // port 536: a recording's ranges at most (8 bytes each)
 void PlainToChain(uint64_t plain, uint64_t out[2]) {
   const uint64_t tail = plain >> kFetchChunks;
   out[0] = (plain & ((uint64_t(1) << kFetchChunks) - 1)) << kChainFirstFetchChunk | tail << kChainHeadChunks;
@@ -606,7 +616,11 @@ struct HostCommandBuffer {
     sort_pairs.clear();
     sort_state.store(0, std::memory_order_relaxed);
     stack_headers.clear();
+    sasrt_kick_ranges.clear();
   }
+  // sasrt-nx (2026-12-03, render/draw.h SasrtKickFetchRanges): the recorded draws' vertex fetch ranges, noted for the
+  // kick's copies at each run of this recording (written by the recording thread, read at runs after its End).
+  std::vector<std::pair<u32, u32>> sasrt_kick_ranges;
 };
 std::atomic<uint64_t> g_recording_ids{0};
 
@@ -2581,6 +2595,23 @@ Op *NewOp(u32 device_va, OpKind kind, HostCommandBuffer **out_buffer) {
   if (resource_objects)
     PlanResources(plan, bytes, op.plain_dirty, kind, touch_slot);
   op.state = CopyState(buffer, bytes, op.plain_dirty, op.vs_dirty, op.ps_dirty);
+  // sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, part 2): the draw's vertex fetch ranges into the
+  // recording, for the kick's copies at each of its runs (QueueRunCommandBuffer). Only when the op changed a chunk of the
+  // vertex fetch constants (or is the recording's first): otherwise the ranges are the previous draw's, already in. Each
+  // new range is checked against the last 32 of the recording (the take merges what repeats beyond them).
+  // Port 536 (hardened): its own key (sasrt_renut_kick_recording_notes), and stream_cache_math.h's AppendUnseenCapped
+  // (tested): at most kSasrtRecordingRangesMax a recording (128 KB; past it a recording's later draws read guest memory
+  // at the kick, as before, logged once).
+  if (kind == OpKind::Draw && (first || (op.plain_dirty & kSasrtVertexFetchChunks)) && SasrtKickRecordingNotesOn()) {
+    std::pair<u32, u32> found[kSasrtKickFetchSlots];
+    const u32 n = SasrtKickFetchRanges(bytes, found);
+    if (n && !AppendUnseenCapped(buffer.sasrt_kick_ranges, found, n, 32, kSasrtRecordingRangesMax)) [[unlikely]] {
+      static std::atomic<bool> warned{false};
+      if (!warned.exchange(true, std::memory_order_relaxed))
+        RGPU_WARN("[sasrt] a recording has {} vertex fetch ranges for the kick copies: its later draws are not noted "
+                  "(sasrt_renut_kick_recording_notes)", kSasrtRecordingRangesMax);
+    }
+  }
   // banjo-nx (2026-10-27): the changed texture slots' extents (banjo_renut_record_extents).
   if (RecordExtentsOn() && !skip_unused)
     op.extents = RecordExtents(buffer, bytes, op.plain_dirty, touch_slot);
@@ -3764,6 +3795,19 @@ void CaptureBuffers(u32 command_buffer_va, u32 depth, BufferSet &buffers) {
   }
 }
 
+// sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, part 2; game thread, at a run): the run's recordings'
+// vertex fetch ranges (NewOp collected them), and the running device's own, which a replay inherits for the words a
+// recording did not set.
+void SasrtNoteRunKickRanges(const BufferSet &buffers, const u8 *running) {
+  if (!SasrtKickRecordingNotesOn())  // port 536: its own key
+    return;
+  for (const auto &[va, recording] : buffers)
+    if (recording && !recording->sasrt_kick_ranges.empty())
+      SasrtNoteKickRanges(recording->sasrt_kick_ranges.data(), recording->sasrt_kick_ranges.size());
+  if (running)
+    SasrtNoteKickStreams(running);
+}
+
 } // namespace
 
 bool IsRecordingCommandBuffer(u32 device_va) {
@@ -4736,6 +4780,7 @@ void QueueRunCommandBuffer(u32 device_va, u32 command_buffer_va) {
     }
     CaptureBuffers(command_buffer_va, 0, run->buffers);
   }
+  SasrtNoteRunKickRanges(run->buffers, device);  // sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, part 2)
   // banjo-nx (2026-10-27, banjo_renut_shadow_sort): each captured recording's sorted runs, here and not on the render
   // thread (once a recording: a buffer run again keeps its plan).
   if (ShadowSortOn()) {

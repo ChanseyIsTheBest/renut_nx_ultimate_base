@@ -890,10 +890,11 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
   const u64 audio_peak = g_counter_shards[0].c[23].exchange(0, std::memory_order_relaxed);  // a max: set 0's
   std::fprintf(f,
                "     audio: %.0f client blocks mixed, %.0f requests without data, "
+               "%.0f silent gaps inside sound in the game's own blocks (%.0f blocks, up to 256 ms each), "
                "%.0f/%.0f audout buffers with non-zero PCM, %.0f saturated samples (above 1.0 before clipping), "
                "%.0f non-finite, %.0f buffers with a peak of 0.98 or more, maximum peak %.3f | audout played %.0f samples (%.0f Hz), "
                "%.0f wakes with every buffer released | console in %s mode\n",
-               delta(24), delta(25), delta(26), delta(27), delta(21), delta(59), delta(22),
+               delta(24), delta(25), delta(34), delta(33), delta(26), delta(27), delta(21), delta(59), delta(22),
                double(audio_peak) / 10000.0, delta(57), delta(57) / seconds, delta(58),
                rex::ui::switch_saltynx::BaseMode(appletGetOperationMode() == AppletOperationMode_Console)
                    ? "docked"
@@ -2172,6 +2173,12 @@ void RexSwitchPerfAdd(unsigned id, u64 value) {
   if (id < kCounterCount && g_perf_add_on.load(std::memory_order_relaxed)) {
     CounterOf(id).fetch_add(value, std::memory_order_relaxed);
   }
+}
+
+// Port 542: whether RexSwitchPerfAdd counts (a report reads the counters). The audio gap counter scans mixed frames
+// only while this is true.
+bool RexSwitchPerfAddOn(void) {
+  return g_perf_add_on.load(std::memory_order_relaxed);
 }
 
 /* max counter (23 = audio mix peak in ten-thousandths; the report resets it to 0). */

@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>  // sasrt-nx (2026-12-02): SasrtKickCopies
+#include <utility>  // sasrt-nx (2026-12-03): SasrtKickFetchRanges
 #include <vector>
 
 #include <rex/types.h>
@@ -73,6 +74,17 @@ void FlushVertexFillsLocked();
 // thread: SasrtSetKickCopies around the kick's flush, SasrtKickCopiesFrame once a frame.
 struct SasrtKickCopies;
 void SasrtNoteKickStreams(const u8 *device_bytes);
+// sasrt-nx (2026-12-03, the vertex explosions at frames ahead 1, parts 1 and 2): the vertex fetch constants noted are
+// 64-95: those UploadVertexFetchData fetches from (64 + bit: the data the vertex shaders read by address, bone palettes
+// and instance data) as well as the streams' (78-95, d3d::kFirstVertexFetchIndex on). And the replayed recordings' draws:
+// a recording thread collects each recorded draw's vertex fetch ranges (SasrtKickFetchRanges) in its recording; the game
+// thread notes them all at each run of it (SasrtNoteKickRanges), as SasrtNoteKickStreams notes a draw captured directly.
+// Port 536's keys: sasrt_renut_kick_fetch_notes (the 64-95 rule; off: the bound streams only) and
+// sasrt_renut_kick_recording_notes (the recordings; SasrtKickRecordingNotesOn: it and the kick copies on).
+bool SasrtKickRecordingNotesOn();
+constexpr u32 kSasrtKickFetchFirst = 64, kSasrtKickFetchSlots = 32;
+u32 SasrtKickFetchRanges(const u8 *device_bytes, std::pair<u32, u32> *out);  // out: kSasrtKickFetchSlots entries
+void SasrtNoteKickRanges(const std::pair<u32, u32> *ranges, size_t count);
 std::shared_ptr<SasrtKickCopies> SasrtTakeKickCopies();
 void SasrtSetKickCopies(std::shared_ptr<SasrtKickCopies> copies);
 void SasrtKickCopiesFrame();

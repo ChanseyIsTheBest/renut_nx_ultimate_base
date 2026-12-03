@@ -414,6 +414,17 @@ through vmaddfp / vnmsubfp): the two copies' own text has nothing from this sync
 copy or float rewrite), so the NaN-sign class already known, not a change of these ports; the guard turned them off.
 `ssasr_capture_pool_mb` 64 (port 385) is a default, not an off switch: 32 gives the old cap.
 
+## 14. pgr3-nx's and wwe2k14-nx's switches (ports 538-544), off by the same rule
+
+| Key | What it does | Why it is off |
+|---|---|---|
+| GLSL passes `negabs` and `selconst` (port 538, tools/deko3d_glsl_opt.py; out of DEFAULT) | negabs folds the Xenos `-abs(x) > 0` (always false); selconst redirects selects on constants. | negabs is not exact where uam folds `0 * c` (PGR3 kept a per-shader exclusion list: tools/glsl_pass_exclude.txt); selconst is exact but made PGR3's pixel code 0.63 % longer. A port checks its variants with tools/shader_equiv.py before adding either through its own pass list. |
+| `input_right_stick_throttle` (port 540) | The right stick pushed right as RT (ZR still the whole trigger), the game given a centred right stick. | A control choice for a racing game with a digital ZR, not a fix. |
+| `banjo_deko3d_float_depth_unorm24` (port 543) | Float depth (format 23) drawn as 24-bit unorm with stencil on deko3d: half the depth bytes. | Not exact: depth in 2^-24 steps, less precision near the near plane for a non-reversed depth. WWE 2K14: +4.5 fps in a fill-bound scene. A port checks its picture first. |
+| `input_rumble_shaped` (port 543) | The 360's two motors through a shaper (gate, kick, fade, release) into HD rumble bands. | A matter of feel (WWE's buzzed without it because the game holds a motor on). |
+| `physical_alloc_widen_fallback` (port 543) | A full ranged physical allocation tried below its window, then anywhere. | Not exact: memory outside the window the game asked for. A crash guard for a game that fails there. |
+| `renut_fetch_by_base` (port 544; its census `renut_fetch_by_base_census` is on) | Fetch constants of type 0 with no texture sampled from the header last bound or resolved at their base page. | Closer to the 360, but a page reused for other data could give a stale header; the census line says whether a game meets such constants. |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false
