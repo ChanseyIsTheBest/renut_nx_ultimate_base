@@ -425,6 +425,7 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `input_rumble_shaped` (port 543) | The 360's two motors through a shaper (gate, kick, fade, release) into HD rumble bands. | A matter of feel (WWE's buzzed without it because the game holds a motor on). |
 | `physical_alloc_widen_fallback` (port 543) | A full ranged physical allocation tried below its window, then anywhere. | Not exact: memory outside the window the game asked for. A crash guard for a game that fails there. |
 | `renut_fetch_by_base` (port 544; its census `renut_fetch_by_base_census` is on) | Fetch constants of type 0 with no texture sampled from the header last bound or resolved at their base page. | Closer to the 360, but a page reused for other data could give a stale header; the census line says whether a game meets such constants. |
+| `renut_read_waits_exports` (port 549, from fnxf_xiii-2) | A file read into guest memory first drains the render queue and waits for the memexports pending over its buffer, while export draws were recorded in the last 2 s. Closer to the console. | Each such read waits for the render thread; a port that sees GPU-written data come back over a file it read (FF XIII-2's save cards) turns it on. |
 
 ## Keeping this page
 

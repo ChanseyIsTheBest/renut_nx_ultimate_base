@@ -208,7 +208,7 @@ std::string ThatHasInside(const std::filesystem::path& folder) {
   std::string text;
   uint64_t total = 0;
   uint32_t how_many = 0;
-  for (const auto& f : rex::filesystem::ListFiles(folder)) {
+  for (const auto& f : rex::filesystem::ListFilesQuick(folder)) {  // port 548: names and sizes
     if (f.type != rex::filesystem::FileInfo::Type::kFile) {
       continue;
     }
@@ -531,7 +531,7 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(uint32_t device
   // content_root/xuid/title_id/type_name/*
   auto package_root = ResolvePackageRoot(xuid, content_type, title_id);
   PutBackInterruptedUnder(package_root);  // blur-nx 1.0.2 (issue #9): saves whose last write never finished, back
-  auto file_infos = rex::filesystem::ListFiles(package_root);
+  auto file_infos = rex::filesystem::ListFilesQuick(package_root);  // port 548: names and types
   for (const auto& file_info : file_infos) {
     if (file_info.type != rex::filesystem::FileInfo::Type::kDirectory) {
       // Directories only.

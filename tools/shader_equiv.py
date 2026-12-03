@@ -7,7 +7,17 @@ with banjo_renut_diag_gpu_shaders) when logs are given. Reads only.
 
     python tools/shader_equiv.py --variants V.txt --old DIR --new DIR [--gpu-log renut_NNN.log ...]
         [--stage ps|vs] [--top N] [--lanes 4096] [--jobs 10] [--only HASH,...]
+    python tools/shader_equiv.py --list pipeline_list.bin --old DIR --new DIR [--drop 1350-1355,1404] ...
 Exit status 1 when any variant differs (or fails to compile on one side only).
+
+vivapinata-nx's notes (2026-12-04): --list reads a Renut pipeline list (renut_pipeline_list's pipeline_list.bin,
+tools/deko3d_variant_cache.py read_list: each record's own pipeline, none of its A/B halves) for a port that has no
+banjo_deko3d_variant_log; --drop takes constants out first, as deko3d_variant_cache.py's --drop. A vertex variant that
+carries the bound-fetch words (constants 1361-1376: pass vfetch, and vfetchbound's older-XDK form g_UboShared.v[66+k])
+is checked without them: tools/nvir_equiv.py fills the constant buffer with random words, which never equal the words
+the key holds (BoundSpecWords made them from the same buffer), so such a variant always came out "differ" (two of
+Viva Pinata's shaders; with 1361-1376 unset, all their variants were the same bits). --keep-bound checks them as they
+are.
 """
 import argparse
 import collections
@@ -26,7 +36,11 @@ import pgr3_variant_stats as pvs  # noqa: E402
 NONE = pvs.NONE
 
 
-def pairs_of(old, new, pipelines, only, stage):
+BOUND_SPEC = range(1361, 1377)  # the bound-fetch words (render/draw.cpp BoundSpecWords; passes vfetch, vfetchbound)
+BOUND_DROPPED = [0]
+
+
+def pairs_of(old, new, pipelines, only, stage, keep_bound=False):
     cache = {}
 
     def shader(root, prefix, h):
@@ -42,6 +56,11 @@ def pairs_of(old, new, pipelines, only, stage):
         key = ph if stage == 'ps' else vh
         if key == NONE or (only and key not in only):
             continue
+        if stage == 'vs' and not keep_bound and any(k in spec for k in BOUND_SPEC):
+            # The checker's random constant buffer never holds the words these constants say it holds: checked
+            # without them (the module docstring).
+            spec = {k: v for k, v in spec.items() if k not in BOUND_SPEC}
+            BOUND_DROPPED[0] += 1
         texts = []
         for root in (old, new):
             vs = shader(root, 'vs', vh)
@@ -96,7 +115,11 @@ def check_pair(item):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--variants', action='append', required=True)
+    ap.add_argument('--variants', action='append', default=[], help="banjo_deko3d_variant_log's deko3d_variants.txt")
+    ap.add_argument('--list', action='append', default=[], help='a Renut pipeline list (pipeline_list.bin)')
+    ap.add_argument('--drop', help="constant ids taken out of every pipeline first ('1350-1355,1404')")
+    ap.add_argument('--keep-bound', action='store_true',
+                    help='vertex variants checked with their bound-fetch constants 1361-1376 (false differences)')
     ap.add_argument('--old', required=True)
     ap.add_argument('--new', required=True)
     ap.add_argument('--gpu-log', action='append', default=[])
@@ -117,6 +140,16 @@ def main():
     pipelines = []
     for v in a.variants:
         pipelines += pvs.read_variants(v)
+    for path in a.list:
+        pipelines += dvc.read_list(path, False, primary_only=True)
+    if not pipelines:
+        sys.exit('shader_equiv: no pipelines (give --variants or --list)')
+    if a.drop:
+        ids = set()
+        for part in a.drop.split(','):
+            lo, _, hi = part.partition('-')
+            ids.update(range(int(lo), int(hi or lo) + 1))
+        pipelines = [(h, {k: v for k, v in sp.items() if k not in ids}) for h, sp in pipelines]
     ms = dict(st.gpu_weights(a.gpu_log)[0]) if a.gpu_log else {}
     if a.stage == 'vs' and ms:
         uses = collections.Counter(ph for (vh, ph), _ in pipelines)
@@ -128,7 +161,10 @@ def main():
     only = set(a.only.split(',')) if a.only else None
     if a.top and ms:
         only = set(h for h, _ in sorted(ms.items(), key=lambda kv: -kv[1])[:a.top]) | (only or set())
-    pairs = pairs_of(a.old, a.new, pipelines, only, a.stage)
+    pairs = pairs_of(a.old, a.new, pipelines, only, a.stage, a.keep_bound)
+    if BOUND_DROPPED[0]:
+        print(f'{BOUND_DROPPED[0]} vertex variants checked without their bound-fetch constants 1361-1376 '
+              f'(--keep-bound: with them)')
     if a.generic:
         # Every shader's generic text too (its constants' defaults): the shaders no console variant has drawn yet.
         prefix = a.stage + '_'

@@ -89,6 +89,11 @@ REXCVAR_DEFINE_BOOL(pgr3_io_async_trace, false, "Filesystem",
 namespace rex::kernel::xboxkrnl {
 using namespace rex::system;
 
+// Port 549 (fnxf_xiii-2, 2026-11-10): told of every synchronous NtReadFile before it writes guest memory (the buffer and
+// its length), when the renderer sets it (io_hooks.h SetBeforeReadHook; render/draw.cpp, renut_read_waits_exports: its
+// memexports into that memory finish first). Null: nothing is called.
+std::atomic<BeforeReadHook> g_read_pre_observer{nullptr};
+
 namespace {
 
 struct CountersIo {
@@ -628,6 +633,7 @@ static bool IsValidPath(const std::string_view s, bool is_pattern) {
 // gears-nx (2026-11-28): rex/kernel/xboxkrnl/io_hooks.h.
 std::atomic<BeforeOpenHook> g_before_open{nullptr};
 void SetBeforeOpenHook(BeforeOpenHook hook) { g_before_open.store(hook); }
+void SetBeforeReadHook(BeforeReadHook hook) { g_read_pre_observer.store(hook, std::memory_order_release); }  // port 549
 
 u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
                        ppc_ptr_t<X_OBJECT_ATTRIBUTES> object_attrs,
@@ -824,6 +830,8 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
       // Where the read starts. If no offset is given, the game reads from the file position.
       const uint64_t displacement =
           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : file->position();
+      if (auto *pre = g_read_pre_observer.load(std::memory_order_acquire); pre && buffer_length)
+        pre(buffer.guest_address(), buffer_length);  // port 549
       const uint64_t io_us_start = NowUs();
       result = file->Read(buffer.guest_address(), buffer_length,
                           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1,

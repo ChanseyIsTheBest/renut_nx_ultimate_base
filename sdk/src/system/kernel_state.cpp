@@ -29,6 +29,7 @@
 #include <rex/kernel/xboxkrnl/threading.h>
 #include <rex/system/kernel_module.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/module_name_rule.h>  // port 547 (tested)
 #include <rex/system/function_dispatcher.h>
 #include <chrono>
 #include <thread>
@@ -65,6 +66,11 @@ REXCVAR_DEFINE_BOOL(kernel_u64_args_whole, false, "Kernel",
                     "tw2de_nx (exact): an export's 64-bit integer argument (u64) read whole, not only its low word "
                     "(XamFormatDateString / XamFormatTimeString's FILETIME, XamNotifyCreateListener's mask, an XUID). "
                     "false: the low word, as before");
+// Port 547 (fnxf_xiii-2, 2026-11-10; rex/system/module_name_rule.h): a DLL asked for under another spelling of its path.
+REXCVAR_DEFINE_BOOL(kernel_module_same_name, true, "Kernel",
+                    "XexLoadImage of a DLL whose file name equals a loaded DLL's (another folder or case) gives that "
+                    "module, as the console's loader does. false: only the same whole path (loading the file again "
+                    "fails when it takes the first one's addresses)");
 // tw2de_nx (2026-10-31): the overlapped's event reset as the deferred operation starts, as the console (and Windows) do.
 // deadpool-nx (v1.0.1, 25a2e309).
 REXCVAR_DEFINE_BOOL(deadpool_overlapped_result_last, true, "Kernel",
@@ -782,6 +788,20 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
     for (auto& existing_module : user_modules_) {
       if (existing_module->path() == path) {
         return existing_module;
+      }
+    }
+    // Port 547 (fnxf_xiii-2, 2026-11-10, kernel_module_same_name): a module loaded before under another spelling of its
+    // path (FF XIII-2 loads its zone DLLs as "%s\z%04d.xex" from more than one place) is the same module, as the
+    // console's loader finds it by its file name; loading it again failed (its address range taken by the first) and
+    // the zone ran without its code. Never the executable.
+    static const bool same_name = REXCVAR_GET(kernel_module_same_name);
+    if (same_name) {
+      for (auto& existing_module : user_modules_) {
+        if (!existing_module->is_executable() && rex::system::SameModuleFile(existing_module->path(), path)) {
+          REXSYS_INFO("LoadUserModule: '{}' is the loaded '{}' (kernel_module_same_name)", path,
+                      existing_module->path());
+          return existing_module;
+        }
       }
     }
     auto [it, inserted] = loading_paths_.emplace(path);

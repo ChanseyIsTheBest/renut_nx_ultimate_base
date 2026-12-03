@@ -45,6 +45,8 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 
 #include "renut_engine/gpu/backend/backend.h"
 #include "renut_engine/gpu/backend/gpu_profile.h"
+#include "renut_engine/gpu/backend/render_thread.h"  // port 549: render_thread::Drain
+#include <rex/kernel/xboxkrnl/io_hooks.h>  // port 549: SetBeforeReadHook
 #include "renut_engine/gpu/guest/command_buffers.h"
 #include "renut_engine/gpu/d3d/d3d.h"
 #include "renut_engine/gpu/d3d/d3d_native.h"  // banjo-nx (2026-11-23): the predication words (banjo_renut_diag_tile_twins)
@@ -55,6 +57,8 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/render/pipeline.h"
 #include "renut_engine/gpu/render/stream_cache_math.h"  // ports 514-515 (tested: tools/tests/stream_cache_math_test.cpp)
+#include "renut_engine/gpu/render/tile_rules.h"  // port 546 (tested: tools/tests/tile_rules_test.cpp)
+#include "renut_engine/gpu/render/read_wait_rule.h"  // port 549 (tested: tools/tests/read_wait_rule_test.cpp)
 #include "renut_engine/gpu/render/fetch_by_base.h"  // port 544 (tested: tools/tests/fetch_by_base_test.cpp)
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/shader_library.h"  // banjo-nx: ShaderBoolSpecMask
@@ -140,6 +144,19 @@ REXCVAR_DEFINE_BOOL(banjo_renut_tile_screen_viewports, true, "Banjo/Renut",
                     "tile's screen rect keeps its screen coordinates (as the GPU's per-tile window offset does); off, "
                     "every one-tile draw smaller than the target is moved by its tile's corner (N&B's per-tile command "
                     "buffers), which put Katamari's collection objects of columns 2 and 4 off their cells");
+// Port 546 (fnxf_xiii-2, 2026-11-10; hardened): a one-tile draw with the viewport transform off.
+REXCVAR_DEFINE_BOOL(renut_tile_window_coords, true, "Renut",
+                    "Renut's renderer, predicated tiling: a draw predicated to one tile with the viewport transform off "
+                    "(PA_CL_VTE_CNTL's scale and offset bits all 0) keeps its positions as screen coordinates: they are "
+                    "window coordinates, which the GPU's per-tile window offset already places. Off: moved by its tile's "
+                    "corner as a tile-local draw (FF XIII-2's post passes showed the left half of the picture twice)");
+// Port 549 (fnxf_xiii-2, 2026-11-10; render/read_wait_rule.h): file reads into memory the GPU's exports write.
+REXCVAR_DEFINE_BOOL(renut_read_waits_exports, false, "Renut",
+                    "A file read into guest memory first runs the render queue and waits for the memexports pending over "
+                    "its buffer (only while export draws were recorded in the last 2 s): the console's kernels were done "
+                    "long before the game reused the memory (FF XIII-2's save cards showed over the next picture). Off "
+                    "by default: each such read waits for the render thread. false: read at once, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // katamari-nx (2026-11-24, the collection screen's columns 2 and 4): the tiles set and the draws taken as one tile's.
 REXCVAR_DEFINE_INT32(katamari_diag_tiles, 0, "Katamari/Debug",
                      "Diagnostic: log this many tile sets (BeginTiling's rects) and draws PredicatedTile takes as one "
@@ -4042,6 +4059,19 @@ ViewportState ComputeViewportSlow(const GuestDevice &device, const Targets &t) {
     const float vy1 = yo - std::fabs(ys), vy2 = yo + std::fabs(ys);
     screen_coords = vx1 < float(tile_rect.x2) && vx2 > float(tile_rect.x1) && vy1 < float(tile_rect.y2) &&
                     vy2 > float(tile_rect.y1);
+  }
+  // Port 546 (fnxf_xiii-2, 2026-11-10, renut_tile_window_coords): with the transform off altogether (vte & 0x0F == 0) the
+  // positions are window coordinates whatever the viewport holds; on the console the per-tile window offset moves each
+  // tile's window by its corner, so the same full-screen quad lands in every tile. FF XIII-2's post passes (1280x720, two
+  // tiles) left the tile-sized surface's viewport set (scale 320 x -720); taken as tile-local, the second tile's quad
+  // moved 640 right and the left half of the picture showed in both halves of the screen.
+  static const bool window_coords_on = REXCVAR_GET(renut_tile_window_coords);
+  if (TileWindowCoords(one_tile, screen_wide, window_coords_on, vte)) {  // tile_rules.h (tested)
+    screen_coords = true;
+    static std::atomic<uint32_t> told{0};
+    if (told.fetch_add(1, std::memory_order_relaxed) < 4)
+      RGPU_INFO("[tiles] a one-tile draw with the viewport transform off (vte {:#x}, tile at {},{}) kept in screen "
+                "coordinates (renut_tile_window_coords)", vte, tile_rect.x1, tile_rect.y1);
   }
   const bool tile_local = one_tile && !screen_wide && !screen_coords;
   int32_t tx = 0, ty = 0;
@@ -10108,8 +10138,8 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_size, false, "SSASR/GPU",
                     "deko3d renderer: a fetch's texel step size at a scaled texture's size made on the CPU where it is "
                     "certain (constants 1401, 1402, 1404; same pixels, A/B 332). Off by default since port 545 (PGR3's "
                     "console: render -0.24 ms and GPU -0.80 ms a frame with it off, no gain in a race; "
-                    "ssasr_gpu_texel_step_rcp, A/B 333, acts only where this says the size is certain). false: made in "
-                    "the shader")
+                    "ssasr_gpu_texel_step_rcp, A/B 333, still on, sets the same certain-size words 1401 / 1402 itself). "
+                    "false: made in the shader")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_rcp, true, "SSASR/GPU",
                     "deko3d renderer: a fetch's texel step divided as the GPU's own reciprocal of the size (a table the "
@@ -11611,8 +11641,13 @@ uint64_t g_memexport_draws = 0, g_readback_groups = 0;  // the 10 s line's
 // 3D work, fragments included), and the CPU reads after the slot's fence.
 // sasrt-nx (2026-11-08, sasrt_gpu_convert_lead_wait): g_sasrt_export_write (before SasrtSeedExportsComputeLocked).
 
+std::atomic<int64_t> g_export_recorded_ms{-1000000};  // port 549: when the last export draw was recorded (steady ms)
 bool FinishMemExportLocked(VideoState &s, const MemExportStream *streams, u32 count,
                            const u32 *offsets) {
+  if (count)  // port 549 (renut_read_waits_exports): the time of this export draw, for BeforeGuestFileRead
+    g_export_recorded_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch()).count(),
+                               std::memory_order_relaxed);
   plume::RenderCommandList *cmd = s.command_list;
 #if defined(PLUME_DEKO3D)
   if (IsDeko3D())
@@ -24886,5 +24921,65 @@ bool GuestRangeCardsClean(const u8 *data, size_t bytes, uint64_t proven) {
 uint64_t CardsInterval() {
   return g_flush_serial;
 }
+
+// Port 549 (fnxf_xiii-2, 2026-11-10, renut_read_waits_exports; render/read_wait_rule.h): a file read into guest memory
+// first lets the memexports recorded before it write that memory. FF XIII-2 freed memory its kernels wrote (the save
+// menu's cards) and read the next file into it; on the console the kernels were done long before the read, here they
+// ran after it and the picture showed two save cards. Only while memexports are in use (a draw with exports recorded in
+// the last 2 s): the render thread's queue is drained (what the game recorded before the read runs), then the pending
+// exports over the buffer are waited for and written. Called on the reading guest thread (never the render thread,
+// where Drain returns at once anyway).
+namespace {
+struct ReadWaitStats {
+  std::mutex mutex;
+  uint64_t drains = 0, waits = 0;
+  double drain_ms = 0, wait_ms = 0, longest_ms = 0;
+  std::chrono::steady_clock::time_point last_log = std::chrono::steady_clock::now();
+} g_read_wait;
+
+void BeforeGuestFileRead(uint32_t guest_buffer, uint32_t bytes) {
+  static const bool on = REXCVAR_GET(renut_read_waits_exports);
+  const auto t0 = std::chrono::steady_clock::now();
+  const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t0.time_since_epoch()).count();
+  if (!ReadWaitWanted(on, bytes, now_ms, g_export_recorded_ms.load(std::memory_order_relaxed)))
+    return;
+  render_thread::Drain();
+  const auto t1 = std::chrono::steady_clock::now();
+  bool waited = false;
+  {
+    std::lock_guard lock(State().mutex);
+    if (const u32 slots = PendingExportSlots(guest_buffer, bytes)) {
+      WaitForExportsLocked(slots);
+      waited = true;
+    }
+  }
+  const auto t2 = std::chrono::steady_clock::now();
+  const double drain_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double wait_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  std::lock_guard lock(g_read_wait.mutex);
+  ++g_read_wait.drains;
+  g_read_wait.drain_ms += drain_ms;
+  if (waited) {
+    ++g_read_wait.waits;
+    g_read_wait.wait_ms += wait_ms;
+  }
+  g_read_wait.longest_ms = std::max(g_read_wait.longest_ms, drain_ms + wait_ms);
+  if (t2 - g_read_wait.last_log >= std::chrono::seconds(10)) {
+    RGPU_INFO("[readwait] in 10 s: {} file reads drained the render queue ({:.1f} ms), {} waited for memexports over "
+              "their buffer ({:.1f} ms), longest {:.1f} ms (renut_read_waits_exports)",
+              g_read_wait.drains, g_read_wait.drain_ms, g_read_wait.waits, g_read_wait.wait_ms, g_read_wait.longest_ms);
+    g_read_wait.drains = g_read_wait.waits = 0;
+    g_read_wait.drain_ms = g_read_wait.wait_ms = g_read_wait.longest_ms = 0;
+    g_read_wait.last_log = t2;
+  }
+}
+// Installed at start (before the configuration is read, so the key is tested inside: off, a read costs a call and a
+// test).
+struct ReadWaitInstall {
+  ReadWaitInstall() {
+    rex::kernel::xboxkrnl::SetBeforeReadHook(&BeforeGuestFileRead);  // io_hooks.h
+  }
+} g_read_wait_install;
+}  // namespace
 
 } // namespace renut::gpu
