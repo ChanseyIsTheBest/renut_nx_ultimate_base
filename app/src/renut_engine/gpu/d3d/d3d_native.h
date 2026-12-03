@@ -561,5 +561,9 @@ enum OcclusionAnswer : int {
 };
 int OcclusionLatest(u32 query, u32 &samples);
 bool RealOcclusionOn();
+// Port 550 (renut_edram_stencil): render thread, State().mutex held: the renderer's own draws between these two are kept
+// out of a game query open around them (d3d/hooks/state.cpp).
+void OcclusionExcludeBeginLocked();
+void OcclusionExcludeEndLocked();
 
 }  // namespace renut::gpu::native

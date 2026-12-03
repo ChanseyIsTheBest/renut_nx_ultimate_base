@@ -41,6 +41,7 @@
 #include <chrono>
 
 #include <rex/cvar.h>
+#include "renut_engine/gpu/occlusion_count_rule.h"  // port 550 (tested)
 
 // katamari-nx (2026-11-24, the collection screen's columns 2 and 4): the game's viewport and scissor calls as given,
 // and what the device holds after each, for a short window.
@@ -505,6 +506,9 @@ REXCVAR_DEFINE_BOOL(renut_occlusion_real, false, "Banjo/Renut",
 
 namespace {
 constexpr u32 kOcclusionPairs = 4096;  // ~100 queries a frame: a pair is handed out again ~40 frames later
+// Port 550 (fnxf_xiii-2, renut_edram_stencil): report pairs of the renderer's own draws inside an open query, after the
+// query pairs in the same pool (OcclusionExcludeBeginLocked); a query pair keeps up to kExclusionsPerPair of them.
+constexpr u32 kExcludePairs = 64, kExclusionsPerPair = 4;
 std::unique_ptr<plume::RenderQueryPool> g_occlusion_pool;           // render thread
 std::atomic<const volatile uint64_t *> g_occlusion_words{nullptr};  // its memory (CPU uncached), 2 words a report
 std::atomic<bool> g_occlusion_pool_asked{false};
@@ -525,6 +529,16 @@ std::atomic<uint64_t> g_occlusion_counts[4];  // answered with a count above 0, 
 // pgr3-nx (2026-12-01): host samples per guest sample of each pair's draws (the render thread's
 // g_occlusion_draw_ratio at its END; 0: no draw between, taken as 1).
 std::atomic<float> g_occlusion_ratio[kOcclusionPairs];
+// Port 550: each query pair's exclusions (the renderer's own draws while it was open: indices into the exclusion pairs);
+// g_occlusion_mutex. Render thread: the open pair and the next exclusion pair.
+struct OcclusionExclusions {
+  u32 slot[kExclusionsPerPair] = {};
+  u32 count = 0;
+};
+OcclusionExclusions g_occlusion_excl[kOcclusionPairs];
+u32 g_occlusion_open_pair = UINT32_MAX;
+u32 g_occlusion_excl_next = 0;
+int32_t g_occlusion_excl_pending = -1;  // the exclusion pair begun and not ended (-1: none)
 }  // namespace
 bool g_occlusion_query_open = false;  // render thread: between a BEGIN and its END (draw.cpp keeps such draws)
 float g_occlusion_draw_ratio = 0.0f;  // render thread: render/draw.cpp's BindTargets, inside a query (pgr3-nx)
@@ -569,7 +583,7 @@ void NoteOcclusionIssue(u32 query, u32 flags) {
     if (!g_occlusion_pool_asked.exchange(true)) {
       render_thread::Queue([] {
         VideoState &s = State();
-        g_occlusion_pool = s.device ? s.device->createQueryPool(kOcclusionPairs * 2) : nullptr;
+        g_occlusion_pool = s.device ? s.device->createQueryPool((kOcclusionPairs + kExcludePairs) * 2) : nullptr;
 #if defined(PLUME_DEKO3D)
         if (g_occlusion_pool)
           g_occlusion_words.store(plume::Deko3DQueryPoolWords(g_occlusion_pool.get()), std::memory_order_release);
@@ -601,6 +615,7 @@ void NoteOcclusionIssue(u32 query, u32 flags) {
           next.older[next.older_count++] = was.older[i];
       }
       g_occlusion_queries[query] = next;
+      g_occlusion_excl[pair].count = 0;  // port 550: the pair's exclusions start again
       index = pair * 2;
     } else {  // END
       const auto it = g_occlusion_queries.find(query);
@@ -619,7 +634,63 @@ void NoteOcclusionIssue(u32 query, u32 flags) {
     else
       g_occlusion_ratio[index / 2].store(g_occlusion_draw_ratio, std::memory_order_release);
     g_occlusion_query_open = begin;
+    g_occlusion_open_pair = begin ? index / 2 : UINT32_MAX;  // port 550: the pair the renderer's own draws are taken off
   });
+}
+
+// Port 550 (fnxf_xiii-2, renut_edram_stencil; gpu/occlusion_count_rule.h): the renderer's own samples inside a query
+// pair (its exclusions' report pairs); false while any of them is not written yet.
+bool PairOwnSamples(u32 pair, const volatile uint64_t *words, uint64_t &own) {
+  own = 0;
+  OcclusionExclusions excl;
+  {
+    std::lock_guard lock(g_occlusion_mutex);
+    excl = g_occlusion_excl[pair % kOcclusionPairs];
+  }
+  for (u32 i = 0; i < excl.count && i < kExclusionsPerPair; ++i) {
+    const volatile uint64_t *w = words + size_t(kOcclusionPairs + excl.slot[i] % kExcludePairs) * 4;
+    if (!w[1] || !w[3])
+      return false;
+    own += OcclusionOwnSamples(w[0], w[2]);
+  }
+  return true;
+}
+
+// Port 550 (renut_edram_stencil, render/draw.cpp EdramStencilFromColourLocked): render thread, State().mutex held. The
+// renderer's own draws between these two, while a game query is open, are kept out of its count: a pair of reports of
+// their own around them, taken off the query's when it is answered. Nothing while no query is open.
+void OcclusionExcludeBeginLocked() {
+  g_occlusion_excl_pending = -1;
+  if (!RealOcclusionOn() || !g_occlusion_query_open || g_occlusion_open_pair >= kOcclusionPairs)
+    return;
+  const volatile uint64_t *words = g_occlusion_words.load(std::memory_order_acquire);
+  if (!words)
+    return;
+  const u32 e = g_occlusion_excl_next++ % kExcludePairs;
+  auto *w = const_cast<uint64_t *>(words) + size_t(kOcclusionPairs + e) * 4;
+  w[0] = w[1] = w[2] = w[3] = 0;
+  OcclusionReportLocked((kOcclusionPairs + e) * 2);
+  g_occlusion_excl_pending = int32_t(e);
+}
+
+void OcclusionExcludeEndLocked() {
+  if (g_occlusion_excl_pending < 0)
+    return;
+  const u32 e = u32(g_occlusion_excl_pending);
+  g_occlusion_excl_pending = -1;
+  OcclusionReportLocked((kOcclusionPairs + e) * 2 + 1);
+  if (g_occlusion_open_pair >= kOcclusionPairs)
+    return;
+  std::lock_guard lock(g_occlusion_mutex);
+  OcclusionExclusions &x = g_occlusion_excl[g_occlusion_open_pair];
+  if (x.count < kExclusionsPerPair) {
+    x.slot[x.count++] = e;
+  } else {
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+      RGPU_INFO("[renut] occlusion queries: more than {} renderer draws in one query: the rest counted as the game's "
+                "(renut_edram_stencil)", kExclusionsPerPair);
+  }
 }
 
 // pgr3-nx (2026-12-01, the user: "please fix the sun glare"; renut_occlusion_real): the newest of a query object's
@@ -663,10 +734,13 @@ int OcclusionLatest(u32 query, u32 &samples) {
     const uint64_t a = w[0], b = w[2];
     if (b < a)
       continue;
+    uint64_t own = 0;  // port 550: the renderer's own draws inside it
+    if (!PairOwnSamples(pairs[i], words, own))
+      continue;
     float ratio = g_occlusion_ratio[pairs[i]].load(std::memory_order_acquire);
     if (!(ratio > 0.0f))
       ratio = 1.0f;
-    samples = u32(std::min(double(b - a) / double(ratio) + 0.5, double(0xFFFFFFFFu)));
+    samples = u32(std::min(double(OcclusionGameSamples(a, b, own)) / double(ratio) + 0.5, double(0xFFFFFFFFu)));
     g_occlusion_counts[samples ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
     in = true;
   }
@@ -710,9 +784,10 @@ u32 OcclusionSamples(u32 query, u32 fallback) {
     g_occlusion_counts[3].fetch_add(1, std::memory_order_relaxed);
   } else {
     const volatile uint64_t *w = words + size_t(pair) * 4;
-    if (w[1] && w[3]) {
+    uint64_t own = 0;  // port 550: the renderer's own draws inside it
+    if (w[1] && w[3] && PairOwnSamples(pair, words, own)) {
       const uint64_t a = w[0], b = w[2];
-      samples = b >= a ? u32(std::min<uint64_t>(b - a, 0xFFFFFFFFull)) : fallback;
+      samples = b >= a ? u32(std::min<uint64_t>(OcclusionGameSamples(a, b, own), 0xFFFFFFFFull)) : fallback;
       g_occlusion_counts[samples ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
     } else {
       g_occlusion_counts[2].fetch_add(1, std::memory_order_relaxed);

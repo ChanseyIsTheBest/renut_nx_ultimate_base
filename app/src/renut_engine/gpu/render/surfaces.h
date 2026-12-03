@@ -159,6 +159,9 @@ struct HostSurface {
   // were lost (the target written before they were drawn out). Once one is, its later resolves are drawn, not left.
   uint32_t handover_lost = 0;
   bool stencil_used = false;
+  // Port 550 (fnxf_xiii-2, renut_edram_stencil): when this depth target's stencil was last written (draw.cpp's order of
+  // EDRAM writes), for the generation it was written in (another generation: never written).
+  uint64_t es_stencil_generation = 0, es_stencil_order = 0;
   // banjo-nx (2026-10-28, banjo_renut_clear_repeat; from sa2-nx's sa2_renut_clear_repeat, credit sa2-nx; render/draw.cpp
   // ClearTargets): the last whole clear's values and the image (generation) and writes it left; a whole clear of the same
   // values while these still hold writes nothing new.

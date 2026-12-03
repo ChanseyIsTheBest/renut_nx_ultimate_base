@@ -59,6 +59,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/render/stream_cache_math.h"  // ports 514-515 (tested: tools/tests/stream_cache_math_test.cpp)
 #include "renut_engine/gpu/render/tile_rules.h"  // port 546 (tested: tools/tests/tile_rules_test.cpp)
 #include "renut_engine/gpu/render/read_wait_rule.h"  // port 549 (tested: tools/tests/read_wait_rule_test.cpp)
+#include "renut_engine/gpu/render/edram_stencil_rule.h"  // port 550 (tested: tools/tests/edram_stencil_rule_test.cpp)
 #include "renut_engine/gpu/render/fetch_by_base.h"  // port 544 (tested: tools/tests/fetch_by_base_test.cpp)
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/shader_library.h"  // banjo-nx: ShaderBoolSpecMask
@@ -156,6 +157,15 @@ REXCVAR_DEFINE_BOOL(renut_read_waits_exports, false, "Renut",
                     "its buffer (only while export draws were recorded in the last 2 s): the console's kernels were done "
                     "long before the game reused the memory (FF XIII-2's save cards showed over the next picture). Off "
                     "by default: each such read waits for the render thread. false: read at once, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 550 (fnxf_xiii-2, 2026-11-26; render/edram_stencil_rule.h): a depth target's stencil from the colour over its
+// EDRAM.
+REXCVAR_DEFINE_BOOL(renut_edram_stencil, true, "Renut",
+                    "deko3d renderer: before a stencil-tested draw with only a depth target, when a colour target over "
+                    "the same EDRAM was written after that target's stencil last was, the stencil is taken from the "
+                    "colour's red (the 360's D24S8 word keeps its stencil where an 8-bit colour word keeps its red: FF "
+                    "XIII-2's brightness histogram). Same width, scale and size, single-sampled 8-bit RGBA colour only. "
+                    "false: that stencil left as the host has it (0 unless the game wrote it)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // katamari-nx (2026-11-24, the collection screen's columns 2 and 4): the tiles set and the draws taken as one tile's.
 REXCVAR_DEFINE_INT32(katamari_diag_tiles, 0, "Katamari/Debug",
@@ -14117,6 +14127,12 @@ void InvalidateFastDrawForRecordLocked(const void *record) {
   ++g_packet_epoch;  // banjo-nx (2026-10-28, host packets): a packet may name the record (a few a 10 s in the city)
 }
 
+// Port 550 (renut_edram_stencil): the EDRAM writes' order and the stencil taken from the colour (defined before
+// DrawStateLockedInner).
+void EdramStencilNoteDrawLocked(const Targets &t, const PipelineKey &key);
+void EdramStencilNoteClearLocked(const Targets &t, u32 flags);
+void EdramStencilFromColourLocked(const Targets &t);
+
 namespace {
 
 // banjo-nx (round 4, ARM): DrawNeedsExportFlush's test as the executor needs it (any read of a pending export's window
@@ -15510,6 +15526,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
       gpu_profile::Mark(s, f.profile_label);
     gpu_profile::CountDraw(s, f.profile_label);
   }
+  EdramStencilNoteDrawLocked(targets, *f.kp);  // port 550 (renut_edram_stencil): the EDRAM writes' order
   for (u32 i = 0; i < targets.color_count && i < f.kp_hot.color_count; ++i)
     if ((f.kp_hot.color_mask >> (4 * i)) & 0xF) {
       ++targets.colors[i]->writes;  // (a fast draw is never a ping-pong cover: its write ends the target's strip token)
@@ -18031,6 +18048,205 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   return DrawStateLockedInner(device_state, call, replay);
 }
 
+// Port 550 (fnxf_xiii-2, 2026-11-26, renut_edram_stencil; render/edram_stencil_rule.h): the screen washing out white
+// over a few seconds in FF XIII-2. The game measures its picture with an occlusion-query histogram
+// (gpu/occlusion_queries.h): it draws its luminance into a colour target, sets the same D3DSurface again as a D24S8
+// depth-stencil over that EDRAM, and counts with 16 stencil-tested quads (stencil GEQUAL, refs 0x0F..0xFF) the pixels at
+// or under each step: on the 360 the stencil is the low byte of the EDRAM word, the colour's red. On the host the depth
+// target is an image of its own whose stencil nothing wrote (0): every quad passed every pixel, the game saw a black
+// picture and raised its exposure every frame without end. Here: before a draw with the stencil test on a depth target
+// and no colour targets, when a colour target over the same EDRAM base was drawn into or cleared after the depth
+// target's stencil was last written, the stencil is cleared and set bit by bit (8 passes of stencil_from_colour_ps:
+// discard where the red lacks the bit, REPLACE 0xFF through that bit's write mask) from that colour's red. Only the case
+// seen (render/edram_stencil_rule.h StencilFromColourFits); the others are counted as skipped. The passes are kept out of
+// the game's open occlusion queries.
+namespace {
+uint64_t g_es_order = 0;  // EDRAM writes in order (draws and clears)
+struct EsColour {
+  uint64_t generation = 0, order = 0;
+  u32 guest_va = 0;
+};
+std::unordered_map<u32, EsColour> g_es_colour;  // EDRAM base -> the colour target written there last
+const HostSurface *g_es_last_colour = nullptr;  // the last colour noted, at g_es_last_order (a repeat skipped)
+uint64_t g_es_last_generation = 0, g_es_last_order = 0;
+uint64_t g_es_done = 0, g_es_skipped = 0;
+bool g_es_failed = false;
+std::unordered_map<uint64_t, std::unique_ptr<plume::RenderPipeline>> g_es_pipelines;  // format | samples | bit
+
+bool EsOn() {
+  static const bool on = REXCVAR_GET(renut_edram_stencil);
+  return on && IsDeko3D();
+}
+
+u32 EsBase(const HostSurface *s) { return u32(s->color_info_word) & 0xFFFu; }  // RB_COLOR_INFO / RB_DEPTH_INFO's base
+
+void EsNoteColour(const HostSurface *c) {
+  if (!c || c->depth)
+    return;
+  if (c == g_es_last_colour && c->generation == g_es_last_generation && g_es_order == g_es_last_order)
+    return;  // the same colour again, nothing else written since: its order stands
+  g_es_colour[EsBase(c)] = {c->generation, ++g_es_order, c->guest_va};
+  g_es_last_colour = c;
+  g_es_last_generation = c->generation;
+  g_es_last_order = g_es_order;
+}
+
+void EsNoteStencil(HostSurface *d) {
+  d->es_stencil_generation = d->generation;
+  d->es_stencil_order = ++g_es_order;
+}
+
+void EsReport() {
+  static auto last = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last < std::chrono::seconds(10) || (!g_es_done && !g_es_skipped))
+    return;
+  last = now;
+  RGPU_INFO("[estencil] 10 s: {} stencils taken from the colour over their EDRAM, {} skipped (renut_edram_stencil)",
+            g_es_done, g_es_skipped);
+  g_es_done = g_es_skipped = 0;
+}
+}  // namespace
+
+void EdramStencilNoteDrawLocked(const Targets &t, const PipelineKey &key) {
+  if (!EsOn())
+    return;
+  for (u32 i = 0; i < t.color_count && i < key.color_count; ++i)
+    if ((key.color_mask >> (4 * i)) & 0xF)
+      EsNoteColour(t.colors[i]);
+  if (t.depth && DrawWritesStencil(key.depth_control, key.stencil_ref_mask))
+    EsNoteStencil(t.depth);
+}
+
+void EdramStencilNoteClearLocked(const Targets &t, u32 flags) {
+  if (!EsOn())
+    return;
+  for (u32 i = 0; i < t.color_count && i < 4; ++i)
+    if (flags & (1u << i))
+      EsNoteColour(t.colors[i]);
+  if (t.depth && (flags & 0x20))
+    EsNoteStencil(t.depth);
+}
+
+void EdramStencilFromColourLocked(const Targets &t) {
+#if defined(PLUME_DEKO3D)
+  if (!EsOn() || g_es_failed)
+    return;
+  EsReport();
+  HostSurface *d = t.depth;
+  if (!d || !d->texture)
+    return;
+  const auto it = g_es_colour.find(EsBase(d));
+  if (it == g_es_colour.end())
+    return;
+  const uint64_t depth_order = d->es_stencil_generation == d->generation ? d->es_stencil_order : 0;
+  if (!StencilFromColourDue(it->second.order, depth_order))
+    return;
+  EsNoteStencil(d);  // taken now (or skipped: not again until the colour is written again)
+  HostSurface *c = SurfaceByGenerationLocked(it->second.generation);
+  const bool fits =
+      c && c->texture &&
+      StencilFromColourFits({c != d, c->width == d->width, c->scale == d->scale,
+                             c->scale.Size(c->width) == d->scale.Size(d->width) &&
+                                 c->scale.Size(c->height) == d->scale.Size(d->height),
+                             c->samples == plume::RenderSampleCount::COUNT_1,
+                             c->format == plume::RenderFormat::R8G8B8A8_UNORM ||
+                                 c->format == plume::RenderFormat::B8G8R8A8_UNORM,
+                             d->format == plume::RenderFormat::D24_UNORM_S8_UINT ||
+                                 d->format == plume::RenderFormat::D32_FLOAT_S8_UINT});
+  static uint32_t logged = 0;
+  if (!fits) {
+    ++g_es_skipped;
+    if (logged++ < 8)
+      RGPU_INFO("[estencil] depth {:08X} ({}x{}) at EDRAM {:03X}: the colour there ({:08X}) does not fit: stencil left",
+                d->guest_va, d->width, d->height, EsBase(d), c ? c->guest_va : 0u);
+    return;
+  }
+  auto &s = State();
+  if (!s.stencil_from_colour_ps || !s.present_vs || !s.utility_layout) {
+    g_es_failed = true;
+    RGPU_ERROR("[estencil] no stencil_from_colour_ps: the stencil is not taken from the colour (renut_edram_stencil)");
+    return;
+  }
+  const uint32_t source_slot = SurfaceSampleSlotLocked(c);
+  if (source_slot == kInvalidDescriptor) {
+    ++g_es_skipped;
+    return;
+  }
+  plume::RenderPipeline *pipes[8] = {};
+  for (uint32_t bit = 0; bit < 8; ++bit) {
+    auto &pipe = g_es_pipelines[uint64_t(d->format) | uint64_t(u32(d->samples)) << 16 | uint64_t(bit) << 32];
+    if (!pipe) {
+      plume::RenderGraphicsPipelineDesc desc;
+      desc.pipelineLayout = s.utility_layout.get();
+      desc.vertexShader = s.present_vs.get();
+      desc.pixelShader = s.stencil_from_colour_ps.get();
+      desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+      desc.cullMode = plume::RenderCullMode::NONE;
+      desc.renderTargetCount = 0;
+      desc.depthTargetFormat = d->format;
+      desc.depthEnabled = false;
+      desc.depthWriteEnabled = false;
+      desc.depthFunction = plume::RenderComparisonFunction::ALWAYS;
+      desc.stencilEnabled = true;
+      desc.stencilReadMask = 0xFF;
+      desc.stencilWriteMask = uint8_t(1u << bit);
+      desc.stencilReference = 0xFF;
+      desc.stencilFrontFace.compareFunction = plume::RenderComparisonFunction::ALWAYS;
+      desc.stencilFrontFace.passOp = plume::RenderStencilOp::REPLACE;
+      desc.stencilFrontFace.failOp = plume::RenderStencilOp::KEEP;
+      desc.stencilFrontFace.depthFailOp = plume::RenderStencilOp::REPLACE;
+      desc.stencilBackFace = desc.stencilFrontFace;
+      desc.multisampling = plume::RenderMultisampling(d->samples);
+      pipe = s.device->createGraphicsPipeline(desc);
+      if (!pipe) {
+        g_es_failed = true;
+        RGPU_ERROR("[estencil] no pipeline for the stencil passes (renut_edram_stencil)");
+        return;
+      }
+      pipe->setName("renut edram stencil");
+    }
+    pipes[bit] = pipe.get();
+  }
+  plume::RenderCommandList *cmd = s.command_list;
+  TransitionSurfaceLocked(c, plume::RenderTextureLayout::SHADER_READ);
+  const uint32_t w = d->scale.Size(d->width), h = d->scale.Size(d->height);
+  const plume::RenderRect all(0, 0, int32_t(w), int32_t(h));
+  cmd->clearDepthStencil(false, true, 1.0f, 0u, &all, 1);
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(w), float(h)));
+  cmd->setScissors(all);
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
+  cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
+  native::OcclusionExcludeBeginLocked();  // the passes' samples are not the game's (its histogram query is open here)
+  for (uint32_t bit = 0; bit < 8; ++bit) {
+    cmd->setPipeline(pipes[bit]);
+    UtilityPush push{};
+    push.scale[0] = push.scale[1] = 1.0f;
+    push.texture_index = source_slot;
+    push.sampler_index = kLinearClampSamplerSlot;
+    push.param0 = float(bit);
+    cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+    cmd->drawInstanced(3, 1, 0, 0);
+  }
+  native::OcclusionExcludeEndLocked();
+  // The Zcull data of the bound depth target dropped: it last saw the clear, not the passes' one-bit writes.
+  plume::Deko3DInvalidateZcull(cmd);
+  ++d->writes;
+  d->stencil_used = true;
+  ++g_es_done;
+  if (logged++ < 8)
+    RGPU_INFO("[estencil] depth {:08X} ({}x{}) at EDRAM {:03X}: stencil taken from colour {:08X}'s red",
+              d->guest_va, d->width, d->height, EsBase(d), c->guest_va);
+  // The draw binds its own layout, pipeline and viewport again (its targets stay bound).
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+#else
+  (void)t;
+#endif
+}
+
 bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kDrawState);  // blur-nx (2026-11-17)
   if (TileTwinsDiagOn()) [[unlikely]]  // banjo-nx (2026-11-23): before the fast path, every draw
@@ -19259,6 +19475,10 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   if (IsDeko3D() && plume::Deko3DRefreshPipeline(pipeline))
     g_bound.pipeline = nullptr;
 #endif
+  // Port 550 (renut_edram_stencil): a stencil-tested draw on a depth target alone takes the stencil from the colour over
+  // its EDRAM first, when that colour was written since.
+  if (StencilFromColourWanted(targets.depth != nullptr, key.depth_control, targets.color_count)) [[unlikely]]
+    EdramStencilFromColourLocked(targets);
   plume::RenderCommandList *cmd = s.command_list;
   // vivapinata-nx (2026-11-03, the white bird): a multipass vertex shader only exports to memory: the Xenos kills its primitives. It was
   // rasterized here, its pixel shader's literal white and its depth left under the coloured pass that reads the exported vertices:
@@ -19461,6 +19681,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   if (TileTwinsDiagOn() && call.tessellation) [[unlikely]]
     NoteTileTwin(GuestDevice(device_state), call, geometry, *vs, ps, vs_constants, ps_constants, vs_used, ps_used, key);
   // banjo-nx (2026-10-19, banjo_renut_resolve_skip): the targets this draw can write.
+  EdramStencilNoteDrawLocked(targets, key);  // port 550 (renut_edram_stencil): the EDRAM writes' order
   for (u32 i = 0; i < targets.color_count && i < key.color_count; ++i)
     if ((key.color_mask >> (4 * i)) & 0xF) {
       ++targets.colors[i]->writes;
@@ -21060,6 +21281,7 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
       }
     }
   }
+  EdramStencilNoteClearLocked(t, flags);  // port 550 (renut_edram_stencil): the EDRAM writes' order
   if (t.depth && (flags & 0x30)) {
     HostSurface *d = t.depth;
     const bool zc = (flags & 0x10) != 0, sc = (flags & 0x20) != 0;
