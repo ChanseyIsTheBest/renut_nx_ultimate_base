@@ -194,6 +194,8 @@ REXCVAR_DEFINE_BOOL(pacman_renut_double_buffer, false, "PacMan/Renderer",
 
 namespace renut::gpu {
 
+bool PreshaderRcpWanted();  // port 532: render/draw.cpp (ssasr_gpu_preshader_rcp)
+
 // S4ep2-XBLA-nx (s4ep2_frame_capture): the texture each bindless slot was last given (render/draw.cpp reads a sampled
 // slot's image from it); kept only with the key on (a freed slot is cleared in DrainSlot).
 plume::RenderTexture *g_s4_slot_textures[kTextureDescriptorCount] = {};
@@ -376,7 +378,9 @@ void RequestRcpTableLocked(VideoState &s) {
   cmd->setComputePushConstants(0, push, 0, sizeof(push));
   cmd->dispatch(kRcpTableCount / 64, 1, 1);
   // ssasr-nx (2026-12-01, the second set): the significands' reciprocals and the model's test values (rcp_mantissa_cs).
-  if (s.rcp_mantissa_pipeline) {
+  // Port 532: only with ssasr_gpu_preshader_rcp on (off by default): the model is for it alone, and its readback is
+  // 32 MB at start. Off, the model is never ready and the second set never runs (as when the model failed).
+  if (s.rcp_mantissa_pipeline && PreshaderRcpWanted()) {
     s.rcp_mantissa_buffer =
         s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(kRcpMantissaWords) * 4));
     s.rcp_mantissa_set = s.rcp_mantissa_buffer ? detail::CreateTargetReadbackSet(s) : nullptr;

@@ -9943,6 +9943,10 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_base_index_spec, true, "SSASR/GPU",
 //   constant 1405 = 1. Pass rcptab.
 // - 334 ssasr_gpu_preshader: the pixel shader's uniform-only arithmetic that a CPU makes bit for bit (adds, compares,
 //   conversions, floors: no products that the GPU may fuse, no reciprocals) made once a draw: constant 1406 = 1.
+//   Port 532 (2026-12-03, the user: "turn these off by default ... these make render thread more expensive but reduce
+//   gpu workload"): off, with 336 (ssasr_gpu_preshader_rcp) below. PGR3's console: con97, no GPU time saved and the
+//   render thread 1.5 ms a frame more; 336 on the grid, the render thread 0.51 ms more (PushPreshaderLocked). A
+//   GPU-bound port whose render thread has room turns them on in its own toml (docs/off-by-default.md, 3a).
 REXCVAR_DEFINE_BOOL(ssasr_gpu_stack_layers_spec, true, "SSASR/GPU",
                     "deko3d renderer: a stacked texture's layer count (a power of two) as its pixel shader's constant "
                     "(1400; same pixels, A/B 330). false: read at run time")
@@ -9959,9 +9963,11 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_texel_step_rcp, true, "SSASR/GPU",
                     "deko3d renderer: a fetch's texel step divided as the GPU's own reciprocal of the size (a table the "
                     "GPU makes at start; constant 1405; same pixels, A/B 333). false: divided in the shader")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader, true, "SSASR/GPU",
+REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader, false, "SSASR/GPU",
                     "deko3d renderer: a pixel shader's exact uniform-only arithmetic made once a draw on the CPU "
-                    "(constant 1406; same pixels, A/B 334). false: made at every pixel")
+                    "(constant 1406; same pixels, A/B 334). Off by default since port 532: it moves GPU work to the "
+                    "render thread (PGR3's console: render thread +1.5 ms a frame, no GPU time saved). false: made at "
+                    "every pixel")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 [[gnu::always_inline]] inline bool SsasrSunOn(bool cvar, int ab) {
   return cvar && banjo::renut_gpu::g_ab_off_plain != ab && banjo::renut_gpu::g_ab_off_plain != 335;
@@ -10002,9 +10008,11 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_sun_verify, false, "SSASR/GPU",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // ssasr-nx (2026-12-01, the second set; A/B 336): the preshader's reciprocals and min / max against constants (pass
 // preshader's prx=, constant 1408), once the GPU's reciprocal model is in and checked (plume::Deko3DRcpModelReady).
-REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader_rcp, true, "SSASR/GPU",
+REXCVAR_DEFINE_BOOL(ssasr_gpu_preshader_rcp, false, "SSASR/GPU",
                     "deko3d renderer: a pixel shader's uniform reciprocals and min / max against constants made once a "
-                    "draw on the CPU, from the GPU's own reciprocals (constant 1408; same pixels, A/B 336)")
+                    "draw on the CPU, from the GPU's own reciprocals (constant 1408; same pixels, A/B 336). Off by "
+                    "default since port 532: it moves GPU work to the render thread (PGR3's grid: render thread +0.51 "
+                    "ms a frame)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 bool SsasrPreshaderRcpOn() {
   static const bool on = REXCVAR_GET(ssasr_gpu_preshader_rcp);
@@ -10019,6 +10027,14 @@ bool SsasrPreshaderOn() {
   static const bool on = REXCVAR_GET(ssasr_gpu_preshader);
   return SsasrSunOn(on, 334);
 }
+}  // namespace
+// Port 532: whether the reciprocal model is made at start (backend/video.cpp RequestRcpTableLocked: 2^23 significands,
+// a 32 MB readback). With ssasr_gpu_preshader_rcp off (the default since port 532) nothing reads it.
+bool PreshaderRcpWanted() {
+  static const bool on = REXCVAR_GET(ssasr_gpu_preshader_rcp);
+  return on;
+}
+namespace {
 [[gnu::always_inline]] inline SasrtSpecWords SasrtSpecWordsOf(const SharedConstants &sc, const ShaderCacheEntry *vs_entry,
                                                               const ShaderCacheEntry *ps_entry,
                                                               const FloatConstants *vsc = nullptr,

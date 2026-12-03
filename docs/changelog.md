@@ -663,3 +663,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Ports 527-530 (from mw3-nx v1.0.1): stderr's kept bytes under a lock of their own; a host session's XSESSION_INFO
   and nonce filled, XSessionLeave and XNetCreateKey (`mw3_xgi_session_info`); single-level CPU 3D textures
   hashed whole (`mw3_texture_3d_whole_hash`); tiled levels untiled and swapped in one pass (`mw3_untile_fused`).
+- Port 531: a guest thread without a processor mask can report its creator's hardware thread, as the XDK says the console
+  keeps it (`mw3_thread_cpu_inherit`, off; from mw3-nx).
+- Port 532: port 478's preshader off by default (`ssasr_gpu_preshader`, `ssasr_gpu_preshader_rcp`): they move GPU work
+  onto the render thread (PGR3's console: +1.5 ms and +0.51 ms a frame); the 32 MB reciprocal model only with the second on.

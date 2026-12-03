@@ -37,6 +37,7 @@
 #include <rex/system/xevent.h>
 #include <rex/system/xmutant.h>
 #include <rex/system/xthread.h>
+#include <rex/system/thread_cpu_rule.h>  // port 531
 #include <rex/thread.h>
 #include <rex/vec128.h>
 
@@ -72,6 +73,15 @@ REXCVAR_DEFINE_BOOL(ignore_thread_priorities, true, "Kernel",
 
 REXCVAR_DEFINE_BOOL(ignore_thread_affinities, true, "Kernel",
                     "Ignores game-specified thread affinities");
+
+// Port 531 (mw3-nx v1.0.1; rex/system/thread_cpu_rule.h): a guest thread made by a guest thread without a processor
+// mask reports its parent's hardware thread, as the XDK says the console keeps it. Off by default: see the header.
+REXCVAR_DEFINE_BOOL(mw3_thread_cpu_inherit, false, "Kernel",
+                    "A guest thread created without a processor mask reports its creator's hardware thread "
+                    "(KeGetCurrentProcessorNumber), as on the console, instead of the next of 0-5 in turn (Modern "
+                    "Warfare 3's main thread on 4 overwrote memory). Changes every unpinned thread's number: for a game "
+                    "that needs it, with kernel_main_thread_cpu0. false: in turn, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // sasrt-nx (2026-11-09; port 58): a guest thread's host stack, 16 MB (Xenia's) unless the key says less: on the Switch
 // it is heap (SASRT's 31 guest threads at once held ~500 MB). The profiler's thread lines give each thread's deepest
@@ -586,7 +596,21 @@ X_STATUS XThread::Create() {
   REXSYS_NOISY_DEBUG("XThread{:08X} ({:X}) Stack: {:08X}-{:08X}", handle(), thread_id_,
                      stack_limit_, stack_base_);
 
-  uint8_t cpu_index = GetFakeCpuNumber(static_cast<uint8_t>(creation_params_.creation_flags >> 24));
+  const uint8_t proc_mask = static_cast<uint8_t>(creation_params_.creation_flags >> 24);
+  // Port 531 (mw3_thread_cpu_inherit, off): no mask, made by a guest thread: the parent's number (this runs on the
+  // parent's thread). Otherwise, and for anything the rule refuses, the mask or the next in turn as before.
+  static const bool inherit_on = REXCVAR_GET(mw3_thread_cpu_inherit);
+  int inherited = -1;
+  if (inherit_on && guest_thread_ && !proc_mask) [[unlikely]] {
+    XThread* parent = XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
+    inherited = InheritedThreadCpu(true, proc_mask, parent && parent->is_guest_thread(),
+                                   parent ? uint32_t(parent->active_cpu()) : kGuestHardwareThreads);
+    static std::atomic<uint32_t> logged{0};
+    if (inherited >= 0 && logged.fetch_add(1, std::memory_order_relaxed) < 16)
+      REXSYS_INFO("[threads] mw3_thread_cpu_inherit: thread {:X} on hardware thread {} (its creator's)", thread_id_,
+                  inherited);
+  }
+  uint8_t cpu_index = inherited >= 0 ? static_cast<uint8_t>(inherited) : GetFakeCpuNumber(proc_mask);
 
   // Initialize the KTHREAD object.
   InitializeGuestObject();
