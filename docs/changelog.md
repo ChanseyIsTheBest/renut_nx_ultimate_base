@@ -660,3 +660,6 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 525: DKSH cache records written without the lookups' lock, synced once a second (`lp3_dksh_store_unlocked`).
 - Port 526: the XDK's SwitchToFiber as host fibers for a game whose fibers the SDK's rexcrt hooks cannot take
   (`RENUT_GUEST_FIBER_SWITCH_HOOK`, `guest_fibers_host`, off; from lp3-nx).
+- Ports 527-530 (from mw3-nx v1.0.1): stderr's kept bytes under a lock of their own; a host session's XSESSION_INFO
+  and nonce filled, XSessionLeave and XNetCreateKey (`mw3_xgi_session_info`); single-level CPU 3D textures
+  hashed whole (`mw3_texture_3d_whole_hash`); tiled levels untiled and swapped in one pass (`mw3_untile_fused`).

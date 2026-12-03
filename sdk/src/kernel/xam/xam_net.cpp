@@ -12,6 +12,7 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
 #include <cstring>
 
 #if REX_PLATFORM_MAC
@@ -23,6 +24,7 @@
 #include <rex/kernel/guest_random.h>  // port 522
 #include <rex/kernel/xam/module.h>
 #include <rex/kernel/xam/private.h>
+#include <rex/kernel/xam/xsession_info.h>  // port 528
 #include <rex/kernel/xboxkrnl/error.h>
 #include <rex/kernel/xboxkrnl/threading.h>
 #include <rex/logging.h>
@@ -47,10 +49,12 @@
 #endif
 
 REXCVAR_DECLARE(bool, net_offline_sockets);  // system/xsocket.cpp (port 55)
+REXCVAR_DECLARE(bool, mw3_xgi_session_info);  // kernel/xam/apps/xgi_app.cpp (port 528)
 
 namespace rex {
 namespace kernel {
 namespace xam {
+REXCVAR_DECLARE(bool, guest_network);  // below, in this namespace (port 528 reads it above its definition)
 using namespace rex::system;
 using namespace rex::system::xam;
 
@@ -501,8 +505,12 @@ u32 NetDll_XNetInAddrToXnAddr_entry(u32 caller, mapped_void in_addr, ppc_ptr_t<X
 
 // https://www.google.com/patents/WO2008112448A1?cl=en
 // Reserves a port for use by system link
+// Port 528 (mw3-nx): with the game's sockets on (guest_network, or port 55's net_offline_sockets), a cable is in:
+// the port is reserved, the link is up and QoS listening succeeds. Both keys off (the default): as before.
+static bool NetSocketsOn() { return REXCVAR_GET(guest_network) || REXCVAR_GET(net_offline_sockets); }
+
 u32 NetDll_XNetSetSystemLinkPort_entry(u32 caller, u32 port) {
-  return 1;
+  return NetSocketsOn() ? 0 : 1;
 }
 
 // https://github.com/ILOVEPIE/Cxbx-Reloaded/blob/master/src/CxbxKrnl/EmuXOnline.h#L39
@@ -515,6 +523,9 @@ struct XEthernetStatus {
 };
 
 u32 NetDll_XNetGetEthernetLinkStatus_entry(u32 caller) {
+  if (NetSocketsOn())  // port 528
+    return XEthernetStatus::XNET_ETHERNET_LINK_ACTIVE | XEthernetStatus::XNET_ETHERNET_LINK_100MBPS |
+           XEthernetStatus::XNET_ETHERNET_LINK_FULL_DUPLEX;
   return 0;
 }
 
@@ -568,7 +579,49 @@ u32 NetDll_XNetQosRelease_entry(u32 caller, ppc_ptr_t<XNQOS> qos) {
 
 u32 NetDll_XNetQosListen_entry(u32 caller, mapped_void id, mapped_void data, u32 data_size, u32 r7,
                                u32 flags) {
-  return X_ERROR_FUNCTION_FAILED;
+  return NetSocketsOn() ? 0 : X_ERROR_FUNCTION_FAILED;  // port 528
+}
+
+// Port 528 (mw3-nx; the SDK had stubs): XNetCreateKey makes a system-link XNKID and a key (random with port 522's
+// generator on), XNetRegisterKey / XNetUnregisterKey succeed, XNetQosGetListenStats gives zero counts. With
+// mw3_xgi_session_info off, CreateKey writes nothing (the stub's success, as before).
+u32 NetDll_XNetCreateKey_entry(u32 caller, mapped_void xnkid_ptr, mapped_void xnkey_ptr) {
+  static const bool on = REXCVAR_GET(mw3_xgi_session_info);
+  if (!on)
+    return 0;
+  static std::atomic<uint64_t> s_next_key{1};
+  const uint64_t id = s_next_key.fetch_add(1, std::memory_order_relaxed);
+  if (xnkid_ptr)
+    rex::kernel::xam::MakeSystemLinkXnkid(static_cast<uint8_t *>(static_cast<void *>(xnkid_ptr)), id);
+  if (xnkey_ptr) {
+    uint8_t key[16];
+    if (rex::kernel::GuestRandomOn()) {
+      rex::kernel::FillGuestRandom(key, sizeof(key));
+    } else {
+      for (int i = 0; i < 16; ++i)
+        key[i] = uint8_t(0x5Au ^ ((id + uint64_t(i) * 19u) & 0xFFu));  // mw3-nx's fixed key
+    }
+    rex::kernel::xam::NonZeroKey(key);
+    std::memcpy(static_cast<void *>(xnkey_ptr), key, sizeof(key));
+  }
+  return 0;
+}
+
+u32 NetDll_XNetRegisterKey_entry(u32 caller, mapped_void xnkid_ptr, mapped_void xnkey_ptr) { return 0; }
+
+u32 NetDll_XNetUnregisterKey_entry(u32 caller, mapped_void xnkid_ptr) { return 0; }
+
+// XNQOSLISTENSTATS: dwSizeOfStruct, then six counts (28 bytes). The counts zeroed, up to the size the title gave
+// (28 when it gave none or one out of range).
+u32 NetDll_XNetQosGetListenStats_entry(u32 caller, mapped_void xnkid_ptr, mapped_void stats_ptr) {
+  if (stats_ptr) {
+    auto *raw = static_cast<uint8_t *>(static_cast<void *>(stats_ptr));
+    uint32_t size = rex::memory::load_and_swap<uint32_t>(raw);
+    if (size < 4 || size > 64)
+      size = 28;
+    std::memset(raw + 4, 0, size - 4);
+  }
+  return 0;
 }
 
 u32 NetDll_inet_addr_entry(mapped_string addr_ptr) {
@@ -1060,7 +1113,7 @@ REX_EXPORT_STUB(__imp__NetDll_XHttpShutdown);
 REX_EXPORT_STUB(__imp__NetDll_XHttpStartup);
 REX_EXPORT_STUB(__imp__NetDll_XHttpWriteData);
 REX_EXPORT_STUB(__imp__NetDll_XNetConnect);
-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+REX_EXPORT(__imp__NetDll_XNetCreateKey, rex::kernel::xam::NetDll_XNetCreateKey_entry)  // port 528
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
@@ -1068,16 +1121,16 @@ REX_EXPORT_STUB(__imp__NetDll_XNetGetConnectStatus);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
 REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
-REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+REX_EXPORT(__imp__NetDll_XNetQosGetListenStats, rex::kernel::xam::NetDll_XNetQosGetListenStats_entry)  // port 528
 REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
+REX_EXPORT(__imp__NetDll_XNetRegisterKey, rex::kernel::xam::NetDll_XNetRegisterKey_entry)  // port 528
 REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
 REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
 REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
 REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
 REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
 REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
+REX_EXPORT(__imp__NetDll_XNetUnregisterKey, rex::kernel::xam::NetDll_XNetUnregisterKey_entry)  // port 528
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
