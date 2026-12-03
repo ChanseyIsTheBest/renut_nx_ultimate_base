@@ -1,7 +1,8 @@
 /**
  * @file    gpu/render/stream_cache_math.h
- * @brief   Ports 514-515 (sasrt-nx's 2026-12-03 hand-off): the kick copies' range lookup and the stream cache's room
- *          and overlap rules, apart from draw.cpp so tools/tests/stream_cache_math_test.cpp can check them.
+ * @brief   Ports 514-515 and 520 (sasrt-nx's 2026-12-03 hand-off): the kick copies' range lookup and notes, and the
+ *          stream cache's room and overlap rules, apart from draw.cpp so tools/tests/stream_cache_math_test.cpp can
+ *          check them.
  */
 #pragma once
 
@@ -59,6 +60,45 @@ inline bool CoversHalf(uintptr_t lo, uintptr_t hi, uintptr_t a_lo, uintptr_t a_h
   if (b <= a)
     return false;
   return uint64_t(b - a) >= uint64_t(hi - lo) / 2;
+}
+
+// Port 520 (sasrt-nx's 2026-12-03 patch 6): a stream refused for overlapping at 'refused_frame' (UINT64_MAX: never) is
+// refused again, before its pages are scanned, until 'window' frames have passed. A frame count below the refusal's (a
+// reset) ends it.
+inline bool RefusedRecently(uint64_t refused_frame, uint64_t frame, uint64_t window) {
+  return refused_frame != UINT64_MAX && frame >= refused_frame && frame - refused_frame < window;
+}
+
+// Port 520, correcting port 515's sasrt_whole_no_overlap: whether a whole copy of 'bytes' is checked against the live
+// whole copies (and refused when it mostly overlaps one): at 'min_bytes' or more; at any size when it would take the
+// cache past 'cap'; and at any size once the cache holds 'pct' percent of the cap, but only while the cache is evicting
+// for room: an eviction pass ('evict_last_frame', 0: none yet) within 'pressure_frames' frames. pressure_frames < 0: the
+// share rule at all times (port 515's, which refused Ocean View's copies with its cache at 80-96 % of the cap and no
+// eviction); 0: never.
+inline bool OverlapCheckWanted(uint64_t bytes, uint64_t min_bytes, uint64_t cache_bytes, uint64_t cap, uint64_t pct,
+                               uint64_t frame, uint64_t evict_last_frame, int64_t pressure_frames) {
+  if (bytes >= min_bytes || cache_bytes + bytes > cap)
+    return true;
+  const bool evicting = pressure_frames < 0 || (evict_last_frame != 0 && frame >= evict_last_frame &&
+                                                frame - evict_last_frame < uint64_t(pressure_frames));
+  return evicting && cache_bytes * 100 >= cap * pct;
+}
+
+// Port 520 (sasrt_renut_kick_stream_copies): appends each entry of 'found' that is neither among the list's last
+// 'lookback' entries (as the list was at the call) nor earlier in 'found' itself. Consecutive draws bind the same
+// buffers; the take merges whatever is noted, so a stream left out here is one already there.
+template <typename List, typename T>
+inline void AppendUnseen(List &list, const T *found, size_t n, size_t lookback) {
+  if (!found)
+    return;
+  const size_t tail = list.size() > lookback ? list.size() - lookback : 0;
+  for (size_t i = 0; i < n; ++i) {
+    bool seen = false;
+    for (size_t j = tail; j < list.size() && !seen; ++j)
+      seen = list[j] == found[i];
+    if (!seen)
+      list.push_back(found[i]);
+  }
 }
 
 }  // namespace renut::gpu

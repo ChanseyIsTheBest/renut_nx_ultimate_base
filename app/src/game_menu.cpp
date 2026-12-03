@@ -883,6 +883,7 @@ int GameMenuDialog::RowCount() const {
 void GameMenuDialog::OnDraw(ImGuiIO& io) {
   if (state_ == State::kClosed)
     return;
+  rex::ui::NoteGameInputBlockDrawn();  // port 524 (lp3-nx): the input block holds while the menu is drawn
   // Port 436 (2026-11-30; Theft4-NX's U21): proof in the log that the menu is drawn and presented, not only open (its
   // first frame and its 120th), with the overlay's counts.
   if (++draws_since_open_ == 1 || draws_since_open_ == 120) {

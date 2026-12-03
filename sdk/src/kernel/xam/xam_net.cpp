@@ -20,6 +20,7 @@
 
 #include <rex/cvar.h>
 #include <rex/chrono/clock.h>
+#include <rex/kernel/guest_random.h>  // port 522
 #include <rex/kernel/xam/module.h>
 #include <rex/kernel/xam/private.h>
 #include <rex/kernel/xboxkrnl/error.h>
@@ -234,9 +235,14 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, mapped_void buffer_ptr,
 }
 
 u32 NetDll_XNetRandom_entry(u32 caller, mapped_void buffer_ptr, u32 length) {
-  // For now, constant values.
-  // This makes replicating things easier.
-  std::memset(buffer_ptr, 0xBB, length);
+  // Port 522 (lp3-nx, 2026-11-30; rex/kernel/guest_random.h): random bytes, as the console and Xenia give. The constant
+  // fill (kept with lp3_guest_random off) gave every GUID the game made (UE3's appCreateGuid) the same value.
+  if (!buffer_ptr || !length)
+    return 0;
+  if (rex::kernel::GuestRandomOn())
+    rex::kernel::FillGuestRandom(static_cast<void *>(buffer_ptr), length);
+  else
+    std::memset(buffer_ptr, 0xBB, length);
 
   return 0;
 }

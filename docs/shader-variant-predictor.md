@@ -221,7 +221,7 @@ choice on the page.
 - **The dictionary tool's ratio needs 6,000 variants.** With fewer (Katamari has 1,135), `deko3d_dksh_dict.py` trains
   on every variant and measures on the same ones: it printed 8.1x where the real file is 6.9x. Measure on the written
   cache.
-- **The cache tag is unchanged** (`uam110-sw8-bnx4`): a version 2 cache is told apart only by its version word, which
+- **The cache tag is unchanged** (`uam110-sw8-bnx4`; `bnx5` since port 521's uam patch 9): a version 2 cache is told apart only by its version word, which
   older NROs do not read (the bold warning above). The installer writes its own NRO beside the cache, so a release
   made from a base before port 510 must not pass `--dksh-dict`.
 - **The base NRO already reads the page's compressed GLSL package** (banjo-nx's version 2 package with a dictionary,

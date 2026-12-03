@@ -1500,10 +1500,20 @@ REXCVAR_DEFINE_INT32(sasrt_whole_overlap_min_kb, 1024, "SASRT/Graphics",
     .range(0, 65536)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(sasrt_whole_overlap_cache_pct, 75, "SASRT/Graphics",
-                     "sasrt_whole_no_overlap: overlapping whole copies of any size are refused once the stream cache "
-                     "holds this share of its cap (percent; Sanctuary Falls' pools also made hundreds of 0.3-0.9 MB "
-                     "ones). 100: only sasrt_whole_overlap_min_kb")
+                     "sasrt_whole_no_overlap: while the stream cache is evicting for room (an eviction pass in the last "
+                     "3600 frames), overlapping whole copies of any size are refused once it holds this share of its cap "
+                     "(percent; Sanctuary Falls' pools made hundreds of 0.3-0.9 MB ones, made and evicted again and "
+                     "again). Without evictions (Ocean View: its cache 80-96 % of the cap, never full) only those that "
+                     "would take it past the cap. 100: only sasrt_whole_overlap_min_kb and the cap")
     .range(0, 100)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 520 (sasrt-nx's 2026-12-03 patch 6): how long after an eviction pass the cache counts as evicting for room.
+REXCVAR_DEFINE_INT32(sasrt_whole_overlap_pressure_frames, 3600, "SASRT/Graphics",
+                     "sasrt_whole_no_overlap: sasrt_whole_overlap_cache_pct's share rule holds for this many frames after "
+                     "an eviction pass for room (Sanctuary Falls made bursts of overlapping copies each time 300 frames "
+                     "lapsed; Ocean View never evicts and keeps its whole copies). -1: at all times (port 515's rule, "
+                     "which took Ocean View from 82 % of its draws whole to 30 %); 0: never (the size and the cap only)")
+    .range(-1, 1000000)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(sasrt_diag_whole_census, false, "SASRT/Diagnostics",
                     "Every 10 s on the render thread: the whole-buffer copies made (guest and host bytes, layouts a "
@@ -5553,6 +5563,7 @@ struct alignas(64) GeometryObject {
   GeometryAnswer answer[2];  // lines 1 and 2
 };
 static_assert(sizeof(GeometryAnswer) == 64 && sizeof(GeometryObject) == 192);
+extern uint64_t g_evict_last_frame;  // sasrt-nx (2026-12-03): EvictForRoomLocked's last pass (WholeStreamCopy reads it)
 namespace {
 // banjo-nx (2026-10-28, the heap): 32,768 (65,536): the d4 console run made 1,648 in twelve minutes of title and city,
 // and static tables come out of the heap a loader gives the NRO; the geometry objects below took the room.
@@ -7773,9 +7784,18 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
     return ProveStreamCopy(key, c) ? &c : WholeMiss<CachedStream>(kWhyStreamDropped);
   if (c.dynamic || !banjo::renut_gpu::StoreCardsOn() || !banjo::renut_gpu::ExactStreamsOn())
     return WholeMiss<CachedStream>(kWhyStreamDynamic);
+  const u32 bytes = key.count * hs.host_stride;
+  // sasrt-nx (2026-12-03, the render thread off Ocean View): a stream refused for overlapping in the last
+  // kWholeOverlapFrames frames is refused again before WholeRangeHeld, which reads the cards of its whole range (Sanctuary
+  // Falls: a 3.4 MB pool, ~850 pages, at every draw of every refused mesh; PagesClean was 7.7 % of the render thread in
+  // the race starts' slow stretches, run c1203_sf_prof). The draw takes the range copies either way; only whole_seen
+  // is not moved on meanwhile (the copy, once allowed, waits its kWholeStableFlushes kicks as a new one does).
+  // (Port 520: the memo's test is stream_cache_math.h's RefusedRecently.)
+  constexpr uint64_t kWholeOverlapFrames = 300;
+  if (RefusedRecently(c.overlap_frame, g_stream_cache_frame, kWholeOverlapFrames))
+    return WholeMiss<CachedStream>(kWhyStreamOverlap);
   if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen))
     return WholeMiss<CachedStream>(kWhyStreamWritten);
-  const u32 bytes = key.count * hs.host_stride;
   // sasrt-nx (2026-12-02, sasrt_whole_no_overlap): not a copy of what a live whole copy mostly holds already, for a
   // copy of sasrt_whole_overlap_min_kb or more (2026-12-03: Ocean View's pools are 0.4-0.6 MB, and refusing their
   // overlapping copies cost 5 % of its frame rate, the render thread 34.6 ms a frame against 29.7, for 64 MB of region;
@@ -7783,14 +7803,24 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
   // (2026-12-03, run c1203_sf4: with the size alone, Sanctuary Falls' pools made hundreds of 0.3-0.9 MB overlapping
   // copies: the cache at 443 MB again, 9-12 fps. So any size once the cache holds sasrt_whole_overlap_cache_pct of its
   // cap: Ocean View's stays under 68 %.)
-  constexpr uint64_t kWholeOverlapFrames = 300;
+  // (2026-12-03 11:40, run c1203_ov_now: it does not: Ocean View's cache holds 207-247 MB of the 256 MB cap, so its
+  // overlapping copies were refused from 75 % on: 30 % of its draws from whole copies against 82 %, the render thread
+  // 29.2 us a draw against 23.6-24.4, 1 fps less. Now an overlapping copy under sasrt_whole_overlap_min_kb is refused
+  // only when it would take the cache past the cap: what Sanctuary Falls' did with the over-cap allowance.)
+  // (11:55, run c1203_sf_ovfix: past the cap alone let Sanctuary Falls make 100-195 MB of overlapping whole copies a
+  // 10 s and evict 30-90 MB of them again: the render thread 17.3 -> 19.5 us a draw at the race starts. So the share
+  // rule again, but only while the cache is evicting for room: Sanctuary Falls is, Ocean View never.)
+  // (12:25, run c1203_sf_ovfix2b: with 300 frames of pressure Sanctuary Falls still made bursts of them each time the
+  // pressure lapsed: 55 % of its draws whole against 49 %, its render thread ~5 % slower. Two minutes now.)
+  // (Port 520: the two minutes are sasrt_whole_overlap_pressure_frames, -1 port 515's rule at all times; the test is
+  // stream_cache_math.h's OverlapCheckWanted, tools/tests/stream_cache_math_test.cpp.)
   static const uint64_t overlap_min = uint64_t(std::max(REXCVAR_GET(sasrt_whole_overlap_min_kb), 0)) << 10;
   static const uint64_t overlap_pct = uint64_t(std::clamp(REXCVAR_GET(sasrt_whole_overlap_cache_pct), 0, 100));
+  static const int64_t overlap_pressure = std::max<int64_t>(REXCVAR_GET(sasrt_whole_overlap_pressure_frames), -1);
   if (WholeNoOverlapOn() &&
-      (bytes >= overlap_min ||
-       g_stream_cache_bytes * 100 >= banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes) * overlap_pct)) {
-    if (c.overlap_frame != UINT64_MAX && g_stream_cache_frame - c.overlap_frame < kWholeOverlapFrames)
-      return WholeMiss<CachedStream>(kWhyStreamOverlap);
+      OverlapCheckWanted(bytes, overlap_min, g_stream_cache_bytes,
+                         banjo::renut_gpu::StreamCacheMaxBytes(kStreamCacheMaxBytes), overlap_pct, g_stream_cache_frame,
+                         g_evict_last_frame, overlap_pressure)) {
     if (WholeOverlapsLive(key, key.guest, key.guest + size_t(key.count) * key.stride)) {
       c.overlap_frame = g_stream_cache_frame;
       ++g_whole_overlap_refused;
@@ -12389,7 +12419,12 @@ void SasrtNoteKickStreams(const u8 *device_bytes) {
   if (!n)
     return;
   std::lock_guard lock(g_kick_note_mutex);
-  g_kick_notes.insert(g_kick_notes.end(), found, found + n);
+  // sasrt-nx (2026-12-03, the race starts' slow stretches, run c1203_sf_prof): a stream noted by one of the last eight
+  // notes of this kick is not noted again (consecutive draws bind the same buffers); the take sorted and merged every
+  // note (its sort 2.8 % of the game's render thread there). The same set reaches the take: under the same lock, so a
+  // take in between empties the list and the next note goes in.
+  // (Port 520: stream_cache_math.h's AppendUnseen, tested.)
+  AppendUnseen(g_kick_notes, found, n, 8);
 }
 
 // Game thread, at a kick or the Swap's flush (before the fence lets the game write the next frame): the noted streams

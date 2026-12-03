@@ -646,3 +646,17 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 517: diagnostics: physical-heap read faults logged with the guest context, provisional pipeline binds,
   `sasrt_diag_fence_callers`.
 - Port 518: tools: pass_nofxaa matches FXAA by shape again; gpu_profile_summary.py item names.
+- Port 519: SMAA's edge pass with four samples a pixel (`sasrt_gpu_smaa_quad_edges`, on, the same pixels;
+  SASRT's edge pass 0.95 to 0.82 ms a frame). Warning: `ddy` / `fwidth` read 0 in host shaders on deko3d (uam).
+- Port 520: port 515's overlap share rule only while the stream cache evicts for room
+  (`sasrt_whole_overlap_pressure_frames`; Ocean View back to 25 fps); the overlap memo before the page scan; kick
+  notes without repeats.
+- Port 521: uam keeps both powers of two when it folds a chain of multiplies (lp3-nx's uam patch 9; shaders that
+  lost a factor now match their GLSL). The DKSH cache tag is `uam110-sw8-bnx5`: caches are compiled again, and the
+  web installer needs its wasm uam and tag updated.
+- Port 522: XNetRandom and XeCryptRandom give random bytes (`lp3_guest_random`; UE3 checkpoints kept actors by GUID).
+- Port 523: a listener asked for an id it lacks stops being signalled (`lp3_notify_unmatched_reset`; Wwise spun).
+- Port 524: the game menu blocks the controllers only while it is drawn (`lp3_menu_input_block_ms`, 500).
+- Port 525: DKSH cache records written without the lookups' lock, synced once a second (`lp3_dksh_store_unlocked`).
+- Port 526: the XDK's SwitchToFiber as host fibers for a game whose fibers the SDK's rexcrt hooks cannot take
+  (`RENUT_GUEST_FIBER_SWITCH_HOOK`, `guest_fibers_host`, off; from lp3-nx).
