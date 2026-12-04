@@ -691,3 +691,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   port 395's real occlusion queries keep the renderer's own draws out of an open query.
 - Ports 551-552 (from vivapinata-nx): uam takes 32 vertex inputs (was 16; the same DKSH for every shader that compiled
   before); `input_single_player` (off) makes every controller player 1.
+- Port 553: the game's achievements written to achievements/names.toml beside the unlock file (`achievements_names_file`, on),
+  for PortZone (GitHub issue 2).
