@@ -44,6 +44,16 @@ REXCVAR_DEFINE_STRING(input_backend, "sdl", "Input", "Input backend: sdl, xinput
 #endif
 
 REXCVAR_DEFINE_BOOL(guide_button, false, "Input", "Enable guide button pass-through");
+// Port 552 (vivapinata-nx's 714c2232, 2026-12-04; the user there: "there's no multiplayer ... just make it so that all
+// control inputs activate the same profile"): every controller feeds guest user 0 (SharedAssignment,
+// rex/input/device_assignment.h MakeDeviceAssignment), so whichever one presses START is player 1 with the profile. By
+// the Switch's numbering the handheld and No1 both want player 1 and the handheld wins, so a Pro Controller (or a test
+// tool's virtual one) came out as player 2: "You do not have an active gamer profile". Off by default (a multiplayer
+// game would lose its players 2-4); a single-player port turns it on in its own toml. Read once, at start.
+REXCVAR_DEFINE_BOOL(input_single_player, false, "Input",
+                    "Every controller is player 1 (guest user 0, the profile): for single-player games. Their buttons "
+                    "and sticks are merged; users 1-3 report no controller. false: one player per controller, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_STRING(input_script, "", "Input",
                       "Test automation: button presses for user 0 as 'seconds:button,...' counted from the first input "
                       "poll (buttons A B X Y START BACK UP DOWN LEFT RIGHT LB RB), each held 0.2 s, or as long as "
@@ -880,7 +890,12 @@ std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode) {
   // NOP driver (primary in tool mode, fallback otherwise)
   uint8_t nop_index = tool_mode ? 0 : 1;
   input->AddDriver(std::make_unique<nop::NopInputDriver>(nullptr, nop_index));
-  input->SetDeviceAssignment(std::make_unique<SlotAssignment>());
+  // Port 552: input_single_player picks the policy (MakeDeviceAssignment, the one place).
+  const bool single_player = REXCVAR_GET(input_single_player);
+  if (single_player) {
+    REXLOG_INFO("[input] input_single_player: every controller is player 1 (guest user 0); users 1-3 report none");
+  }
+  input->SetDeviceAssignment(MakeDeviceAssignment(single_player));
   return input;
 }
 

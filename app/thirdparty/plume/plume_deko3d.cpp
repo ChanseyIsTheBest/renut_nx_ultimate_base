@@ -3838,9 +3838,19 @@ namespace plume {
         p->dynamicStencilReference = desc.dynamicStencilReferenceEnabled;
 
         // Vertex input: the vertex shader's attribute i reads the element at its original location vin[i]
-        // (tools/deko3d_glsl.py renumbered them to fit uam's 16).
+        // (tools/deko3d_glsl.py renumbered them to fit uam's 16; 32 since port 551).
         const std::vector<uint32_t> &vin = stages[0] ? stages[0]->usage.vertexInputs : std::vector<uint32_t>();
-        p->attribCount = uint32_t(vin.size());
+        // Port 551 (uam patch 12, vivapinata-nx): up to 32 inputs now (was 16). The banjo-dk line's vin map is the
+        // shader's word; more entries than attribs[] (32, deko3d's DK_MAX_VERTEX_ATTRIBS) are dropped, said once,
+        // rather than written past the array (and fetchedAttribs' shift past bit 31).
+        p->attribCount = uint32_t(std::min<size_t>(vin.size(), std::size(p->attribs)));
+        if (vin.size() > std::size(p->attribs)) {
+            static bool said = false;
+            if (!said) {
+                said = true;
+                logf("vertex shader with %zu inputs: only the first %zu bound", vin.size(), std::size(p->attribs));
+            }
+        }
         for (uint32_t a = 0; a < p->attribCount; a++) {
             DkVtxAttribState &st = p->attribs[a];
             memset(&st, 0, sizeof(st));

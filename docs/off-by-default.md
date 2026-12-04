@@ -415,7 +415,7 @@ through vmaddfp / vnmsubfp): the two copies' own text has nothing from this sync
 copy or float rewrite), so the NaN-sign class already known, not a change of these ports; the guard turned them off.
 `ssasr_capture_pool_mb` 64 (port 385) is a default, not an off switch: 32 gives the old cap.
 
-## 14. pgr3-nx's and wwe2k14-nx's switches (ports 538-544), off by the same rule
+## 14. pgr3-nx's, wwe2k14-nx's, fnxf_xiii-2's and vivapinata-nx's switches (ports 538-552), off by the same rule
 
 | Key | What it does | Why it is off |
 |---|---|---|
@@ -426,6 +426,7 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `physical_alloc_widen_fallback` (port 543) | A full ranged physical allocation tried below its window, then anywhere. | Not exact: memory outside the window the game asked for. A crash guard for a game that fails there. |
 | `renut_fetch_by_base` (port 544; its census `renut_fetch_by_base_census` is on) | Fetch constants of type 0 with no texture sampled from the header last bound or resolved at their base page. | Closer to the 360, but a page reused for other data could give a stale header; the census line says whether a game meets such constants. |
 | `renut_read_waits_exports` (port 549, from fnxf_xiii-2) | A file read into guest memory first drains the render queue and waits for the memexports pending over its buffer, while export draws were recorded in the last 2 s. Closer to the console. | Each such read waits for the render thread; a port that sees GPU-written data come back over a file it read (FF XIII-2's save cards) turns it on. |
+| `input_single_player` (port 552, from vivapinata-nx) | Every controller is player 1 (guest user 0, the profile); their buttons and sticks merged. | A multiplayer game would lose players 2-4 (users 1-3 report no controller); a single-player port whose handheld takes player 1 from a Pro Controller turns it on. |
 
 ## Keeping this page
 

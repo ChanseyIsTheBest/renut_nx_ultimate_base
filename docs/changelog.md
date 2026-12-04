@@ -689,3 +689,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   over their buffer (off).
 - Port 550: a depth target's stencil taken from the colour drawn over its EDRAM (`renut_edram_stencil`, from fnxf_xiii-2);
   port 395's real occlusion queries keep the renderer's own draws out of an open query.
+- Ports 551-552 (from vivapinata-nx): uam takes 32 vertex inputs (was 16; the same DKSH for every shader that compiled
+  before); `input_single_player` (off) makes every controller player 1.

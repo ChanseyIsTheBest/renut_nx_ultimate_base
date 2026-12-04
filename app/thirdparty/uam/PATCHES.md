@@ -88,6 +88,20 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
    instructions. The DKSH cache tag is unchanged (exact: a cache compiled before holds equivalent code); the keys
    `banjo_deko3d_uam_select_arms`, `banjo_deko3d_uam_const_selects`, `banjo_deko3d_uam_early_discards` (on) set the flags.
    Checked with tools/nvir_equiv.py (flags on against off).
+12. **32 vertex inputs** (vivapinata-nx, 2026-12-04; `mesa-imported/main/config.h`, `mesa-imported/compiler/shader_enums.h`
+   and `.c`, `source/glsl_frontend.cpp`, `source/tgsi_support.cpp`): `MAX_VERTEX_GENERIC_ATTRIBS` 32 (was 16;
+   `VERT_ATTRIB_GENERIC16..31` added, `VERT_ATTRIB_MAX` 48, inside the 64-bit `inputs_read`), the vertex stage's
+   `MaxAttribs` 32, and `index_to_input` one longer for the edge flag set up after a 32nd input. Maxwell has 32 generic
+   attributes and uam already mapped location n to `NvAttrib_Generic(n)` and the header's `imap_generic_vector` (32);
+   Mesa's GLSL front end stopped at 16. Viva Pinata's 12 morph-target vertex shaders read 17 or 18 inputs (nine
+   positions, normal, tangent, binormal, texcoords, colour); tools/deko3d_glsl.py now takes up to 32. Exact for what
+   compiled before: all 1,357 of Viva's vertex shaders and every eighth pixel shader (236) give the same DKSH bytes with
+   and without the patch. The DKSH cache tag is unchanged (no shader that compiled before changes). The `VERT_BIT_*`
+   macros (32-bit `BITFIELD_BIT`) are wrong past bit 31 now; nothing uam builds uses them.
+   Base port 551 (2026-12-04): the same, checked on the base's copy (the `VERT_BIT_*` macros are only defined; the
+   other uses of `VERT_ATTRIB_MAX` size arrays); `RENUT_UAM_VERTEX_INPUTS=16` makes tools/deko3d_glsl.py refuse
+   17 or more again (a package for an unpatched uam), and plume binds at most its 32 `attribs` whatever the vin map
+   says. tools/tests/uam_vertex_inputs_test.py.
 
 Check: `uam_dksh_test` (`-DWWHD_UAM_TEST=ON`) compiles a directory of GLSL files in one process and
 compares the DKSH bytes with reference files written by the `uam` tool (target `uam_tool`), one
