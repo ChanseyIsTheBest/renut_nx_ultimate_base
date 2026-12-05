@@ -35,6 +35,7 @@
 #include <rex/system/mmio_handler.h>
 #include <rex/latched_switch.h>
 #include <rex/system/page_bits.h>
+#include <rex/system/alloc_range_rule.h>  // port 554 (tested)
 #include <rex/system/thread_state.h>
 #include <rex/system/xmemory.h>
 #include <rex/thread.h>
@@ -50,6 +51,13 @@ REXCVAR_DEFINE_BOOL(protect_on_release, false, "Memory",
                     "Protect released memory to prevent accesses");
 
 REXCVAR_DEFINE_BOOL(scribble_heap, false, "Memory", "Scribble 0xCD into all allocated heap memory");
+// Port 554 (watchdogs-nx, 2026-12-03; rex/system/alloc_range_rule.h): a ranged allocation's high address is the last byte
+// the caller allows; it was rounded up to the alignment, so a top-down block could end past the limit.
+REXCVAR_DEFINE_BOOL(memory_alloc_range_exact, true, "Memory",
+                    "A ranged allocation (MmAllocatePhysicalMemoryEx's maximum address, a stack range) uses only pages "
+                    "lying wholly at or below its last allowed byte, as the console. false: that byte rounded up to the "
+                    "alignment first, as before (a block could end up to an alignment past the limit)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // Port 474 (2026-12-01; the idea from naruto-rise-of-a-ninja-nx's heap_free_bitmap, commit 25159ed: its allocator
 // sub_82180568 went from 31.5 % to 1.6 % of the console's CPU): BaseHeap::AllocRange finds its pages in a bit per page
@@ -337,9 +345,13 @@ bool Memory::Initialize() {
   // accesses 0x8000001C and expects a specific constant value.
   // Reference: xenia-canary 78f97f8ff.
   uint32_t unknown_xex_range;
-  heaps_.v80000000.Alloc(0x40000, 4 * 1024, memory::kMemoryAllocationCommit,
-                         memory::kMemoryProtectRead | memory::kMemoryProtectWrite, false,
-                         &unknown_xex_range);
+  // Port 554 (watchdogs-nx): checked, so the write below never lands in memory nothing allocated.
+  if (!heaps_.v80000000.Alloc(0x40000, 4 * 1024, memory::kMemoryAllocationCommit,
+                              memory::kMemoryProtectRead | memory::kMemoryProtectWrite, false,
+                              &unknown_xex_range)) {
+    REXSYS_ERROR("Memory::Initialize: unable to allocate the start of the XEX range (80000000)");
+    return false;
+  }
 
   uint32_t value_to_write = rex::byte_swap(uint32_t(0x2a6e3f38));
   std::memcpy(TranslateVirtual(0x80000000 + 0x1C), &value_to_write, sizeof(uint32_t));
@@ -1786,20 +1798,21 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t 
 
   alignment = rex::round_up(alignment, page_size_);
   uint32_t page_count = get_page_count(size, page_size_, page_size_shift_);
-  low_address = std::max(heap_base_, rex::align(low_address, alignment));
-  high_address = std::min(heap_base_ + (heap_size_ - 1), rex::align(high_address, alignment));
-  if (high_address < low_address) {
-    REXSYS_ERROR("BaseHeap::Alloc invalid requested range");
+  // Port 554 (memory_alloc_range_exact): the pages from one place (rex/system/alloc_range_rule.h); off, the old form.
+  static std::atomic<int8_t> range_exact_latch{0};
+  const bool range_exact =
+      ::rex::LatchedFlag(range_exact_latch, [] { return bool(REXCVAR_GET(memory_alloc_range_exact)); });
+  const memory::AllocRangePages range =
+      memory::AllocRangePagesOf(heap_base_, heap_size_, page_size_shift_, uint32_t(page_table_.size()), low_address,
+                                high_address, alignment, range_exact);
+  low_address = range.low_address;
+  high_address = range.high_address;
+  if (!range.ok) {
+    REXSYS_ERROR("BaseHeap::Alloc invalid requested {}", range.why ? range.why : "range");
     return false;
   }
-  uint32_t low_page_number = (low_address - heap_base_) >> page_size_shift_;
-  uint32_t high_page_number = (high_address - heap_base_) >> page_size_shift_;
-  low_page_number = std::min(uint32_t(page_table_.size()) - 1, low_page_number);
-  high_page_number = std::min(uint32_t(page_table_.size()) - 1, high_page_number);
-  if (high_page_number < low_page_number) {
-    REXSYS_ERROR("BaseHeap::Alloc invalid requested page range");
-    return false;
-  }
+  uint32_t low_page_number = range.low_page;
+  uint32_t high_page_number = range.high_page;
 
   uint32_t available_page_count = high_page_number - low_page_number + 1;
   if (!page_count || page_count > available_page_count) {

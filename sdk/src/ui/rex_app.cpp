@@ -80,6 +80,11 @@ extern "C" int RexSwitchEnsureForwarderNpdm(void);
 // (OnShutdown: the renderer stops its threads, waits for the GPU's queued work and saves its caches' last batch) on a
 // thread of its own, waited for at most 3 s, before the hard exit. The close is held until then (appletLockExit after
 // the config is read; Horizon still ends the process 15 s after the request). Off: the hard exit at once, as before.
+// Port 559 (me2a-nx): the entry XEX looked for in the game's file system too (a stand-in such as default.xex.lz4b).
+REXCVAR_DEFINE_BOOL(entry_xex_check_vfs, true, "Kernel",
+                    "At start, default.xex is found when the game's file system has it (an installer's stand-in, such as "
+                    "default.xex.lz4b, loads as the game reads it). false: only the plain file in game_data_root, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_switch_close_shutdown, false, "GPU",
                     "Switch: closing from HOME runs the app's shutdown (at most 3 s: GPU work finished, caches "
                     "saved) before the process ends")
@@ -371,7 +376,20 @@ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
     std::string host_tail{tail};
     std::replace(host_tail.begin(), host_tail.end(), '\\', '/');
     auto xex_host = paths.game_data_root / host_tail;
-    if (!std::filesystem::is_regular_file(xex_host)) {
+    // Port 559 (me2a-nx v1.0.2, JohnJames29/ME2A-NX's source of 2026-12-04): the game's file system answers too, as
+    // LoadXexImage below reads the image through it: an installer's stand-in (default.xex.lz4b, rex/filesystem/
+    // lz4_blocks.h) loads, but the host file alone was looked for and the start stopped here. entry_xex_check_vfs false:
+    // the host file only, as before.
+    std::error_code xex_ec;
+    bool found = std::filesystem::is_regular_file(xex_host, xex_ec);
+    if (!found && REXCVAR_GET(entry_xex_check_vfs) && runtime_ && runtime_->file_system()) {
+      found = runtime_->file_system()->ResolvePath(xex_image) != nullptr;
+      if (found) {
+        REXLOG_INFO("Entrypoint XEX {}: no {} on the host, the game's file system has it (a stand-in)", xex_image,
+                    xex_host.string());
+      }
+    }
+    if (!found) {
       auto msg = fmt::format("Entrypoint XEX not found: {}", xex_host.string());
       REXLOG_ERROR("{}", msg);
       rex::ShowSimpleMessageBox(rex::SimpleMessageBoxType::Error, msg);

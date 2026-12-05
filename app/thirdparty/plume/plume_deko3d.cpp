@@ -1616,7 +1616,8 @@ namespace plume {
         // need some), variants maybe more: 64 KB a warp (about 8 MB for the GPU's warps).
         // fable2-nx (2026-11-11): 128 KB; Fable 2's biggest mesh vertex shader (vs_C6F41EDC5FB1189C) needed 96,256
         // bytes and was not loaded ("needs 96256 bytes of scratch a warp, the queue has 65536").
-        qm.perWarpScratchMemorySize = 128u << 10;
+        // Port 558 (watchdogs-nx; Deko3DOptions::warpScratchKB, banjo_deko3d_warp_scratch_kb): 128 KB by default.
+        qm.perWarpScratchMemorySize = std::clamp<uint32_t>(g_deko3dOptions.warpScratchKB, 32u, 1024u) << 10;
         perWarpScratch = qm.perWarpScratchMemorySize;
         queue = dkQueueCreate(&qm);
         if (!queue) {
@@ -2846,10 +2847,22 @@ namespace plume {
             }
             // port 56 (mk9-nx, fastFirstCompile): one pass for a compile a drawing thread waits for.
             const bool fast = !job->async && job->drawWaits && g_deko3dOptions.fastFirstCompile;
-            uam::Result r = fast ? uam::compileFast(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str())
-                                 : uam::compile(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str());
-            if (fast)
-                g_deko3dStats.fastCompiles++;
+            uam::Result r;
+            // Port 558 (watchdogs-nx; Deko3DOptions::uamMaxGlslKB, 0 = no limit): a text that large refused, not compiled.
+            const uint64_t max_glsl = uint64_t(g_deko3dOptions.uamMaxGlslKB) << 10;
+            if (max_glsl && job->source->size() > max_glsl) {
+                static std::atomic<uint32_t> refused{0};
+                if (refused.fetch_add(1, std::memory_order_relaxed) < 16)
+                    logf("uam: a run-time compile of %zu bytes of GLSL refused (over %u KiB, banjo_deko3d_uam_max_glsl_kb): "
+                         "precompile it into the DKSH cache", job->source->size(), g_deko3dOptions.uamMaxGlslKB);
+                r.ok = false;
+                r.log = "refused: GLSL over banjo_deko3d_uam_max_glsl_kb";
+            } else {
+                r = fast ? uam::compileFast(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str())
+                         : uam::compile(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str());
+                if (fast)
+                    g_deko3dStats.fastCompiles++;
+            }
             g_deko3dStats.shaderCompileNs += armTicksToNs(armGetSystemTick()) - t0;
             g_deko3dStats.shaderCompiles++;
             // banjo-nx (2026-11-20, the user: at most backgroundCompileShare % of the core for every compile): this
@@ -3191,7 +3204,8 @@ namespace plume {
             if (uint64_t(programsOff) + 24 <= dksh.size())
                 memcpy(&scratch, dksh.data() + programsOff + 20, 4);
             if (scratch > perWarpScratch) {
-                logf("shader %s needs %u bytes of scratch a warp, the queue has %u: not loaded", what, scratch, perWarpScratch);
+                logf("shader %s needs %u bytes of scratch a warp, the queue has %u: not loaded (banjo_deko3d_warp_scratch_kb)",
+                     what, scratch, perWarpScratch);
                 return false;
             }
         }

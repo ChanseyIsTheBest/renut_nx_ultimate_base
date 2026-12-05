@@ -693,3 +693,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   before); `input_single_player` (off) makes every controller player 1.
 - Port 553: the game's achievements written to achievements/names.toml beside the unlock file (`achievements_names_file`, on),
   for PortZone (GitHub issue 2).
+- Ports 554-561 (from watchdogs-nx and me2a-nx): ranged allocations stay below their limit; the code generator's scans
+  indexed (the same code, 2.7x faster on Katamari); the XMA key's CRC through ACLE; a command buffer's first op
+  copies its shadow; deko3d clears new targets, its warp scratch and an optional GLSL size limit as keys;
+  default.xex found through the file system; L+R+D-pad menus can be turned off; zxcb_pack checked and --lz4.

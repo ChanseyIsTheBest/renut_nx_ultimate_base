@@ -67,6 +67,7 @@ namespace plume {
         // and time; the uam thread's rests between background compiles (backgroundCompileShare).
         std::atomic<uint64_t> compileWaits{0}, compileWaitNs{0}, compileBackgroundWaits{0}, backgroundRestNs{0};
         std::atomic<uint64_t> fastCompiles{0};  // port 56: the drawWaits compiles made with fastFirstCompile
+        std::atomic<uint64_t> discardClears{0};  // port 558: targets cleared by discardTexture (discardClears)
         std::atomic<uint64_t> compileBoosts{0}, compileBoostNs{0};
         std::atomic<uint64_t> imageBytes{0}, bufferBytes{0}, codeBytes{0}, commandBytes{0};
         std::atomic<uint64_t> descriptorWrites{0}, pipelineBinds{0}, stateBinds{0}, draws{0};
@@ -1430,6 +1431,19 @@ namespace plume {
         // shader's full compile), stored in the cache as it is. Background compiles stay full. mk9-nx: the fight intros'
         // compile waits ~2.5x shorter, GPU 10.00 against 10.05 ms a frame (no difference to see).
         bool fastFirstCompile = false;
+        // Port 558 (watchdogs-nx, 2026-12-03; banjo_deko3d_uam_max_glsl_kb): a run-time compile of a GLSL text over this
+        // many KiB is refused (the draw gets no pipeline, as for a failed compile; said, the first 16 times) instead of run:
+        // uam took over 1.5 GB for Watch Dogs' 600 KiB generic vertex shader and the process ran out of memory. 0: no
+        // limit (the default; such shaders are better precompiled into the DKSH cache on the PC).
+        uint32_t uamMaxGlslKB = 0;
+        // Port 558 (banjo_deko3d_warp_scratch_kb): each warp's scratch (local) memory in KiB, fixed when the queue is made;
+        // a shader that needs more is not loaded (said). 128 (Fable 2's biggest needed 94 KiB); Watch Dogs' 3D vertex
+        // shaders needed up to ~151 KiB (256). Clamped to 32-1024.
+        uint32_t warpScratchKB = 128;
+        // Port 558 (banjo_deko3d_discard_clears): discardTexture (a new render target, no defined content) clears it,
+        // colour to 0 and depth to 1 with stencil 0xFF (decompressed), instead of leaving the memory it was given as it
+        // was: Watch Dogs' and Far Cry 4's menus showed a reused target's old tiles as stripes on the console.
+        bool discardClears = false;
         // banjo-nx (2026-10-19, GPU): barriers recorded one after another with no work between them are one barrier
         // (the strongest wait and every invalidation of them), emitted right before the next command that does GPU
         // work: the same ordering, one drain instead of several.
