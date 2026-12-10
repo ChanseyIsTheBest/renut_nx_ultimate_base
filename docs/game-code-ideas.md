@@ -404,9 +404,31 @@ up by time (both builds play the same attract sequence), a thread's CPU a frame 
   the marks it was made cold for are not rare there.
 - The render thread's -17 % is the merged render-thread ports (670-708), not this batch.
 
-So the batch as built gives the game code nothing net: about 2 % less on the main thread, about 11 % more on the
-thread that runs the game's draw and job work. Batch 2 starts by finding which of the batch's parts cost there (builds
-with groups of ideas off, each against this build on the console), turning those off, and refilling them.
+So the batch as built gave the game code nothing net: about 2 % less on the main thread, about 11 % more on the
+thread that runs the game's draw and job work.
+
+**The fix (port 709, 2026-12-11; the user: "give up on batch 2 and try to fix this issue").** Two builds against
+the batch's (B), in one session, B C D D C B, two runs each: C = B with the closure growth off (ideas 98, 142,
+127), D = C with idea 70's card mark inline. sub_82746B70 is 16 KB in C (157 KB in B), the NRO 76 MB (93 MB).
+
+| Stretch | Build | Frame rate | Main XThread | XT@82225E10 | XT@8252F298 |
+|---|---|---|---|---|---|
+| Demo 1 (windows 14-18) | C vs B | +2.2 % | -2.2 % | -12.2 % | +1.4 % |
+| Demo 1 | D vs B | +3.1 % | -4.2 % | -14.1 % | -13.2 % |
+| Demo 2 (windows 23-25) | C vs B | +1.0 % | -5.1 % | -15.3 % | +2.5 % |
+| Demo 2 | D vs B | +1.7 % | -6.1 % | -17.9 % | -3.2 % |
+
+Each pair of runs agreed within about 1 %. Against the NRO before the batch (the first session's runs 1 and 4) D's
+main thread is 3-5 % lower a frame and XT@82225E10 4-8 % lower: with those four parts off, batch 1 is a gain. Port
+709 turns them off by default (their keys stay; docs/off-by-default.md section 18). Batch 2's work so far (ideas
+143-145) is set aside, untested, outside this repository.
+
+Port 709's build (the same code as D, byte for byte: post-codegen left all 1,872 generated files as C had them)
+on the PC: the verify run compared 555 million calls of 1,355 copies with the three known NaN-sign differences
+only; the poison run showed the guard's artifacts seen before and one new of the same kind, sub_82536F90's v31
+(its call back to itself, idea 136, goes through the hook in the original form, where a poison run fills the
+nested call's dead registers, and straight to the copy in the copy's; nothing is poisoned in a normal run).
+Ryujinx: 60 fps into the save menu, the picture right.
 
 ## What the other ports found (2026-12-09)
 

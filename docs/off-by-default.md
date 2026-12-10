@@ -503,6 +503,15 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `renut_kept_headers_prefetch` (port 708, A/B 580) | With renut_fast_prefetches_late, the kept texture slots' guest headers are still asked for at the fast path's start. | +1.68 %, balanced +0.53 %. |
 | `renut_ring_run_delta_lines` (port 708, A/B 584) | A ring run's next delta prefetched whole. | -0.10 %, +0.01 %: nothing. |
 
+## 18. Game-code batch 1's measured-slower parts (port 709)
+
+| Switch | What it does | Why it is off |
+|---|---|---|
+| `RENUT_LOCALIZE_HOT_MEMBER_FACTOR` (idea 98; 1 = off, 4 = on) | A callee at least a quarter as busy as its root may bring a call tree of up to four times the member cap into the root's closure. | With 142 and 127 it made the copies of Beautiful Katamari's draw / job thread 11 times bigger (sub_82746B70: 14 KB to 157 KB) and that thread 12-13 % slower a frame on the console; off, it came back 12-15 %. |
+| `RENUT_LOCALIZE_HOT_CLOSURE_FACTOR` (idea 142; 1 = off, 2 = on) | Such a callee may take a full closure past its budget, up to twice it. | As above. |
+| `RENUT_LOCALIZE_HOT_INLINE` (idea 127; 0 = off, 1 = on) | A member a counted run entered a million times is inlined at up to four call sites. | As above (nested, the copies multiplied). |
+| CMake `RENUT_CARD_MARK_OUTLINE` (idea 70, OFF; was `RENUT_CARD_MARK_COLD`, ON) | The copies' card mark called out of line and cold. | The call ran at nearly every flush (1.2 % of the main thread in it alone); inline, the threads that run game code took 2-3 % less a frame. |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false

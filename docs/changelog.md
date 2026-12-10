@@ -828,3 +828,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   the zero stream once a list, bigger texture memo and mesh object tables, the bound state reset in place, captures
   given back 128 at a time, the give-back read-only (520) now on, the fast path's early prefetches left to
   FillTextures; the inlining pass, part 2; 569, 575, 580 and 584 off (measured slower).
+- Port 709 (game-code batch 1's console fix): batch 1 made the thread that runs Beautiful Katamari's draw and job
+  work 12-13 % slower a frame; its closure growth (ideas 98, 142, 127) is off by default and idea 70's card mark
+  inline again (CMake RENUT_CARD_MARK_OUTLINE, OFF). On the console that thread then took 14-18 % less a frame than
+  with them, the main thread 4-6 % less, the frame rate +2-3 %; against the build before batch 1 the main thread
+  -3 to -5 % and that thread -4 to -8 %.
