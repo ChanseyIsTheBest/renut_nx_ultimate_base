@@ -786,3 +786,45 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   a delta chunk's one field from a table, the GPU profile's kept targets, the give-back list on its own line; one key
   for the seven keeps that came without one (renut_draw_round3_keeps); the measured-slower items off; pgr4-nx's own
   compare-and-swap card fix not taken (the base's port 655 already fixes it, for the Switch only).
+- Ports 663-669 (game-code batch 1: 100 small universal ideas for the game code, docs/game-code-ideas.md; every one
+  exact, keyed and tested, checked by the PC verify and poison runs): the whole-program liveness gains the CR fields,
+  CTR and XER's carry bit, a checked indirect-call assumption for every volatile register and precise imports, hooks
+  and traps; the machine copies take more callees (indirect calls, imports, pure hooks, MMIO, calls back into the
+  root, busy members inlined) and hand over, reload and write back only what can differ from the context and is read;
+  store-card runs reach across members, generated functions and the imports that cannot synchronise; promotions,
+  layout and the copy lists come from the PGO run and PC censuses. Each function a copy header emits is held to
+  24,000 inlined lines (2026-12-11: nested members inlined at every call site had made one copy 176,492 lines and
+  the Switch build hours long; `RENUT_LOCALIZE_INLINED_CAP`). On the console (2026-12-11, against the NRO before
+  the batch, ports 670-708 in): frame rate +1.3 %, the main thread -1 to +1 % a frame in the demos, but the
+  thread that runs the game's draw and job work +12 %: no net gain yet (docs/game-code-ideas.md).
+- Ports 670-689 (blacklight_reswitch, internally prototype-nx, read at 30548e2e; its changes to the base at port 390/391,
+  each behind a key, audited and hardened; provisional numbers): a plain dcbz clears the whole 128-byte line (with
+  tools/dcbz128.py for code generated before), an opt-in context copy across setjmp / longjmp (redundant here, off), simde_mm_vslo / vsro as
+  one table lookup on AArch64, zero-timeout waits that keep the open draw run, a bounded spin before a condition's
+  mutex, a prefetch of the dirty float constant groups, the stall watchdog's critical-section and last-release notes
+  (and a census of blocking waits, off), a retry and a libnx fallback when a helper thread cannot be made, optional
+  early physical blocks, boot marks on the card (off), a cached build timestamp, post_codegen step times, an NEON
+  vpkd3d128 type-2 pack for the copies (tools/pack2101010_neon.py), the `b target` thunks codegen missed
+  (tools/branch_thunks.py), a `replaced` option for localized.txt, a deko3d fence stall log. Off: the submit worker's
+  spin, the display sync's multi-refresh no-late-snap, `precise` vertex positions, early physical blocks, boot marks,
+  the wait census, uam's rectangle-list clip define. Not taken: LSFG frame generation, the game-specific D3D hooks and
+  device offsets, its defaults flips, merge_split_stores.py (see PEER_PORT_REPORT.md).
+- Ports 690-703 (Street12-NX v0.91.0's Source.zip, GPL-3.0, a rebase of FIFA Street on base b724b9f66: its general work,
+  taken as a peer round, every behaviour change on a key, the ones not exact or that could change another game's picture
+  off): a game's dispatch tables moved when they would run into another module's image (690), a game's other modules linked
+  into the NRO (691), every exact post-codegen step on a module's own image (692), a game file served from another host
+  file (693), controller pairing by console mode (694, off), the taps between two reads latched (695, off), the contained
+  fetch copies' phase key (696), the 30 fps present cadence (697, off), the frame limiter's spin hint (698, off), render
+  target blocks made ahead from the last peak (699, off), the game menu's shared fonts key (700), the PGO dump thread as a
+  libnx thread (701), the texture replacement's placement fixes (702), a failed hand-over draw-out kept pending (703, off).
+  Its suffix reuse of fetch copies, record heap cap, uam patches, DKSH cache items and many kernel / audio / heap items are
+  the base's already (ports 474, 521-525, 535, 570, 558...); its Direct3D layout for XDK 2.0.20764, hooks, glyph and prompt
+  system, locale, legal notice, tomls and installer are FIFA Street's own (see PEER_PORT_REPORT.md).
+- Ports 704-708 (pgr4-nx's fourth render-thread round, commits cfa5e566..cef59639, every change exact, measured on
+  the console by the balanced in-run A/B; PGR4's line bench 28.05 to ~25 ms busy a frame): the render thread's hot
+  code pinned in the A57's instruction cache (RENUT_PIN_HOT_CODE, OFF for now at the user's word;
+  tools/switch/renut_switch.ld planned by tools/switch/pin_plan.py, slots with a quarter's room, re-sized from a
+  game's own build before it is turned on); the A/B's set-index and order biases taken out (renut_ab_balance); the per-draw commands inline,
+  the zero stream once a list, bigger texture memo and mesh object tables, the bound state reset in place, captures
+  given back 128 at a time, the give-back read-only (520) now on, the fast path's early prefetches left to
+  FillTextures; the inlining pass, part 2; 569, 575, 580 and 584 off (measured slower).
