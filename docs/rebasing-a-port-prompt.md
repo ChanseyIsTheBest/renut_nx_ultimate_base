@@ -396,8 +396,9 @@ The work, in order
         0), by an A/B of render-thread ms and fps.
       - Dynamic resolution slow to follow a change of scene: banjo_renut_dynamic_down_s,
         banjo_renut_dynamic_down_to_room and banjo_renut_dynamic_average_weight (port 617; F3NX: 0.5, true, 0.15).
-      - A player build: input_lr_dpad_menus = false, input_lr_zl_ab_lap = false, and input_achievements_zl_zr_right =
-        true when the game has achievements (port 621).
+      - A player build: since port 715 input_lr_dpad_menus and input_lr_zl_ab_lap are false by default (only the game
+        menu's A+B+X+Y+L+R and L+R+ZR's controller applet open anything); input_achievements_zl_zr_right = true when
+        the game has achievements (port 621). A developer's toml sets the first two true for the SDK's windows.
       - A game whose disc dump needs its title update's executable: UserModule::SetXexConverter (port 622) can turn the
         disc's into it at load (F3NX's f3_tu3_convert.cpp is an example; the patch made from the player's own files).
       - The original project's own forms of these (FNV-NX's split, Bink read-ahead and scene-depth handoff, F3NX's):

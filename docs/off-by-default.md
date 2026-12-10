@@ -456,7 +456,7 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `RENUT_VERTEX_INPUTS_COLORS`, `RENUT_INTERPOLATOR_COLOR2_4` (defines, XenosRecomp and the host shaders; port 609, from kanelynch-nx; 0) | Vertex inputs COLOR2-7 and BINORMAL1 at locations 23-27 and 29-31; COLOR2-4 interpolators after TANGENT1 (the geometry shaders pass them on). | Each changes every shader's interface (every package and DKSH cache made again); the first shares its locations with MORPH, POSITION5_7, NORMAL2 and POSITION5_6 (a compile error). A port whose DXC errors name those inputs turns them on. |
 | `f3_resolve_lock_readback` (port 618, from f3-nx; false) | A CPU lock of a 32-bit 2D texture a resolve has written reads the resolved image back into guest memory first (Fallout 3's save thumbnails: noise without it). | F3NX saw objects float after autosaves with an early form, and each such lock waits for the GPU. A port whose saved pictures (thumbnails, photos) show noise turns it on and checks the picture and the game around the save. |
 | `fnv_deko3d_split_draws` (port 619, from FNV-NX by way of f3-nx; 0) | A deko3d command list of that many draws (at least 64) split as a long frame is, so the GPU starts on a heavy frame's first part. | Each split costs a submission and the next slot's wait (F3NX keeps 0); with banjo_deko3d_kick_submit on, a limit over 200 is never reached. For a port whose console profile shows the render thread and the GPU taking turns, by an A/B. |
-| `input_achievements_zl_zr_right` (port 621, from f3-nx; false), `input_lr_zl_ab_lap` (true) | ZL+ZR+Right opens the achievements list; false for the second sends L+R+ZL to the game instead of the GPU A/B lap. | Player-build choices: a game may use those buttons. A port that turns input_lr_dpad_menus off for its players sets these with it. |
+| `input_achievements_zl_zr_right` (port 621, from f3-nx; false), `input_lr_zl_ab_lap` (false since port 715) | ZL+ZR+Right opens the achievements list; the second, L+R+ZL's GPU A/B lap (a development tool). | Player-build choices: a game may use those buttons. A port that turns input_lr_dpad_menus off for its players sets these with it. |
 | `RENUT_GLSL_TEMPS_DECL_ONLY` (env, tools/deko3d_glsl.py; port 596; unset) | The kill switch of port 596: every `uint _N = expr;` temporary resolved by its declaration, as before. | Off is the fix; on only to compare a package with the old converter's. |
 | `RENUT_TRANSCENDENTAL_BITS` (env, XenosRecomp; port 590, from upstream ReXGlue SDK v0.13.0; unset) | The results of EXP, LOG, LOGC, RCP*, RSQ* and SQRT rounded to N mantissa bits (upstream: 21), as the Xenos is thought to give them. | The Xenos' precision is not known; on, most shaders change (Katamari: 90 of 195), so a port's package and DKSH cache are made again. A port whose picture differs around such results makes its package with it and compares. |
 
@@ -511,6 +511,23 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `RENUT_LOCALIZE_HOT_CLOSURE_FACTOR` (idea 142; 1 = off, 2 = on) | Such a callee may take a full closure past its budget, up to twice it. | As above. |
 | `RENUT_LOCALIZE_HOT_INLINE` (idea 127; 0 = off, 1 = on) | A member a counted run entered a million times is inlined at up to four call sites. | As above (nested, the copies multiplied). |
 | CMake `RENUT_CARD_MARK_OUTLINE` (idea 70, OFF; was `RENUT_CARD_MARK_COLD`, ON) | The copies' card mark called out of line and cold. | The call ran at nearly every flush (1.2 % of the main thread in it alone); inline, the threads that run game code took 2-3 % less a frame. |
+
+## 19. pgr4-nx's hand-off 5 (ports 710-714): the keys off
+
+| Key | What it does | Why it is off |
+|---|---|---|
+| `renut_marks_learn` (port 710, A/B 593; on in pgr4-nx) | A chunk the marks' sparse check finds changed with no mark is compared at every delta from then on, so the marked compare stays on. | As port 594's own learning (`ssasr_renut_host50_learn_chunks` 0): a newly learned chunk can be a few deltas behind until the check finds it. A game's known unmarked chunks go in `ssasr_renut_host50_always_compare` (exact from the start; PGR4: "0x2F80"). |
+| `renut_next_delta_prefetch` (port 710, A/B 601) | The next draw's delta buffer fetched for writing at a draw's end. | No gain (+0.001 ms). |
+| `renut_groups_uncompared` (port 711, A/B 597) | Constant groups taken uncompared. | The render thread +1.1 %. |
+| `renut_capture_reuse_older` (port 712, A/B 604 / 605; 0) | The pool's captures taken 512 (128) before the free list's end. | +0.33 / +0.18 ms: the newest captures are still in the shared L2. Do not try. |
+| `renut_setter_device_cached` (port 712, A/B 612) | DeviceAt from the setter line. | No gain. |
+
+## 20. The SDK's developer windows on L+R and the D-pad (port 715)
+
+| Key | What it does | Why it is off |
+|---|---|---|
+| `input_lr_dpad_menus` (port 560; false since port 715) | L+R with a D-pad direction opens the SDK's developer windows: the debug overlay, the settings, the log, the achievements. | The user, 2026-12-11: "make sure your extra dev menus with L+R and D-pad are turned off by default with only the L+R+A+B+X+Y menu accessible by default". A developer's toml turns it on. |
+| `input_lr_zl_ab_lap` (port 621; false since port 715) | L+R+ZL starts the GPU A/B test lap. | The same: a development tool. |
 
 ## Keeping this page
 

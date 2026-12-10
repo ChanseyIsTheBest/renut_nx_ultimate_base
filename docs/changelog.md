@@ -833,3 +833,16 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   inline again (CMake RENUT_CARD_MARK_OUTLINE, OFF). On the console that thread then took 14-18 % less a frame than
   with them, the main thread 4-6 % less, the frame rate +2-3 %; against the build before batch 1 the main thread
   -3 to -5 % and that thread -4 to -8 %.
+- Ports 710-714 (pgr4-nx's hand-off 5, commits cef59639..8487ca7c, every change exact, measured on the console by
+  the balanced in-run A/B; PGR4's main thread host code ~11.2 -> ~7.5 ms a frame, core 3's host threads -30 %): the
+  per-draw and per-setter switches gathered on hot lines (606, 609-611), the setters' headers asked for a call ahead
+  (598), marked chunks taken blind (596), SetTexture's words as one group (607), the delta buffer not prefetched
+  (594), acquire loads made plain; core 3: the stage's peek lead (599, 603) and texture prefetch (602), and the XMO
+  (Opus) PCM store in sdk/src/audio/xma_context.cpp (decoded packets kept: any XMO title); 593's learning of
+  unmarked chunks merged off (port 594's rule; ssasr_renut_host50_always_compare names a game's), 597, 601, 604/605
+  and 612 off (no gain); the A/B lines' main and stage thread figures; BANJO_SWITCH_DIAG_CENSUS_RENDERER.
+  Here: built for the Switch and the PC (pgr4-nx had built the Switch only); the PC run with the fast draws' verify
+  94,261 draws checked, 0 differ; Ryujinx with the deltas', fast draws' and XMO store's verifies on: 60 fps, the
+  delta layout guard's every change marked, the fast draws' pipeline-cache lines as in earlier verify runs.
+- Port 715: the SDK's developer windows on L+R and the D-pad, and L+R+ZL's GPU A/B lap, off by default (the user):
+  a player opens only the game menu (A+B+X+Y+L+R) and, on L+R+ZR, the system's controller applet.
