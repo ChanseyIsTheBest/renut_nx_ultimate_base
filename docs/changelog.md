@@ -846,3 +846,6 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   delta layout guard's every change marked, the fast draws' pipeline-cache lines as in earlier verify runs.
 - Port 715: the SDK's developer windows on L+R and the D-pad, and L+R+ZL's GPU A/B lap, off by default (the user):
   a player opens only the game menu (A+B+X+Y+L+R) and, on L+R+ZR, the system's controller applet.
+- Port 716: the porting and rebasing prompts make game-code batch 1's per-game data (the counted run, the
+  promotions refill and no-cache list, the lists from a console PGO run) and keep Katamari's out;
+  tools/indirect_promotions.py --merge; tools/ult_port_sync.py skips Katamari's census lists.
