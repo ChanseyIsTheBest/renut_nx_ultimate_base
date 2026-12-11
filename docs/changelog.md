@@ -856,3 +856,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   key (on) where there is something to switch. LSFG, FSR 1, BOLT and FNV's own file and menu work left out.
 - Port 723: docs/xdk-versions.md, the page the porting prompt points at: the XDK build of 35 ported games and the
   XDK library functions our ports have hand-written natives for, by build.
+- Ports 724-727 (upstream ReXGlue v0.14.0, audited): a physical heap's release, decommit and protect under one
+  hold of the locks (no failed allocation between them); XamTaskSchedule's real task handle and its close;
+  paths through the longest matching mount and link; on the Switch the suspend semaphore posted only for a
+  thread that waits on it. Each behind its key, on. Its GPU fixes are in the emulated renderer; two of them
+  name gaps in Renut (MIN/MAX blend factors, vertex fetches past a buffer), recorded, not ported yet.
