@@ -538,6 +538,12 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `renut_fxaa_copy` 4, `renut_fsr_masked` | The masked forms: slower (FXAA 2.40 ms, FSR 5.07) |
 | `renut_diag_bench_cycle` ("") | A console A/B tool |
 
+## 22. ds2-nx 0.0.6 / 0.0.7 (port 735)
+
+| Key | Why off |
+|---|---|
+| `xam_region_from_language` | A console's region is its hardware's; a game may change more than its text by region (50 Hz modes). Dark Souls II turns it on |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false

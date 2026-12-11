@@ -869,3 +869,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   user and naga), the port's own folder after it; the web installer writes it there.
 - Port 733: the shared cache under sdmc:/config/lsfg/Cache/Deko3D/{Performance,Quality} (naga's layout: Cemu-nx
   keeps the Switch 2 shaders beside it in Cache/Drako3D); the web installer writes there.
+- Ports 734-735 (ds2-nx 0.0.6 / 0.0.7): an after-frame hook on the audio worker and a guest-wait observer for a
+  port's own audio fixes (ds2-nx's FMOD crackle fix uses them), and the game region from the chosen language (off).
