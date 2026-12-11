@@ -865,3 +865,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   upscaling rows; uam's packed half precision (patch 15); a multisampled resolve straight into a cube face; LSFG
   frame generation (off by default; its cache made by the web installer from the player's own Lossless.dll) and
   the frame cap in steps of 5. Every new choice is in the game menu, in the twelve languages.
+- Port 732: LSFG's shader cache read from sdmc:/config/lsfg first (one copy for every port and emulator; the
+  user and naga), the port's own folder after it; the web installer writes it there.

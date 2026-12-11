@@ -2,7 +2,8 @@
 // user menu through button combination"): blacklight_reswitch's lsfg_present.cpp (lemasterxar5, GPL-3.0), its
 // keys named renut_lsfg_*, its files under the port's folder, lsfg (the base). Its own notes follow.
 // prototype-nx (2026-12-05): frame generation at Renut's present, over lsfg-deko3d (thirdparty/lsfg-deko3d,
-// GPL-3.0-or-later) with the user's own shader cache prepared by the web installer (<the port's folder>/lsfg/Cache/...).
+// GPL-3.0-or-later) with the user's own shader cache prepared by the web installer (sdmc:/config/lsfg/Cache/..., shared by
+// every port and emulator: port 732; the port's own lsfg/Cache as the fallback).
 // The generator follows colosia-nx's FrameGen (refs/colosia-nx/.../deko3d/lsfg.cpp, after Cemu-nx 1.3.3's
 // DKFrameGenerator): the history and generated images are its own RGBA8 images; the real picture is blitted from the
 // swap image into the history image of the phase, the chain's dispatches run, and each generated frame is blitted into
@@ -65,6 +66,15 @@ REXCVAR_DEFINE_INT32(renut_lsfg_dump, 0, "Renut",
                      "LSFG check: this many dumps (from 2 minutes on, one every 10 s) of the previous real, the generated and the new real "
                      "picture into the port's folder, lsfgdump (raw RGBA, w and h first)")
     .range(0, 10);
+// Port 732 (the user, 2026-12-11: "me and naga want to make sdmc:config/lsfg/ the default folder so you dont need
+// multiple copies for ports / emus"): the shader cache is read from this folder first (<folder>/Cache/Performance and
+// /Quality, one copy for every port and emulator that runs LSFG), then from the port's own folder (<the NRO's folder>/
+// lsfg/Cache/..., where the installer put it before). "": the port's own folder only.
+REXCVAR_DEFINE_STRING(renut_lsfg_folder, "sdmc:/config/lsfg", "Renut",
+                      "LSFG's shared folder: its shader cache is read from <folder>/Cache/Performance and /Quality "
+                      "first (one copy for every port and emulator), then from the port's own lsfg/Cache. \"\": the "
+                      "port's own folder only")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(renut_lsfg_max_height, 720, "Renut",
                      "The generator works at the output size up to this many lines (docked 1080p: 1280x720, blitted)")
     .range(360, 1080);
@@ -96,8 +106,18 @@ constexpr uint32_t kSlices = 4, kSliceSize = 256 * 1024;  // command memory: one
 std::string PortFolder() {
   return rex::filesystem::GetExecutableFolder().generic_string();
 }
-std::string CacheDirectory(bool performance) {
-  return PortFolder() + (performance ? "/lsfg/Cache/Performance" : "/lsfg/Cache/Quality");
+// Port 732: the folders the cache is read from, in order: renut_lsfg_folder's (sdmc:/config/lsfg by default), then
+// the port's own.
+std::vector<std::string> CacheDirectories(bool performance) {
+  const char *sub = performance ? "/Cache/Performance" : "/Cache/Quality";
+  std::vector<std::string> dirs;
+  std::string shared = REXCVAR_GET(renut_lsfg_folder);
+  while (!shared.empty() && (shared.back() == '/' || shared.back() == '\\'))
+    shared.pop_back();
+  if (!shared.empty())
+    dirs.push_back(shared + sub);
+  dirs.push_back(PortFolder() + "/lsfg" + sub);
+  return dirs;
 }
 
 [[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
@@ -179,9 +199,22 @@ class FrameGen {
     config_.flow_numerator = 1;
     config_.flow_denominator = flow >= 3 ? 4u : flow >= 2 ? 2u : 1u;
 
-    if (const auto code = ::lsfg::cache::read(CacheDirectory(performance).c_str(), cache_); !::lsfg::succeeded(code))
+    // Port 732: the shared folder first, then the port's own; the first that reads.
+    auto code = ::lsfg::ErrorCode{};
+    std::string tried;
+    bool read = false;
+    for (const std::string &dir : CacheDirectories(performance)) {
+      code = ::lsfg::cache::read(dir.c_str(), cache_);
+      if (::lsfg::succeeded(code)) {
+        REXLOG_INFO("[lsfg] shader cache from {}", dir);
+        read = true;
+        break;
+      }
+      tried += (tried.empty() ? "" : ", ") + dir;
+    }
+    if (!read)
       Fail("shader cache not readable (" + Name(code) + "): prepare it from your own Lossless.dll into "
-           "<the port's folder>/lsfg/Cache (the web installer does it)");
+           "sdmc:/config/lsfg/Cache (the web installer does it; tried " + tried + ")");
     if (const auto code = graph::build(config_, cache_.graph); !::lsfg::succeeded(code))
       Fail("no chain for this configuration (" + Name(code) + ")");
     ::lsfg::cache::describe(cache_.header, cache_.graph);
