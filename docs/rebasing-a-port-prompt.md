@@ -448,6 +448,13 @@ The work, in order
    differences, counts showing it was reached; a guard build with banjo_hot_poison_dead on). The original project's
    hand-written natives are grafted only where the base's machine copies do not already cover them, each checked
    against the generated code.
+   - Short of the target frame rate on the console: when a console test shows the game below its target frame rate,
+     write new hand-written natives too (the grafted ones count), from that console profile and past optimising-
+     functions.md's gate, for the hot functions of the game thread that limits the frame, until at least 10 % of that
+     thread's CPU time on the console is in native functions: `python tools\profile_by_thread.py PROFILE ELF`, that
+     thread's samples in the hand-written natives (hand.txt's functions) against all of its samples. Each one verified
+     as above and kept only after a console A/B; measure the share again from a new console profile after each batch.
+     (The user, 2026-12-11.)
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
      files, each optional: without one its ideas change nothing). Make each from this game's own runs:
      - The counted run: a PC run of the scenes this port measures with `--banjo_hot_count=true`, then

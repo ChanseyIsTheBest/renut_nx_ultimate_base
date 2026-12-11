@@ -871,3 +871,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   keeps the Switch 2 shaders beside it in Cache/Drako3D); the web installer writes there.
 - Ports 734-735 (ds2-nx 0.0.6 / 0.0.7): an after-frame hook on the audio worker and a guest-wait observer for a
   port's own audio fixes (ds2-nx's FMOD crackle fix uses them), and the game region from the chosen language (off).
+- Port 736: the porting and rebasing prompts: a game below its target frame rate on the console gets hand-written
+  natives until at least 10 % of its limiting game thread's console CPU time is in them.

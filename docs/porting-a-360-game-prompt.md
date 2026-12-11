@@ -217,6 +217,12 @@ The work, in order
    - Hand-write a function only from console profile data, past the guide's gate, with the evidence recorded in hand.txt.
      A PC or Ryujinx profile never qualifies, however clear it looks, so expect no hand-written natives until I send a
      console profile.
+   - Short of the target frame rate on the console: when a console test shows the game below its target frame rate,
+     hand-written natives are no longer optional. Write them, from that console profile and past the guide's gate, for
+     the hot functions of the game thread that limits the frame, until at least 10 % of that thread's CPU time on the
+     console is in native functions: `python tools/profile_by_thread.py PROFILE ELF`, that thread's samples in the
+     hand-written natives (hand.txt's functions) against all of its samples. Each one verified as below and kept only
+     after a console A/B; measure the share again from a new console profile after each batch. (The user, 2026-12-11.)
    Verify each against the generated code before it is on (tools/run_pc_verify.ps1: 0 differences, with the counts showing
    it was reached; a guard build with banjo_hot_poison_dead on shows a wrong liveness claim the guard cannot see).
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
