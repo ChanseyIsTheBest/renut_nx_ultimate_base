@@ -4,7 +4,7 @@
 // lsfg-deko3d + SPIRV-Cross + uam built to WebAssembly, GPL-3.0) as its installer runs it in the browser, but in an empty
 // Node VM context (no require, no process, no file system, no network): this script hands it the DLL's bytes and writes
 // the files it returns. Neither the bundle, the DLL nor the cache belongs in this repository; the cache is the player's.
-//   node tools/lsfg_prepare.mjs <lsfgprep-bundle.js> <Lossless.dll> <OUT>    (then copy OUT to sdmc:/switch/<port>/lsfg/Cache)
+//   node tools/lsfg_prepare.mjs <lsfgprep-bundle.js> <Lossless.dll> <OUT>    (then copy OUT to sdmc:/config/lsfg/Cache/Deko3D: the base's ports 732-733)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';

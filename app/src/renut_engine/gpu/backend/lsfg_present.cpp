@@ -2,7 +2,7 @@
 // user menu through button combination"): blacklight_reswitch's lsfg_present.cpp (lemasterxar5, GPL-3.0), its
 // keys named renut_lsfg_*, its files under the port's folder, lsfg (the base). Its own notes follow.
 // prototype-nx (2026-12-05): frame generation at Renut's present, over lsfg-deko3d (thirdparty/lsfg-deko3d,
-// GPL-3.0-or-later) with the user's own shader cache prepared by the web installer (sdmc:/config/lsfg/Cache/..., shared by
+// GPL-3.0-or-later) with the user's own shader cache prepared by the web installer (sdmc:/config/lsfg/Cache/Deko3D/..., shared by
 // every port and emulator: port 732; the port's own lsfg/Cache as the fallback).
 // The generator follows colosia-nx's FrameGen (refs/colosia-nx/.../deko3d/lsfg.cpp, after Cemu-nx 1.3.3's
 // DKFrameGenerator): the history and generated images are its own RGBA8 images; the real picture is blitted from the
@@ -70,8 +70,11 @@ REXCVAR_DEFINE_INT32(renut_lsfg_dump, 0, "Renut",
 // multiple copies for ports / emus"): the shader cache is read from this folder first (<folder>/Cache/Performance and
 // /Quality, one copy for every port and emulator that runs LSFG), then from the port's own folder (<the NRO's folder>/
 // lsfg/Cache/..., where the installer put it before). "": the port's own folder only.
+// Port 733 (naga's layout, the user's message: "keep the Cache level. Just add Deko3D under it, like Cemu-nx does"):
+// the shared folder holds <folder>/Lossless.dll and <folder>/Cache/Deko3D/{Performance,Quality}; Cemu-nx keeps the
+// Switch 2 shaders in Cache/Drako3D: different code that the loader cannot tell apart, so each in a folder of its own.
 REXCVAR_DEFINE_STRING(renut_lsfg_folder, "sdmc:/config/lsfg", "Renut",
-                      "LSFG's shared folder: its shader cache is read from <folder>/Cache/Performance and /Quality "
+                      "LSFG's shared folder: its shader cache is read from <folder>/Cache/Deko3D/Performance and /Quality "
                       "first (one copy for every port and emulator), then from the port's own lsfg/Cache. \"\": the "
                       "port's own folder only")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -109,14 +112,14 @@ std::string PortFolder() {
 // Port 732: the folders the cache is read from, in order: renut_lsfg_folder's (sdmc:/config/lsfg by default), then
 // the port's own.
 std::vector<std::string> CacheDirectories(bool performance) {
-  const char *sub = performance ? "/Cache/Performance" : "/Cache/Quality";
+  const char *mode = performance ? "/Performance" : "/Quality";
   std::vector<std::string> dirs;
   std::string shared = REXCVAR_GET(renut_lsfg_folder);
   while (!shared.empty() && (shared.back() == '/' || shared.back() == '\\'))
     shared.pop_back();
   if (!shared.empty())
-    dirs.push_back(shared + sub);
-  dirs.push_back(PortFolder() + "/lsfg" + sub);
+    dirs.push_back(shared + "/Cache/Deko3D" + mode);  // port 733: the Switch's (deko3d) shaders, beside Drako3D's
+  dirs.push_back(PortFolder() + "/lsfg/Cache" + mode);
   return dirs;
 }
 
@@ -214,7 +217,7 @@ class FrameGen {
     }
     if (!read)
       Fail("shader cache not readable (" + Name(code) + "): prepare it from your own Lossless.dll into "
-           "sdmc:/config/lsfg/Cache (the web installer does it; tried " + tried + ")");
+           "sdmc:/config/lsfg/Cache/Deko3D (the web installer does it; tried " + tried + ")");
     if (const auto code = graph::build(config_, cache_.graph); !::lsfg::succeeded(code))
       Fail("no chain for this configuration (" + Name(code) + ")");
     ::lsfg::cache::describe(cache_.header, cache_.graph);

@@ -867,3 +867,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   the frame cap in steps of 5. Every new choice is in the game menu, in the twelve languages.
 - Port 732: LSFG's shader cache read from sdmc:/config/lsfg first (one copy for every port and emulator; the
   user and naga), the port's own folder after it; the web installer writes it there.
+- Port 733: the shared cache under sdmc:/config/lsfg/Cache/Deko3D/{Performance,Quality} (naga's layout: Cemu-nx
+  keeps the Switch 2 shaders beside it in Cache/Drako3D); the web installer writes there.

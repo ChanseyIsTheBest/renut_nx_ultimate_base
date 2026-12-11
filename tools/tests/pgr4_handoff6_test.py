@@ -31,12 +31,13 @@ for rel in code_files:
     check('sdmc:/switch/pgr4-nx' not in code, f'{rel}: pgr4-nx\'s SD folder in code')
 
 lsfg = read('app/src/renut_engine/gpu/backend/lsfg_present.cpp')
-check('GetExecutableFolder()' in lsfg and 'dirs.push_back(PortFolder() + "/lsfg" + sub);' in lsfg,
+check('GetExecutableFolder()' in lsfg and 'dirs.push_back(PortFolder() + "/lsfg/Cache" + mode);' in lsfg,
       '731: the port\'s own lsfg/Cache, the fallback')
 # Port 732: sdmc:/config/lsfg first (one copy for every port and emulator), the port's own folder after it.
 check(re.search(r'REXCVAR_DEFINE_STRING\(renut_lsfg_folder, "sdmc:/config/lsfg", "Renut"', lsfg), '732: the shared folder key')
 cd = lsfg[lsfg.find('std::vector<std::string> CacheDirectories('):]
-check(cd.find('dirs.push_back(shared + sub);') < cd.find('dirs.push_back(PortFolder()'), '732: the shared folder first')
+check(0 < cd.find('dirs.push_back(shared + "/Cache/Deko3D" + mode);') < cd.find('dirs.push_back(PortFolder()'),
+      '732-733: the shared folder\'s Cache/Deko3D first')
 check('for (const std::string &dir : CacheDirectories(performance))' in lsfg, '732: each folder tried')
 check(re.search(r'REXCVAR_DEFINE_INT32\(renut_lsfg_mode, 0, "Renut"', lsfg), '731: renut_lsfg_mode, off, group Renut')
 check('"[lsfg] unavailable: {} (real frames only)"' in lsfg, '731: no cache: real frames only')
@@ -84,11 +85,12 @@ if os.path.exists(inst):
         for bad in ('Lossless.dll', 'lsfg/Lossless.dll', 'lsfg/Cache/Performance/../x', 'game_root/default.xex',
                     'lsfg/Cache/Other/x.dksh'):
             check(not rx.search(bad), f'installer: {bad} accepted')
-    check('await zip.addBytes(`config/${f.path}`, f.data);' in js, '732: the installer writes the cache to config/lsfg')
+    check("await zip.addBytes(`config/lsfg/Cache/Deko3D/${f.path.slice('lsfg/Cache/'.length)}`, f.data);" in js,
+          '733: the installer writes the cache to config/lsfg/Cache/Deko3D')
 
 if FAILS:
     print('FAIL')
     for f in FAILS:
         print('  ' + f)
     sys.exit(1)
-print('OK: ports 728-732 (pgr4-nx hand-off 6, the shared LSFG folder)')
+print('OK: ports 728-733 (pgr4-nx hand-off 6, the shared LSFG folder)')
