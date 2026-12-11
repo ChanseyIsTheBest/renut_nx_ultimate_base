@@ -854,3 +854,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   window notice on deko3d; dynamic resolution starts again after it was off and at a change of mode; one barrier
   before a resolve's host mip copies; STFS read guards; the DKSH variant tool keys GLSL by its bytes. Each with its
   key (on) where there is something to switch. LSFG, FSR 1, BOLT and FNV's own file and menu work left out.
+- Port 723: docs/xdk-versions.md, the page the porting prompt points at: the XDK build of 35 ported games and the
+  XDK library functions our ports have hand-written natives for, by build.
