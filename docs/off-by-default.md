@@ -529,6 +529,15 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `input_lr_dpad_menus` (port 560; false since port 715) | L+R with a D-pad direction opens the SDK's developer windows: the debug overlay, the settings, the log, the achievements. | The user, 2026-12-11: "make sure your extra dev menus with L+R and D-pad are turned off by default with only the L+R+A+B+X+Y menu accessible by default". A developer's toml turns it on. |
 | `input_lr_zl_ab_lap` (port 621; false since port 715) | L+R+ZL starts the GPU A/B test lap. | The same: a development tool. |
 
+## 21. pgr4-nx's hand-off 6 (ports 728-731): the keys off
+
+| Key | Why off |
+|---|---|
+| `renut_lsfg_mode` (0) | Frame generation is the player's choice (the menu's row) and needs their own shader cache; not exact (generated frames) |
+| `renut_fxaa_fused`, `renut_smaa_fused` | The AA folded into the upscale: slower on the console (pgr4-nx) |
+| `renut_fxaa_copy` 4, `renut_fsr_masked` | The masked forms: slower (FXAA 2.40 ms, FSR 5.07) |
+| `renut_diag_bench_cycle` ("") | A console A/B tool |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false

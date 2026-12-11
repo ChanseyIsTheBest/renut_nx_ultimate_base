@@ -861,3 +861,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   paths through the longest matching mount and link; on the Switch the suspend semaphore posted only for a
   thread that waits on it. Each behind its key, on. Its GPU fixes are in the emulated renderer; two of them
   name gaps in Renut (MIN/MAX blend factors, vertex fetches past a buffer), recorded, not ported yet.
+- Ports 728-731 (pgr4-nx's hand-off 6): FXAA and FSR 1 (Full and Lite) with the game menu's anti-aliasing and
+  upscaling rows; uam's packed half precision (patch 15); a multisampled resolve straight into a cube face; LSFG
+  frame generation (off by default; its cache made by the web installer from the player's own Lossless.dll) and
+  the frame cap in steps of 5. Every new choice is in the game menu, in the twelve languages.
