@@ -849,3 +849,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 716: the porting and rebasing prompts make game-code batch 1's per-game data (the counted run, the
   promotions refill and no-cache list, the lists from a console PGO run) and keep Katamari's out;
   tools/indirect_promotions.py --merge; tools/ult_port_sync.py skips Katamari's census lists.
+- Ports 717-722 (FNV-NX v1.1, CypherNoodle/FNV-NX 6b932cf, audited and hardened): the game no longer freezes for
+  good when the Switch keyboard opens (no presents while the applet has the display); no swap chain rebuild for a
+  window notice on deko3d; dynamic resolution starts again after it was off and at a change of mode; one barrier
+  before a resolve's host mip copies; STFS read guards; the DKSH variant tool keys GLSL by its bytes. Each with its
+  key (on) where there is something to switch. LSFG, FSR 1, BOLT and FNV's own file and menu work left out.
