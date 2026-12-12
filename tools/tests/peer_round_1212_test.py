@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ports 740 and 742-748 (N_PLUS-NX, blacklight_reswitch 1.2.1, Project G.E.C.K.; 2026-12-12): the tools' parts by running
+"""Ports 740, 742-748 and 750-752 (N_PLUS-NX, blacklight_reswitch 1.2.1, Project G.E.C.K.; 2026-12-12): the tools' parts by running
 them, the rest by the rules their sources must keep. Port 739 has localize_tailcall_r1_test.py, port 741
 frame_cap_grid_test.cpp.
   python tools/tests/peer_round_1212_test.py
@@ -36,7 +36,7 @@ check('if (!p.vs || !p.ps[0]) {' in ui and not re.search(r'if \(!p\.vs\) \{\s*p\
 lsfg = read('app', 'src', 'renut_engine', 'gpu', 'backend', 'lsfg_present.cpp')
 keys = read('app', 'src', 'katamari_keys.cpp')
 planned = lsfg[lsfg.index('uint32_t Planned('):lsfg.index('bool Active()')]
-check(planned.count('g_renut_lsfg_hold_fps.store(0') == planned.count('return 0;') == 2, '742: a way out keeps the hold')
+check(planned.count('g_renut_lsfg_hold_fps.store(0') == planned.count('return 0;') == 3, '742: a way out keeps the hold')
 check('const bool held = hold_ns > 0 && st.gen != nullptr;' in lsfg, '742: held without a generator')
 check('held > 0 && (fps <= 0 || fps > held)' in keys, '742: a lower cap must stay')
 
@@ -100,6 +100,31 @@ check(len(table) > 250 and all(v['xdk'] == '2.0.6274' and re.fullmatch(r'[0-9a-f
 check('if (!root_file || root_file->type() != XObject::Type::File) {' in
       read('sdk', 'src', 'kernel', 'xboxkrnl', 'xboxkrnl_io.cpp'), '748: the folder handle')
 check('kLastChunkBytes == 48' in read('app', 'src', 'renut_engine', 'gpu', 'guest', 'command_buffers.cpp'), '748: 48')
+
+# 750: the queue's compute jobs, and LSFG only with swap images that are not compressed.
+dk = read('app', 'thirdparty', 'plume', 'plume_deko3d.cpp')
+opt = read('app', 'src', 'renut_engine', 'gpu', 'banjo_renut_deko3d.cpp')
+check('qm.maxConcurrentComputeJobs = std::clamp<uint32_t>(g_deko3dOptions.maxComputeJobs, 128u, 4096u);' in dk and
+      'REXCVAR_DEFINE_INT32(renut_lsfg_compute_jobs, 512,' in opt and 'options.maxComputeJobs = ' in opt, '750: the jobs')
+check('if (plume::Deko3DGetOptions().swapchainCompression) {' in planned, '750: compressed swap images')
+check('mode_now == 1 ? 30 : mode_now == 2 ? 25 : mode_now == 3 ? 20 : 0' in lsfg, '750: 30 x2 held by the limiter')
+
+# 751: the answer's bit is no other's, it is in every kept key, and no other discard is left.
+pipe = read('app', 'src', 'renut_engine', 'gpu', 'render', 'pipeline.cpp')
+check('kEarlyDepthWord = 34, kEarlyDepthWordBit = 0x20u' in draw and 'key.sasrt_words[34] & 0x20u' in pipe, '751: the bit')
+used = 0
+for m in re.finditer(r's\.w\[34\] \|= (\d+)u;', draw):
+    used |= int(m.group(1))
+check(used and not used & 0x20, '751: the bit is another answer\'s too (%x)' % used)
+check(draw.count('u32(early_depth) << 30') == 1 and
+      'u32((key.sasrt_words[kEarlyDepthWord] & kEarlyDepthWordBit) != 0) << 30' in draw, '751: misc in both paths')
+rule = pipe[pipe.index('bool early_listed ='):pipe.index('if (key.pixel_shader && banjo::renut_gpu::EarlyZOn()')]
+check(all(x in rule for x in ('key.alpha_func == 8', '!key.blend_skip', '!key.alpha_to_coverage', 'VsKillAndOn()')),
+      '751: another discard')
+
+# 752: off, and only where a whole plain resolve is made.
+check('REXCVAR_DEFINE_BOOL(renut_ms_resolve_draw, false,' in draw and
+      'MsResolveDrawOn() && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 &&' in draw, '752: the rule')
 
 print('peer_round_1212_test:', 'PASS' if not bad else 'FAIL: ' + '; '.join(bad))
 sys.exit(1 if bad else 0)

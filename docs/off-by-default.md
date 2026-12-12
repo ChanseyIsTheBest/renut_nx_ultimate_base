@@ -550,7 +550,7 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 |---|---|
 | `RENUT_SWITCH_BOLT` (CMake) | A separate experiment: the NRO grows by its two reserves (176 MB) and only a BOLT pass uses the layout (docs/bolt-switch.md) |
 
-## 24. Three ports of 2026-12-12 (ports 739-749)
+## 24. Three ports of 2026-12-12 (ports 739-752)
 
 | Key | Why off |
 |---|---|
@@ -558,6 +558,8 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 | `RENUT_SUBMIT_RUN_DRAWS` (CMake, 6) | 14 gained 0.4-0.9 fps in one game, 30 lost 1.8 (port 745): a port whose drawing thread limits the frame measures it |
 | `RENUT_HOOK_BISECT` (CMake) | A porting diagnostic (port 746) |
 | `input_switch_handheld_last` | For scripted console runs only (port 748) |
+| `renut_early_depth_shaders` (empty) | Only a port knows which of its shaders cannot discard (port 751). Worth a look when the GPU limits the frame and a world shader with a clip of its own is the heaviest |
+| `renut_ms_resolve_draw` | No gain on the console: in Katamari at 4x the drawn colour resolves cost 0.875 ms a frame against the 2D engine's 0.375 (2026-12-12, A/B 613), and 11 of 27 checks had up to 610 of 921,600 texels off by 1 of 255 (port 752). It is off by default in Fallout 3's port, its source, too. A game with many resolves a frame may measure it again |
 
 ## Keeping this page
 

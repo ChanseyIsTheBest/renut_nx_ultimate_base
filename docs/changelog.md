@@ -891,3 +891,12 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Ports 746-748: single Renut hooks switched off by key in a diagnostic build (Project G.E.C.K.); three tools that
   stopped a new port (N_PLUS-NX, Project G.E.C.K.); the hook table of XDK 2.0.6274 (N_PLUS-NX) and smaller items.
 - Port 749: BOLT in the porting and rebasing prompts, after PGO + LTO.
+- Port 750 (blacklight_reswitch): LSFG gets room for its compute jobs on the GPU queue (too few hung blacklight's
+  console at the first generated frames), and 30 x2 has the lower latency too.
+- Port 751 (Project G.E.C.K.): a port can list pixel shaders whose depth is tested before they run in draws that
+  write depth (none listed in the base).
+- Port 752 (Project G.E.C.K.): multisampled colour resolves drawn instead of made by the 2D engine (off), with a check
+  that compares the two.
+- Port 753 (pgr4-nx and the base): a PGO profile fits only sources at the path it was trained at; elsewhere GCC dropped
+  most of it without a word. The configure stops on that now, one tool counts what a build lost and another gives a
+  second PC the first one's drive letter.

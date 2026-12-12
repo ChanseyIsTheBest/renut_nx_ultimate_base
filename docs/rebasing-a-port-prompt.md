@@ -134,7 +134,9 @@ The work, in order
    see every module, and that the cross-module calls still resolve.
 3. Code generation and the PC port: tools\codegen.ps1 with the game's manifest and config (on a new tree it also writes
    app\generated\rexglue.cmake, which the PC build's configure includes), then python tools\post_codegen.py in full (a run whose generator says "up to date" writes nothing: use rexglue codegen
-   --ignore-stamp when the generated text must be fresh). PC build, to gameplay with the title update and DLC. Fix
+   --ignore-stamp when the generated text must be fresh; for the tree a release is built from, one such run and then
+   post_codegen.py once: a second post_codegen.py run on the same tree makes slightly more cautious code, and before
+   port 739 could lose the guest stack pointer in a machine copy). PC build, to gameplay with the title update and DLC. Fix
    what stops it; record each fix in docs\<SHORT>-ultimate-notes.md. Then tools\run_pc_verify.ps1 on the machine
    copies: 0 differences. Then python tools\built_ptr_scan.py (port 191): every code address the game builds in code
    that no translated function starts at is a callback that stops the game the first time it runs; register each real
@@ -147,7 +149,8 @@ The work, in order
 5. The Switch build and Ryujinx: the NRO with the game's shader package (tools\switch_shaders.ps1, the DKSH cache with
    tools\deko3d_variant_cache.py), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
    verify keys on. The picture must match the reference build's (the same scenes, and the PC build): every difference
-   found in a RenderDoc capture first. A game that runs per frame slows down at a lower frame rate: compare its scenes
+   found in a RenderDoc capture first. When a hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches
+   single hooks off by key (renut_hooks_off, renut_hooks_only): halve the list. A game that runs per frame slows down at a lower frame rate: compare its scenes
    by frame, not by time. The base's off-by-default.md section 1 keys: turn one on in the game's toml only after its
    own A/B shows the same fault. Keys the last release had on and the base has off, and fixes the original project
    made for its own scenes: check each against the base's form, one by one. The base's rule: a key that breaks any
@@ -500,6 +503,9 @@ The work, in order
 9. PGO + LTO: the original project's profile does not fit the new code (and a compile-time switch from step 6 needs a
    new one too). Leave the tree ready for an instrumented build and my console session (building.md), and say so.
    Before a release goes on GitHub, remind me of this step (Rules).
+   The instrumented and the optimised build need their sources at the same path (docs\building.md, section 4): built on
+   another PC or in another folder, the profile is dropped without a word. Run tools\pgo_profile_check.py on the
+   optimised build.
    Then BOLT, when I say, and only on top of that build (docs\bolt-switch.md, all of it first). BOLT lays the linked
    program out again from branch counts the console makes. On Beautiful Katamari it gave 8 % (the main game thread) and
    17 % (the second) over a plain build, but over PGO + LTO 0-1 % of the game threads and 5 % of the render thread: so
@@ -520,7 +526,8 @@ The work, in order
 10. A package for my console, built and checked in Ryujinx:
    - the NRO in the same folder and under the same name as the last release (<PLAYER_FILES>), so a player's install
      keeps working
-   - the toml with the shipped settings, a play toml with the diagnostics off, an A/B toml with 30 s halves and a
+   - the toml with the shipped settings (prototype_report_seconds = 0 for players: no 10 s report, which the game
+     thread builds), a play toml with the diagnostics off, an A/B toml with 30 s halves and a
      do-nothing control target
    - the ELF and a source snapshot, so a console profile maps to source lines
    - notes on what to test on the console (the last release against the rebased build, ABBA order) and how to turn on

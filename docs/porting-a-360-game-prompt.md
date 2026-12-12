@@ -165,7 +165,8 @@ The work, in order
    4's CreateDevice and Present take none; docs/xdk-notes.md). A D3D function the game calls and no hook covers runs the
    XDK's own body on Renut's device (N+'s level editor stopped in BeginIndexedVertices). When the picture breaks and a
    hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches single hooks off by key (renut_hooks_off,
-   renut_hooks_only): halve the list. Check where the game reads its controller: banjo_late_input
+   renut_hooks_only): halve the list. When the GPU limits the frame, look at the heaviest world pixel shaders: one that
+   discards only below a constant (its material alpha) goes into renut_early_depth_shaders (docs/off-by-default.md). Check where the game reads its controller: banjo_late_input
    (on) delays the first read after each Swap and assumes it happens on the thread that swaps; Sonic 4 reads on a
    frame thread of its own, and ran at a quarter speed until it was off. The base's defaults to settle for this game:
    - SMAA is on (banjo_renut_smaa) but runs only right after the draw whose pixel shader is in
@@ -549,6 +550,9 @@ The work, in order
    the tree changes between the training race and the final build; a fix found after training means a new training run.
    That includes BLUR_FPCR_ONE_MODE: the profile is trained with the setting the build ships with. Before a release
    goes on GitHub, remind me of this step (Rules).
+   The instrumented and the optimised build need their sources at the same path (docs/building.md, section 4): built on
+   another PC or in another folder, the profile is dropped without a word. Run tools/pgo_profile_check.py on the
+   optimised build.
    Then BOLT, when I say, and only on top of that build (docs/bolt-switch.md, all of it first). BOLT lays the linked
    program out again from branch counts the console makes. On Beautiful Katamari it gave 8 % (the main game thread) and
    17 % (the second) over a plain build, but over PGO + LTO 0-1 % of the game threads and 5 % of the render thread: so

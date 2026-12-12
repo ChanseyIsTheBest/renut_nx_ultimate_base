@@ -75,6 +75,10 @@ and on Windows (Git Bash): `bash tools/switch/bolt/build_runtime.sh` (`out/bolt/
    tools/switch/bolt/run_bolt.sh instrument renut.bolt-input.elf renut.instr.elf out/bolt/libbolt_rt_instr_switch.a
    ```
    (`llvm-bolt -instrument --aarch64-instr-no-lse --runtime-instrumentation-lib=... -skip-funcs=_start,...`)
+   To count only some functions (`-funcs-file-no-regex=LIST`), the list needs BOLT's own names: it gives a file-private
+   function a suffix (`FastDrawLocked...` is `.../1` to BOLT), so a name from `nm` selects nothing, without a word
+   (found by pgr4-nx, 2026-12-12). Run the pass once, take the names from its `skipping processing NAME per user
+   request` lines (without the `(*N)`), put the missing ones in the list and run it again.
 3. `python tools/switch/bolt/bolt_nro.py renut.instr.elf out/bolt/renut_instr.nro --build-dir app/out/switch-bolt`
    (writes `renut_instr.elf`, the filled ELF, beside it).
 4. On the console (the user's word, the console slot arranged with the other sessions): the NRO in the game's folder,
@@ -176,6 +180,10 @@ the same info block and dump as the app), `build_probe.sh` (the BOLT layout, sma
   | main game thread (demo windows) | 21.22 | 19.70 | -7.2 % |
   | fps, demo windows | 44.9 | 46.9 | +4.4 % |
 
+  This run's list came from `nm`, so 197 of its 1,555 sampled functions were never counted ("The run", step 2), the
+  renderer's `FastDrawLocked`, `FillTextures` and `CaptureDelta` among them: the render thread's figure is for a
+  partial profile. (The run over PGO + LTO below counted every function.)
+
   The profile and the test are the same attract loop, so real play may gain less; a PGO build already lays out some
   blocks the same way, so BOLT over PGO + LTO will gain less than over a plain build.
 - 2026-12-12, Katamari on the console, BOLT over PGO + LTO (the user: "BOLT the entire game on top of LTO+PGO", "I want
@@ -221,3 +229,16 @@ the same info block and dump as the app), `build_probe.sh` (the BOLT layout, sma
   8.5 % (memcpy 5.1 %, hand-written assembly that PGO cannot change), the stage thread 21 % (deko3d 14.5 %). Building
   them from source with PGO would gain a fraction of those shares: not worth own copies of three libraries. deko3d, on
   the stage thread, would be the one to try, where LTO could also inline its small command functions into plume.
+- 2026-12-12, PGR4 on the console (pgr4-nx's own runs: one whole St Petersburg race each, handheld at the stock clocks;
+  render thread, microseconds a draw), BOLT on a build that had lost part of its PGO profile:
+
+  | build | us a draw |
+  |---|---|
+  | the installed PGO + LTO, full profile | 5.16, 5.28, 5.27 |
+  | the BOLT layout, no BOLT; compiled at another path, file-private functions without a profile | 8.81, 8.83 |
+  | the same with BOLT (3,745 functions profiled) | 5.64, 5.67 |
+
+  BOLT took 36 % off the half-profiled build and still ended 8 % behind the fully profiled one: it lays code out, it
+  does not give back the inlining and the hot / cold choices a lost PGO profile cost. It says nothing about BOLT over a
+  fully profiled PGR4. Before a BOLT build, run `tools/pgo_profile_check.py` on the PGO build it starts from
+  (docs/building.md, section 4: the profile fits only sources at the path it was trained at).
