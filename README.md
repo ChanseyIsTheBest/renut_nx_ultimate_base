@@ -29,6 +29,7 @@ Every fix, with its source port and commit, the evidence for it, how it was test
 | Shader translator and passes | each fetch's own filters and LOD bias, the cube op, tessellation, indexed literals, raw vertex fetch; the fetch spec, plain fetches, the shader rounds (GPU items with in-run A/B targets), early alpha kill, the vertex fetch types | vivapinata-nx, kameo-nx, sasrt-nx, banjo-nx, feedingfrenzy-nx, dishonored-nx |
 | Renderer speed | small captures, the stream cache, NEON delta masks, the texture memo, specialised pipelines, resolves skipped or copied, the render queue as a lock-free ring, dynamic resolution, SMAA | bangaio-nx, kameo-nx, sasrt-nx, vivapinata-nx, sa2-nx, dishonored-nx |
 | Generated code and machine copies | the post-codegen passes (flush-mode flow, single floats, vector forms, dcbz as DC ZVA, stack forwarding); machine copies of hot functions in place, with whole-program register liveness and a guard that compares them with the original | banjo-nx, sa2-nx, sasrt-nx, blur-nx, katamari-nx |
+| Hand-written natives | [natives/](natives/README.md): every port's, 282 from 29 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
 | Memory, threads, audio, SDK | a memory governor, guest thread stacks pooled (8 MB each), the SDK in the Switch's LTO and PGO, event waits on an address, lock-free XMA kicks (off), the XMA frame cache, rumble, guest sign-in for players 2-4, the time asleep not reaching the game, multi-disc games, LZ4-packed game files | sasrt-nx, blur-nx, feedingfrenzy2-nx, mk9-nx, ds3-nx, LostOdysseyRecomp |
 
 </div>
@@ -54,9 +55,9 @@ a speed-up the console measured as slower, a trial). Any of them can be set from
 ## State
 
 > [!WARNING]
-> **The base itself (Beautiful Katamari) has not run on a real console.** Ridge Racer 6 has, on the base
-> (2026-11-08: [docs/ultimate-fixes.md](docs/ultimate-fixes.md), "Ridge Racer 6 on the console"), and most later
-> ports carry their source port's console measurements.
+> The base (Beautiful Katamari) runs on a real console, last on 2026-12-12 with ports 739-752, but most ports here were
+> not measured there one by one: their rows in [docs/ultimate-fixes.md](docs/ultimate-fixes.md) say what was run, and many
+> carry their source port's console measurements.
 
 - Every port builds for the Switch (the everyday NRO, a guard NRO and an LTO + PGO NRO) and for the PC.
 - Each was tested here with Beautiful Katamari: the PC verify (the CPU verify and the guard on every machine copy:

@@ -24,6 +24,7 @@ says otherwise. A new port's differ wherever they name the game: its manifest, i
 | Compile the game's shader variants before the console asks, or make the shader cache smaller | [shader-variant-predictor.md](shader-variant-predictor.md): the variant predictor (the whole game's variants from one recorded session), the resolution copies, the compressed (version 2) DKSH cache, and the installer's coverage levels |
 | Make the game's files smaller on the SD card | [media-compression.md](media-compression.md): H.265 movies, Opus audio, LZ4 / ZXC packing, every format the ports met, the encoder settings, the traps |
 | Fix a crash the code generation caused | [codegen-crash-fixes.md](codegen-crash-fixes.md): the kinds of bug, and the scans that find more of each |
+| Use the hand-written natives of the other ports in a game | [natives/README.md](../natives/README.md): `tools/natives_find.py` lists the ones the game's code has |
 | Find a game's XDK build, and the XDK library natives our ports have for it | [xdk-versions.md](xdk-versions.md) |
 | Port a game built with a later XDK | [xdk-notes.md](xdk-notes.md) |
 | See a whole port, step by step | [katamari-notes.md](katamari-notes.md) |

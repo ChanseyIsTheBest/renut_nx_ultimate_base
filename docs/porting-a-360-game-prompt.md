@@ -218,14 +218,28 @@ The work, in order
      and the PC's profiler now, the console when I send a log), with tools/localize_native.py and
      tools/switch_hot_bulk.py --merge, then further eligible functions in batches, watching NRO size, free heap and build
      time. Profile in Ryujinx as well as on the PC, because we are optimising for ARM.
-   - Hand-write a function only from console profile data, past the guide's gate, with the evidence recorded in hand.txt.
-     A PC or Ryujinx profile never qualifies, however clear it looks, so expect no hand-written natives until I send a
-     console profile.
+   - Take every hand-written native the library already has for this game, before writing any of your own. natives/ holds
+     the natives of every port so far, by game, XDK build and function, and the aim is to use as many of them as
+     possible: each one is a hot function already solved. Run
+     `python tools/natives_find.py out/renut_image.bin --xdk <build> --csv out/natives_found.csv`: it lists every
+     library native whose original function is in this game's code, with its address here (ports that had none of their
+     own found 7 to 14). Then:
+     - Put in every match marked "found", and every "check by hand" one whose instructions do match.
+     - Go on to the functions it lists as "not matched, nearest": the C runtime, Direct3D and XAudio2 code every game
+       links. Find each in this game, compare the instructions with the nearest build's, and adapt its native.
+     - Look through the same engine's and the same developer's other games in natives.csv for functions this game shares.
+     They need no console profile first (their evidence is in natives.csv), but each goes in the way natives/README.md
+     says and is verified as below: the guard, and 0 differences with counts showing it ran. One that fails a check or
+     that a console A/B shows to be slower comes out, and the notes say why. Report how many the library offered, how
+     many went in and why each of the others did not. (The user, 2026-12-12.)
+   - Write a new one only from console profile data, past the guide's gate, with the evidence recorded in hand.txt. A PC
+     or Ryujinx profile never qualifies, however clear it looks, so expect no new natives, beyond the library's, until I
+     send a console profile.
    - Short of the target frame rate on the console: when a console test shows the game below its target frame rate,
-     hand-written natives are no longer optional. Write them, from that console profile and past the guide's gate, for
+     new hand-written natives are no longer optional. Write them, from that console profile and past the guide's gate, for
      the hot functions of the game thread that limits the frame, until at least 10 % of that thread's CPU time on the
      console is in native functions: `python tools/profile_by_thread.py PROFILE ELF`, that thread's samples in the
-     hand-written natives (hand.txt's functions) against all of its samples. Each one verified as below and kept only
+     hand-written natives (hand.txt's functions, the library's included) against all of its samples. Each one verified as below and kept only
      after a console A/B; measure the share again from a new console profile after each batch. (The user, 2026-12-11.)
    Verify each against the generated code before it is on (tools/run_pc_verify.ps1: 0 differences, with the counts showing
    it was reached; a guard build with banjo_hot_poison_dead on shows a wrong liveness claim the guard cannot see).

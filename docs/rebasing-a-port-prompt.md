@@ -451,6 +451,13 @@ The work, in order
    differences, counts showing it was reached; a guard build with banjo_hot_poison_dead on). The original project's
    hand-written natives are grafted only where the base's machine copies do not already cover them, each checked
    against the generated code.
+   - Then take every native the library has for this game: natives/ holds the hand-written natives of every port so far,
+     and the aim is to use as many of them as possible. `python tools\natives_find.py out\renut_image.bin --xdk <build>
+     --csv out\natives_found.csv` lists each one whose original function is in this game's code, with its address here.
+     Put in every match the port does not have yet, then adapt the C runtime, Direct3D and XAudio2 natives it lists as
+     "not matched, nearest". They need no console profile first; each goes in the way natives/README.md says, verified as
+     above, and comes out if a check fails or a console A/B shows it slower. Report how many the library offered, how
+     many went in and why each of the others did not. (The user, 2026-12-12.)
    - Short of the target frame rate on the console: when a console test shows the game below its target frame rate,
      write new hand-written natives too (the grafted ones count), from that console profile and past optimising-
      functions.md's gate, for the hot functions of the game thread that limits the frame, until at least 10 % of that
