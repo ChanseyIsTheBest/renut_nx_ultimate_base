@@ -873,3 +873,9 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   port's own audio fixes (ds2-nx's FMOD crackle fix uses them), and the game region from the chosen language (off).
 - Port 736: the porting and rebasing prompts: a game below its target frame rate on the console gets hand-written
   natives until at least 10 % of its limiting game thread's console CPU time is in them.
+- Port 737: LLVM BOLT for the Switch (docs/bolt-switch.md): the RENUT_SWITCH_BOLT layout (off), a patched llvm-bolt,
+  BOLT's instrumentation with a Switch runtime and SD counter dumps, and the dumps to BOLT's .fdata on the PC.
+  On the console (Katamari, plain build): main game thread -8 %, second game thread -17 %, fps +2-4 %.
+  Over PGO + LTO with every function profiled: main game thread -0.3 %, render thread -4.6 %: ship PGO + LTO.
+- Port 738 (pgr4-nx): the SDK's exception entry right after crt0 (`.text.unlikely.rex_exception_entry`) and out by
+  an inline `svc 0x28`: in a binary over 128 MB a linker veneer in front of it overwrote x16 on every handled exception.

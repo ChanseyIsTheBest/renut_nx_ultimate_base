@@ -36,6 +36,7 @@ what in it still applies.
 
 | Page | Kind | What is in it |
 | --- | --- | --- |
+| [bolt-switch.md](bolt-switch.md) | Guide | LLVM BOLT on the Switch: the RENUT_SWITCH_BOLT layout, the patched llvm-bolt (WSL), the Switch instrumentation runtime and its SD dumps, the probe, what Katamari found, what is verified |
 | [building.md](building.md) | Guide | The tools, the game files, code generation and the shader translator, the shaders, the Switch builds (LTO, PGO, the shader package), the installer, tests (PC verify, Ryujinx, the guard, the difftests, the console, RenderDoc), taking the base's later ports |
 | [porting-a-360-game-prompt.md](porting-a-360-game-prompt.md) | Guide | A fill-in prompt for a new port's session: the placeholders, the rules, the order of work. Appendix A: the console over the network. Appendix B: RenderDoc |
 | [rebasing-a-port-prompt.md](rebasing-a-port-prompt.md) | Guide | A fill-in prompt for moving an existing port onto the base: a full rebase (the base's whole tree, then only what the game needs grafted from the original project), the inventory, the modules, the censuses of the not-exact forms, the package |

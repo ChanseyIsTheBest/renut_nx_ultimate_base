@@ -544,6 +544,12 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 |---|---|
 | `xam_region_from_language` | A console's region is its hardware's; a game may change more than its text by region (50 Hz modes). Dark Souls II turns it on |
 
+## 23. LLVM BOLT (port 737)
+
+| Key | Why off |
+|---|---|
+| `RENUT_SWITCH_BOLT` (CMake) | A separate experiment: the NRO grows by its two reserves (176 MB) and only a BOLT pass uses the layout (docs/bolt-switch.md) |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false
