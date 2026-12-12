@@ -879,3 +879,15 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   Over PGO + LTO with every function profiled: main game thread -0.3 %, render thread -4.6 %: ship PGO + LTO.
 - Port 738 (pgr4-nx): the SDK's exception entry right after crt0 (`.text.unlikely.rex_exception_entry`) and out by
   an inline `svc 0x28`: in a binary over 128 MB a linker veneer in front of it overwrote x16 on every handled exception.
+- Port 739 (Project G.E.C.K.): a machine copy's tail call keeps the guest stack pointer. Game-code batch 1 could
+  leave it lowered, which crashed Fallout 3 at boot, when post_codegen.py ran twice on one tree. A port at ports
+  663-738 makes its copies again.
+- Port 740 (Project G.E.C.K.): the upscaler's shaders are made whichever pass runs first (a black picture before).
+- Port 741 (blacklight_reswitch): frame caps of 35, 40, 45, 50 and 55 run at that rate on the Switch; they ran at 30
+  or 60.
+- Port 742 (blacklight_reswitch): frame generation's 25 x2 and 20 x2 with a frame less of latency.
+- Ports 743-745: a generic pipeline kept 250 ms while its own is built (Project G.E.C.K.); no heap walk every five
+  minutes, and the 10 s report can be turned off (blacklight_reswitch); longer submit runs as a build option.
+- Ports 746-748: single Renut hooks switched off by key in a diagnostic build (Project G.E.C.K.); three tools that
+  stopped a new port (N_PLUS-NX, Project G.E.C.K.); the hook table of XDK 2.0.6274 (N_PLUS-NX) and smaller items.
+- Port 749: BOLT in the porting and rebasing prompts, after PGO + LTO.

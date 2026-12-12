@@ -188,7 +188,7 @@ the same info block and dump as the app), `build_probe.sh` (the BOLT layout, sma
   `optimize -lite=1`: 16,028 functions with a profile, 4,049 with a new block layout, 25.8 MB of the code reserve;
   linked again at 27 MB and no data reserve (the LTO relink 1.5 minutes from the LTRANS cache, every function at the
   same address), the same profile. Both NROs 108 MiB (the control is the same link without BOLT). The console ABBA
-  (docked; 9-minute runs, 53 windows each, the A runs within 1 % of each other, the B runs too):
+  (handheld, like the plain build's; 9-minute runs, 53 windows each, the A runs within 1 % of each other, the B runs too):
 
   | per game frame (ms of one core) | A (PGO + LTO) | B (+ BOLT) | |
   |---|---|---|---|
@@ -200,3 +200,24 @@ the same info block and dump as the app), `build_probe.sh` (the BOLT layout, sma
 
   The control has GCC's own hot/cold function split off (`-fno-reorder-blocks-and-partition`, which the BOLT layout
   needs); a release PGO + LTO build keeps it, so against a release the gain may be smaller still.
+
+  Why the render thread and not the game threads (BOLT's exact counts, `tools/switch/bolt/taken_by_origin.py`; taken
+  branches in the layout GCC made):
+
+  | | plain build (hot functions) | PGO + LTO | of what is left, loop back-edges |
+  |---|---|---|---|
+  | recompiled game code | 52 % taken | 13 % | 73 % |
+  | renderer (Renut, plume, generated shaders) | 53 % | 8 % | 50 % |
+  | prebuilt libraries (libnx, deko3d, newlib) | 48 % | 49 % | 69 % |
+
+  GCC's PGO had already laid both out. A loop's jump back is taken whatever the order of the blocks, and most of what the
+  game code had left is loops (sub_824B35D8 alone 24 % of its taken branches), so BOLT had little to move there. Half of
+  the renderer's are forward jumps it can turn into fall-throughs, which fits the render thread's 4.6 %. Over the whole
+  program BOLT cut taken branches 22 % here (74.5 % over the plain build) and added 0.2 % instructions.
+
+  The prebuilt libraries (devkitPro's libdeko3d, libnx, newlib) are never in our PGO, so only BOLT lays them out; they
+  are a small part of each thread (the sampled console profile of the plain build, run 8 of the g223 set; the render
+  thread 1,043 samples): the main game thread 1.5 % (libnx mutexes), the second game thread 4 %, the render thread
+  8.5 % (memcpy 5.1 %, hand-written assembly that PGO cannot change), the stage thread 21 % (deko3d 14.5 %). Building
+  them from source with PGO would gain a fraction of those shares: not worth own copies of three libraries. deko3d, on
+  the stage thread, would be the one to try, where LTO could also inline its small command functions into plume.

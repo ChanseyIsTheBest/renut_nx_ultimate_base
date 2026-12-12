@@ -162,7 +162,10 @@ The work, in order
    whose shader the build lacks, so areas nobody played show invisible objects (S4ep1-nx 0.5.0 shipped 97 of the 282 in
    Sonic 4's data.cpk). Before the first Renut build, list the argument registers each hooked D3D function reads in the
    generated code and compare them with the hook's signature: an LTCG-linked Direct3D drops constant arguments (Sonic
-   4's CreateDevice and Present take none; docs/xdk-notes.md). Check where the game reads its controller: banjo_late_input
+   4's CreateDevice and Present take none; docs/xdk-notes.md). A D3D function the game calls and no hook covers runs the
+   XDK's own body on Renut's device (N+'s level editor stopped in BeginIndexedVertices). When the picture breaks and a
+   hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches single hooks off by key (renut_hooks_off,
+   renut_hooks_only): halve the list. Check where the game reads its controller: banjo_late_input
    (on) delays the first read after each Swap and assumes it happens on the thread that swaps; Sonic 4 reads on a
    frame thread of its own, and ran at a quarter speed until it was off. The base's defaults to settle for this game:
    - SMAA is on (banjo_renut_smaa) but runs only right after the draw whose pixel shader is in
@@ -546,9 +549,27 @@ The work, in order
    the tree changes between the training race and the final build; a fix found after training means a new training run.
    That includes BLUR_FPCR_ONE_MODE: the profile is trained with the setting the build ships with. Before a release
    goes on GitHub, remind me of this step (Rules).
+   Then BOLT, when I say, and only on top of that build (docs/bolt-switch.md, all of it first). BOLT lays the linked
+   program out again from branch counts the console makes. On Beautiful Katamari it gave 8 % (the main game thread) and
+   17 % (the second) over a plain build, but over PGO + LTO 0-1 % of the game threads and 5 % of the render thread: so
+   PGO + LTO always comes first, and BOLT is worth its run when the render thread limits the frame, or when no PGO
+   build can be made. In order:
+   - the BOLT layout in a build folder of its own: RENUT_SWITCH_BOLT=ON with the release's PGO profile and LTO, and
+     reserves with room for an instrumented build (Katamari with every function counted: 166 MB of code, 22 MB of
+     data). Keep its renut.bolt-input.elf: the profile belongs to it;
+   - instrument it (tools/switch/bolt/run_bolt.sh instrument, then bolt_nro.py). Every function takes about 15 GB of
+     memory in WSL: nothing else builds meanwhile, or use the fast PC;
+   - my console session in the scenes that run slowest, 20 minutes or more: the log says "[bolt] counters dumped" each
+     minute, and the counts are bolt/counters_N.bin beside the NRO. The instrumented NRO is slow; that is expected;
+   - counters_to_fdata.py, run_bolt.sh optimize, then the final link at the reserve sizes bolt_nro.py prints and BOLT
+     again on that link with the same counts (the guide's "Sizing the reserves");
+   - on the console, ABBA, BOLT's NRO against the release's PGO + LTO NRO (not only against the BOLT layout's own
+     control, which has GCC's hot and cold function split off). Ship BOLT's only if it is the faster of the two.
+   A change of the code after that means PGO again, then BOLT again.
 10. A package for my console by <STOP_TIME>:
    - the NRO
-   - renut.toml with the shipped settings
+   - renut.toml with the shipped settings (prototype_report_seconds = 0 for players: no 10 s report, which the game
+     thread builds)
    - renut_play.toml with the diagnostics off
    - renut_ab.toml with 30 s halves and a do-nothing control target
    - the ELF and a source snapshot, so a console profile maps to source lines
@@ -579,7 +600,7 @@ Rules
   anything outside this port's own folders.
 - A release on GitHub: when I ask for a release build to go on GitHub (a tagged release, its NRO, its installer
   page), first remind me to ask you for PGO + LTO (step 9), which makes the build much faster on the console, and
-  wait for my answer. Ship a build without it only if I say so after the reminder.
+  wait for my answer. Ship a build without it only if I say so after the reminder. BOLT (step 9) does not replace it.
 - No downloads, no system or firewall setting changes, no git push without my say. Before anything is published,
   check it for personal details (names, email addresses, home or user paths, home-network addresses): commits use my
   GitHub noreply address.

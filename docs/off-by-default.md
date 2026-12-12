@@ -550,6 +550,15 @@ copy or float rewrite), so the NaN-sign class already known, not a change of the
 |---|---|
 | `RENUT_SWITCH_BOLT` (CMake) | A separate experiment: the NRO grows by its two reserves (176 MB) and only a BOLT pass uses the layout (docs/bolt-switch.md) |
 
+## 24. Three ports of 2026-12-12 (ports 739-749)
+
+| Key | Why off |
+|---|---|
+| `banjo_renut_heap_walk_every` (0) | 25-46 ms on the render thread with the malloc lock held, for a log line (port 744). 10 gives the heap's in-use figures every 5 minutes while a port's memory is looked at |
+| `RENUT_SUBMIT_RUN_DRAWS` (CMake, 6) | 14 gained 0.4-0.9 fps in one game, 30 lost 1.8 (port 745): a port whose drawing thread limits the frame measures it |
+| `RENUT_HOOK_BISECT` (CMake) | A porting diagnostic (port 746) |
+| `input_switch_handheld_last` | For scripted console runs only (port 748) |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false
