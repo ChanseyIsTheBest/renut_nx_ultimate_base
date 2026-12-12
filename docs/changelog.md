@@ -900,5 +900,5 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 753 (pgr4-nx and the base): a PGO profile fits only sources at the path it was trained at; elsewhere GCC dropped
   most of it without a word. The configure stops on that now, one tool counts what a build lost and another gives a
   second PC the first one's drive letter.
-- Port 754: natives/, every port's hand-written natives (282 of 29 games), with tools/natives_find.py to list the ones a
+- Port 754: natives/, every port's hand-written natives (281 of 29 games), with tools/natives_find.py to list the ones a
   new game's code can use. Both prompts take from it before any new native is written.

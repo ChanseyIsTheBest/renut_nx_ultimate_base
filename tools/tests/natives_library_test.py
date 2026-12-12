@@ -26,6 +26,10 @@ for r in rows:
 if len({(r['game'], r['address']) for r in rows}) != len(rows):
     bad.append('a native twice')
 keys = {(r['port'], r['address']) for r in rows}
+# Natives that do not work in their own game stay out: Blur's sound update stopped the music on the Switch.
+for port, address in (('blur-nx', '822D2378'),):
+    if (port, address) in keys or any(s['address'] == address and s['source'] == port for s in db['signatures']):
+        bad.append('a removed native is back: %s %s' % (port, address))
 for s in db['signatures']:
     if (s['source'], s['address']) not in keys or len(s['mask']) != 8 * s['words'] or len(s['sha256']) != 64:
         bad.append('signature ' + s['name'])

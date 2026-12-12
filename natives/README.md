@@ -1,8 +1,8 @@
 # Hand-written natives
 
 Every hand-written native of the ports made from this base and of the ports around it: guest functions of an Xbox 360
-game replaced by C++ written for the Switch's CPU. 282 natives from 29 games, 82 of them of XDK library code (the C
-runtime, Direct3D, XAudio2) that every game links, 200 of the games' own code.
+game replaced by C++ written for the Switch's CPU. 281 natives from 29 games, 82 of them of XDK library code (the C
+runtime, Direct3D, XAudio2) that every game links, 199 of the games' own code.
 
 **This is a reference library. Nothing in this folder is built.** The natives in use are in the port's own
 `app/src/cpu/hot`; the base's are Katamari's, with the natives its shared header already carries.
@@ -33,7 +33,9 @@ the PopCap ports, F3NX, nier-nx and blacklight_reswitch have no signature (no im
    table addresses inside a native are its own game's: change each to yours.
 4. Give it a key in `app/src/cpu/banjo_hot_guest.cpp`, then run `tools/localize_native.py`.
 5. Check it: `tools/run_pc_verify.ps1` with 0 differences and counts that show it ran, then the guard build on the console.
-   docs/optimising-functions.md has the whole method. One that a console A/B shows to be slower comes out again.
+   Then run the game without the guard too (`banjo_hot_guard_calls = 0`, the Switch's default) and play for a few minutes: a
+   native that calls guest code declines under the guard, so the guard never checks it. One of Blur's passed every guarded
+   run and stopped the music on the Switch; it is not in this library. docs/optimising-functions.md has the whole method. One that a console A/B shows to be slower comes out again.
 
 A native declines what it does not cover exactly, and the machine copy runs. Step 5 is what shows that it is right: no native
 is on without it.
@@ -46,7 +48,7 @@ is on without it.
 - `signatures.json`: for `tools/natives_find.py`. Hashes of the original functions with their addresses masked out; no game
   code (the form of `tools/crt_signatures.py`).
 
-**39 of the 282 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
+**39 of the 281 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
 repository holds no code generated from a game. Their rows say what was slow and what the change was. They are made from your
 own copy with the port's tools, or written anew.
 
@@ -71,7 +73,7 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 | Bejeweled 3 | 2.0.20764 | 6 | 5 | 2 | `natives/bejeweled-3/` |
 | Bejeweled Blitz LIVE | 2.0.20209 | 12 | 7 | 4 | `natives/bejeweled-blitz/` |
 | Blacklight: Tango Down | not read | 1 | 1 | 0 | `natives/blacklight/` |
-| Blur | 2.0.11164 | 39 | 38 | 3 | `natives/blur/` |
+| Blur | 2.0.11164 | 38 | 37 | 3 | `natives/blur/` |
 | Culdcept Saga | 2.0.3424 | 2 | 2 | 0 | `natives/culdcept/` |
 | Fallout 3 | not read | 4 | 4 | 4 | `app/src/cpu/hot/` |
 | Feeding Frenzy | 2.0.2571 | 6 | 6 | 5 | `natives/feeding-frenzy/` |
@@ -201,7 +203,7 @@ What each one does; natives.csv has the registers and the evidence.
 
 </details>
 
-<details><summary>Blur (36)</summary>
+<details><summary>Blur (35)</summary>
 
 | Address | What | Code |
 |---|---|---|
@@ -209,7 +211,6 @@ What each one does; natives.csv has the registers and the evidence.
 | 822BEDD0 | nx race: 2.3 ms a frame with its inlined effects on JQ3/4, the effect stage: the dispatch over the 14 effec... | blur_hand_natives_audio.h |
 | 822CBAD0 | 2026-11-17 (24-hour run, audio native 1): the sound update's child walk, 0.8-1.0 ms a frame on its XThread... | blur_hand_natives_audio2.h |
 | 822CD2B0 | 2026-11-17 (audio native 2): the 8-byte entry list, 0.6-1.0 ms a frame on JQ3 / JQ4; entries read whole fir... | blur_hand_natives_audio2.h |
-| 822D2378 | nx race: 1.0 ms a frame on its XThread, the sound update: the voice flags and timing, the job arrays, the s... | blur_hand_natives_audio.h |
 | 822D79A8 | console 2026-11-11 15:18 (rebased build 46b3f6d6), race, job workers 3 and 4, 0.74% of a core: 64 passes of... | blur_hand_natives_batch3b.h |
 | 822D7DF0 | nx race (2026-11-13 abN5_1), JQ3/4, ~16 of the resampler copy's samples: int16 stereo -> two float rows x 2... | blur_hand_natives_resampler.h |
 | 822D9040 | console 2026-11-11 15:18 (rebased build 46b3f6d6), race, job workers 3 and 4, 0.80% of a core: 32 passes of... | blur_hand_natives_batch3b.h |

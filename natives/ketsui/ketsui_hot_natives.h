@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include <rex/cvar.h>
+
 namespace ketsui::enhancements {
 
 struct Native {
