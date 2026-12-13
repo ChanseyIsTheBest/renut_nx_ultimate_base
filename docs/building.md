@@ -32,7 +32,8 @@ Renut's XenosRecomp over `out/renut_shader_dump`. Run it with `tools/run_pc.ps1`
 **Code generation again.** The PC build regenerates by itself when the generator (`sdk/out/win-amd64/rexglue.exe`)
 relinks. A change to a post-codegen tool, to a header the generated code includes, or a port that says "take it with a
 code generation" needs it by hand: `powershell -ExecutionPolicy Bypass -File tools/codegen.ps1`, then
-`python tools/post_codegen.py` in full (never one of its steps alone on a finished tree: tools/localize_native.py
+`python tools/post_codegen.py` in full (over code that other versions of its steps have processed it warns: generate again first,
+port 762; and never one of its steps alone on a finished tree: tools/localize_native.py
 refuses copies there), then the builds. Its log names what each step did; `reg_liveness` and `localize_native` print
 what the machine copies leave out.
 
