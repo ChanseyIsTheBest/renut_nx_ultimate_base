@@ -902,3 +902,10 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   second PC the first one's drive letter.
 - Port 754: natives/, every port's hand-written natives (281 of 29 games), with tools/natives_find.py to list the ones a
   new game's code can use. Both prompts take from it before any new native is written.
+- Port 755 (game-code batch 3, part 1): cheaper store cards, dot products, unaligned vectors, interlocked loops, inlined string
+  loops and stores that change nothing. Beautiful Katamari on the console: 7 % less CPU time on the main thread and over
+  all threads. Take it with a code generation.
+- Port 756 (game-code batch 3, part 2): the memory predictor. A game's data is fetched before it asks, by rules a search finds on
+  the PC: with port 755 Katamari's main thread takes 28 % less CPU time (about 4 points of it its own hand natives), all threads
+  17 %. Each game needs its own rules (docs/memory-predictor.md); the base's two rules files are Katamari's.
+- Port 757: `rr6_frames_ahead = 2` is taken; it was offered but refused. The default stays 1.

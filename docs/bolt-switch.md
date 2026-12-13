@@ -17,7 +17,8 @@ build: the main game thread 7-8 % less CPU a frame, the second game thread 16 %,
 PGO + LTO build, every function profiled: the main game thread -0.3 % (noise), the second -1.3 %, the render thread
 -4.6 % (0.05 ms a frame), the frame rate at the 60 fps cap either way. PGO + LTO alone took the main thread from 9.81
 to 5.18 ms a frame, so it already lays the hot code out as BOLT would: ship PGO + LTO, and use BOLT where a port has no
-PGO build.
+PGO build, or where the render thread is what limits the frame (PGR4, 3,800 draws a frame: -0.6 ms, -5 %, over a fully
+profiled PGO + LTO build, 2026-12-13).
 
 ## What is different on the Switch
 
@@ -239,6 +240,22 @@ the same info block and dump as the app), `build_probe.sh` (the BOLT layout, sma
   | the same with BOLT (3,745 functions profiled) | 5.64, 5.67 |
 
   BOLT took 36 % off the half-profiled build and still ended 8 % behind the fully profiled one: it lays code out, it
-  does not give back the inlining and the hot / cold choices a lost PGO profile cost. It says nothing about BOLT over a
-  fully profiled PGR4. Before a BOLT build, run `tools/pgo_profile_check.py` on the PGO build it starts from
-  (docs/building.md, section 4: the profile fits only sources at the path it was trained at).
+  does not give back the inlining and the hot / cold choices a lost PGO profile cost. Before a BOLT build, run
+  `tools/pgo_profile_check.py` on the PGO build it starts from (docs/building.md, section 4: the profile fits only
+  sources at the path it was trained at). The fair comparison is the next one.
+- 2026-12-13, PGR4 on the console again (pgr4-nx's own runs and numbers), everything built on one path with a full profile
+  (draw.cpp: no function missing). Instrumented: 19,267 functions (the hot game functions, the copies' out-of-line callees
+  and the whole renderer), 508,604 counters, one St Petersburg race. Optimised: 16,856 functions with a profile, 1,940 laid
+  out again, taken branches -19.2 %. Six races in the order A C B B C A, CPU 2397 / GPU 1228.8 MHz in every one; render
+  thread, microseconds a draw:
+
+  | build | us a draw |
+  |---|---|
+  | A, the installed PGO + LTO | 2.82, 2.84 |
+  | C, the BOLT layout, no BOLT | 2.82, 2.82 |
+  | B, BOLT | 2.70, 2.66 |
+
+  At 3,800 draws the layout costs nothing (+0.05 ms a frame, standard error 0.13) and BOLT takes 0.62 ms off it (SE 0.10,
+  -5.7 %), 0.56 ms off the installed build (SE 0.13, -5.2 %). The game threads and the GPU are unchanged: Katamari's result
+  again (-4.6 % on the render thread, nothing on the game's). The clocks are not those of the table above, so the two tables do not
+  compare with each other.

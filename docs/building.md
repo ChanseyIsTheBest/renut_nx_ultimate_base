@@ -135,6 +135,11 @@ at the first one's path with
 out of sight meanwhile), and
 `python tools/pgo_profile_check.py <build folder>` counts what a finished build lost.
 
+An LTO link needs `make` on PATH: GCC runs the pieces of `-flto=N` side by side only through it, and without it does them
+one by one and says nothing (pgr4-nx, 2026-12-12: 296 of 510 pieces in 68 minutes on a second PC). devkitPro has one in
+`C:\devkitPro\msys2\usr\bin`: put that folder at the END of PATH, so that its other tools do not replace the build's. A single
+`lto1` process during the link is the sign.
+
 1. **Instrumented:** `-DBANJO_PGO=generate -DBANJO_SWITCH_LTO=ON`. Play it: it writes `pgo/banjo_pgo_<N>.stream` next to
    the NRO every 2 minutes, at HOME and at exit.
 2. **Merge** on the PC that built it (the streams name its folders): `python tools/pgo_merge.py <folder with the

@@ -119,7 +119,8 @@ The work, in order
    - The base's Katamari layer, which goes: app\src\katamari_keys.cpp and its hooks, the Katamari lists and natives,
      game-code batch 1's lists from Katamari's runs (app\indirect_promotions.txt, app\indirect_no_cache.txt,
      app\config\hot_edges.txt and hot_functions.txt, app\src\cpu\hot\localized*.txt, out\hot_insns.json and
-     hot_entries.json; tools\ult_port_sync.py skips them since port 716), pgo\ and pgo-inplace\, its tomls and
+     hot_entries.json; tools\ult_port_sync.py skips them since port 716), batch 3's rules of the memory predictor
+     (docs\memory-predictor.md; app\src\cpu\hot\prefetch_ahead.txt and silent_stores.txt, skipped too), pgo\ and pgo-inplace\, its tomls and
      tools\make_katamari_tomls.py, dist\switch\katamari-nx, its DLC pack list, its shader file records.
    Record the base commit the branch starts from (docs\ultimate-sync.md): later base ports come in with
    tools\ult_port_sync.py --range <that commit>..<base commit>.
@@ -465,6 +466,15 @@ The work, in order
      thread's samples in the hand-written natives (hand.txt's functions) against all of its samples. Each one verified
      as above and kept only after a console A/B; measure the share again from a new console profile after each batch.
      (The user, 2026-12-11.)
+   - This game's memory predictor. Read docs/memory-predictor.md and do its "Making a game's rules" and "Checking on the
+     console", step by step; the commands are there. The game code of these ports waits for memory 40 to 50 % of its time on the
+     Switch, and the predictor asks for the data before the game does: Katamari's main thread -28 % with batch 3, most of it from
+     this. Each game has its own rules, found on the PC by a search:
+     - First delete app/src/cpu/hot/prefetch_ahead.txt and silent_stores.txt: the base's are addresses in Beautiful Katamari's code.
+     - Once the game plays on the PC: record three busy places with a -DRENUT_MISS_CENSUS=ON build, run the search on them, then
+       post_codegen and the Switch build. About an hour, nearly all of it the machine's.
+     - Keep the rules only if a console A/B, two runs of each build, shows the limiting thread's CPU time over the whole scene falling
+       by more than two runs of one build differ.
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
      files, each optional: without one its ideas change nothing). Make each from this game's own runs:
      - The counted run: a PC run of the scenes this port measures with `--banjo_hot_count=true`, then

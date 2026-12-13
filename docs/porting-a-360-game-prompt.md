@@ -243,6 +243,15 @@ The work, in order
      after a console A/B; measure the share again from a new console profile after each batch. (The user, 2026-12-11.)
    Verify each against the generated code before it is on (tools/run_pc_verify.ps1: 0 differences, with the counts showing
    it was reached; a guard build with banjo_hot_poison_dead on shows a wrong liveness claim the guard cannot see).
+   - This game's memory predictor. Read docs/memory-predictor.md and do its "Making a game's rules" and "Checking on the
+     console", step by step; the commands are there. The game code of these ports waits for memory 40 to 50 % of its time on the
+     Switch, and the predictor asks for the data before the game does: Katamari's main thread -28 % with batch 3, most of it from
+     this. Each game has its own rules, found on the PC by a search:
+     - First delete app/src/cpu/hot/prefetch_ahead.txt and silent_stores.txt: the base's are addresses in Beautiful Katamari's code.
+     - Once the game plays on the PC: record three busy places with a -DRENUT_MISS_CENSUS=ON build, run the search on them, then
+       post_codegen and the Switch build. About an hour, nearly all of it the machine's.
+     - Keep the rules only if a console A/B, two runs of each build, shows the limiting thread's CPU time over the whole scene falling
+       by more than two runs of one build differ.
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
      files, each optional: without one its ideas change nothing). Make each from this game's own runs:
      - The counted run: a PC run of the scenes this port measures with `--banjo_hot_count=true`, then
