@@ -576,23 +576,6 @@ The work, in order
    The instrumented and the optimised build need their sources at the same path (docs/building.md, section 4): built on
    another PC or in another folder, the profile is dropped without a word. Run tools/pgo_profile_check.py on the
    optimised build.
-   Then BOLT, when I say, and only on top of that build (docs/bolt-switch.md, all of it first). BOLT lays the linked
-   program out again from branch counts the console makes. On Beautiful Katamari it gave 8 % (the main game thread) and
-   17 % (the second) over a plain build, but over PGO + LTO 0-1 % of the game threads and 5 % of the render thread: so
-   PGO + LTO always comes first, and BOLT is worth its run when the render thread limits the frame, or when no PGO
-   build can be made. In order:
-   - the BOLT layout in a build folder of its own: RENUT_SWITCH_BOLT=ON with the release's PGO profile and LTO, and
-     reserves with room for an instrumented build (Katamari with every function counted: 166 MB of code, 22 MB of
-     data). Keep its renut.bolt-input.elf: the profile belongs to it;
-   - instrument it (tools/switch/bolt/run_bolt.sh instrument, then bolt_nro.py). Every function takes about 15 GB of
-     memory in WSL: nothing else builds meanwhile, or use the fast PC;
-   - my console session in the scenes that run slowest, 20 minutes or more: the log says "[bolt] counters dumped" each
-     minute, and the counts are bolt/counters_N.bin beside the NRO. The instrumented NRO is slow; that is expected;
-   - counters_to_fdata.py, run_bolt.sh optimize, then the final link at the reserve sizes bolt_nro.py prints and BOLT
-     again on that link with the same counts (the guide's "Sizing the reserves");
-   - on the console, ABBA, BOLT's NRO against the release's PGO + LTO NRO (not only against the BOLT layout's own
-     control, which has GCC's hot and cold function split off). Ship BOLT's only if it is the faster of the two.
-   A change of the code after that means PGO again, then BOLT again.
 10. A package for my console by <STOP_TIME>:
    - the NRO
    - renut.toml with the shipped settings (prototype_report_seconds = 0 for players: no 10 s report, which the game
@@ -627,7 +610,7 @@ Rules
   anything outside this port's own folders.
 - A release on GitHub: when I ask for a release build to go on GitHub (a tagged release, its NRO, its installer
   page), first remind me to ask you for PGO + LTO (step 9), which makes the build much faster on the console, and
-  wait for my answer. Ship a build without it only if I say so after the reminder. BOLT (step 9) does not replace it.
+  wait for my answer. Ship a build without it only if I say so after the reminder.
 - No downloads, no system or firewall setting changes, no git push without my say. Before anything is published,
   check it for personal details (names, email addresses, home or user paths, home-network addresses): commits use my
   GitHub noreply address.

@@ -12,6 +12,9 @@ rewrites, the instrumented program counts while it runs, and the counts become e
 Switch has no branch records, so this base takes the instrumentation route. The instrumented build runs slower, but the
 paths it takes, and how often, are the same.
 
+**Not a step of the prompts** (the user, 2026-12-13: 5 % of the render thread is not worth the time it takes). Over a PGO + LTO build
+that is all it gives; this page and the tools stay for a port that wants it.
+
 Status (2026-12-12): the whole chain works on the console with Katamari, both ways ("What is verified"). Over a plain
 build: the main game thread 7-8 % less CPU a frame, the second game thread 16 %, the frame rate up 2-4 %. Over a fresh
 PGO + LTO build, every function profiled: the main game thread -0.3 % (noise), the second -1.3 %, the render thread
