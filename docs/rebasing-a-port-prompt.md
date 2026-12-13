@@ -9,7 +9,8 @@ the whole block into a new session. For a new port with no project yet, use
 
 A port that has already been rebased (its `docs\ultimate-sync.md` names the base commit it is at) does not need this
 prompt again: it takes the base's later ports with `tools/ult_port_sync.py --range <that commit>..<base commit>`
-([building.md](building.md), section 7).
+([building.md](building.md), section 7). **All of them, up to the base's newest commit:** no port is left out because it
+does not look important, and `--skip` is not for that.
 
 | Placeholder | What it is | Example (sa2-nx, Sonic Adventure 2) |
 |---|---|---|
@@ -42,6 +43,23 @@ sync tool. Then do the not-exact code generation work: run every census, and tur
 censuses clear. Our primary objective is the Switch port; the PC port is the intermediary step and the census machine.
 Work uninterrupted without stopping to ask me anything: make sensible decisions, write them down, and keep going. Do
 the work in this main session (no subagents). When the work below is done, report (the end of this prompt).
+
+TAKE EVERY COMMIT OF THE ULTIMATE BASE. Merge everything, from its first commit to its newest one, even what does not
+look important. This is a rule, not a suggestion:
+- Never pick among the base's commits. A fix for another game, a tool, a test, a document, a switch that is off, a change of
+  a few lines, something that "does not apply to this game" or "brings nothing here": all of it comes in. Later commits
+  build on earlier ones, and what looks unimportant is often what keeps another part right.
+- Never leave one out because it conflicts, because it is large, or because the original project has its own form of it.
+  Resolve the conflict, with the base's form winning (the method below).
+- What this game does not want is turned off with its key in this game's own toml, or its build option, with the reason in
+  docs\<SHORT>-ultimate-notes.md. It is never removed or left unmerged.
+- The only files of the base that stay behind are Beautiful Katamari's own data, which step 1 lists by name. They hold another
+  game's addresses.
+- Look at the base again before you finish: if it has new commits, take those too, all of them.
+- Prove it at the end: for every file the base tracks, `git diff` between the base's newest commit and your branch must be
+  empty, or be a change you can name (a graft, this game's lines in a shared file, Katamari's data gone). List those files
+  in docs\ultimate-sync.md with the base commit. A file of the base that is missing or older without such a reason is a
+  mistake: fix it before you report.
 
 The method: a full rebase, not a merge
 - The new branch starts as the ultimate base's whole tree: its SDK, its renderer, its tools, its build, its docs. That
@@ -123,7 +141,8 @@ The work, in order
      (docs\memory-predictor.md; app\src\cpu\hot\prefetch_ahead.txt and silent_stores.txt, skipped too), pgo\ and pgo-inplace\, its tomls and
      tools\make_katamari_tomls.py, dist\switch\katamari-nx, its DLC pack list, its shader file records.
    Record the base commit the branch starts from (docs\ultimate-sync.md): later base ports come in with
-   tools\ult_port_sync.py --range <that commit>..<base commit>.
+   tools\ult_port_sync.py --range <that commit>..<base commit>, every one of them, without --skip. The tool leaves out docs\
+   and lists conflicts and per-XDK files: copy the documents and finish the listed files by hand, all of them.
    The player's install (<PLAYER_FILES>) must keep working: keep the folder, the NRO's name and the toml's name. The
    base's keys have other names (banjo_*, blur_*, sasrt_*, ...): list each key of the last release, its base
    equivalent, and what the rebased build does with the old line (reads it, or ignores it with a log line). Write the
@@ -582,6 +601,8 @@ Rules
   current as you go, so the final summary is accurate.
 
 When done, report:
+- the base commit the branch is at, that it is the base's newest, and the result of the check above: every commit taken, and
+  each file of the base that differs, with its reason
 - what works on the PC, in the emulator, and in the package, against the last release
 - the inventory's outcome: what was grafted from the original project, what the base already had (in which form), what
   was left behind and why
