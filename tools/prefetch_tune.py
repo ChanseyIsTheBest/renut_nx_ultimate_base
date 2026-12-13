@@ -161,12 +161,19 @@ def main():
     ap.add_argument('--start', default='', help='begin with these rules instead of none')
     ap.add_argument('--least', type=float, default=0.0003, help='the share of all cycles a rule has to save')
     a = ap.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)      # into a file too: the search takes an hour, each find shows at once
     learn, test = (a.traces[:-1], a.traces[-1:]) if len(a.traces) > 1 else (a.traces, a.traces)
     number = {}
     for l in open(a.sites, encoding='utf-8'):
         i, _, rest = l.strip().partition(' ')
         f, _, line = rest.rpartition(' ')
         number[f, int(line)] = int(i)
+    part, where = a.out + '.part', {}     # the rules so far, for a look or for --start; gone when the search ends
+
+    def save(rules):
+        with open(part, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('# The search is still running or was stopped (tools/prefetch_tune.py): its rules so far.\n')
+            f.writelines('%s %s\n' % (where[x], t) for x, t, _ in rules if x in where)
     with tempfile.TemporaryDirectory() as tmp:
         rules, model = [], a.model
         if a.silent or a.start:     # addresses to the trace's sites
@@ -204,6 +211,7 @@ def main():
             if right < 0.9 * seen:
                 sys.exit('prefetch_tune: only %.0f %% of the recorded accesses are loads or stores in %s: not the generated code the recorder was built from' % (100 * right / max(1, seen), a.gen))
             site = {(s['path'], s['line']): s for s in S}
+            where.update((number[k], s['pc']) for k, s in site.items() if k in number and s['pc'])
             before = best
             known = [s for s in S if s['pc'] and '?' not in s['pc'] and s['insn']]
             work = [(s['src'][2], 0, k) for k, s in enumerate(known) if s['src'] and re.match(r'lwzu?x? ', s['insn'])]
@@ -229,11 +237,13 @@ def main():
                     cand, got = cand + more, got + rp.run([rest + c for c in more])
                     k = min(range(len(cand)), key=lambda k: got[k][0])
                 if got[k][0] < best - (a.least if not own else 0) * start:
-                    print('  %s %s %-26s %-60s %+.2f %%' % (s['func'], s['pc'], s['insn'], ' + '.join(t for _, t, _ in cand[k])[:60], 100 * (got[k][0] - best) / start))
+                    gain = got[k][0] - best
                     rules, best = rest + cand[k], got[k][0]
                     for x, _, _ in cand[k]:
                         why.setdefault(x, '%s %s' % (s['func'], s['insn']))
                     tried[me] = s
+                    save(rules)
+                    print('  %s %s %-26s %-60s %+.2f %%' % (s['func'], s['pc'], s['insn'], ' + '.join(t for _, t, _ in cand[k])[:60], 100 * gain / start))
             # each rule and each line against all the others
             while rules:
                 cut = [rules[:k] + rules[k + 1:] for k in range(len(rules))]
@@ -247,6 +257,7 @@ def main():
                 if got[k][0] > best + 0.1 * a.least * start:
                     break
                 rules, best = cut[k], got[k][0]
+            save(rules)
             print('round %d: %d rules, %.2f %% of the cycles gone (%d sets tried)' % (turn + 1, len(rules), 100 * (start - best) / start, rp.n))
             if before - best < a.least * start:
                 break
@@ -267,6 +278,8 @@ def main():
             print('  thread %d: %.4g -> %.4g cycles (%+.1f %%), waiting %.0f -> %.0f %%, in prefetches %.1f %%' % (
                 th, b[0], r[0], 100 * (r[0] - b[0]) / b[0], 100 * b[1] / b[0], 100 * r[1] / max(1, r[0]), 100 * r[2] / max(1, r[0])))
         rp.close()
+        if os.path.exists(part):
+            os.remove(part)
     return 0
 
 

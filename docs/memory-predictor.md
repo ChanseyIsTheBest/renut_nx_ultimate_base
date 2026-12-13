@@ -93,18 +93,20 @@ was. A log is read in order, sixteen visits to a cache line.
 
 ## Another game
 
-Nothing in it is written for Katamari but the two rules files. The tools, the model and the learned rules take any game of the base
-as it is.
+The tools and the model take any game of the base as it is. The rules files are the game's own, and so, in part, are the **kinds** of rule: they
+were made for the way Katamari walks its data. Another game walks its own way, so after the first search the predictor has to be fitted to it
+("Fitting it to a game's patterns", below).
 
 | What differs from game to game | What to do |
 | --- | --- |
-| The rules | Make the game's own (below): about an hour, nearly all of it the machine's |
+| The rules | Make the game's own (below): the first search takes about an hour, nearly all of it the machine's |
+| The patterns in its code | Fit the predictor to them: new or changed kinds of rule, searched and measured again until no more waits go |
 | The busy places | Choose three that this port measures. A game with very different modes (a race, a menu hub, a cut scene) wants one recording of each that is too slow |
 | How much it gives | Not known before it is measured. It helps where the game thread waits for memory; a game limited by the GPU or by the render thread gains headroom, not frames |
 | Its frame rate and threads | Nothing: a log learns by visits, not by frames, and the search leaves out threads that hardly wait |
 
 What can get in the way: the port has to play on the PC, has to be on a base with batch 3, and its hand-written natives keep rules
-out of the functions they replace. Only Katamari has been done so far, so the first other game is also the first test of that claim.
+out of the functions they replace.
 
 ## Making a game's rules
 
@@ -151,14 +153,64 @@ python tools/silent_stores.py --make logs/miss_silent.txt --gen GEN --raw RAW --
 python tools/prefetch_tune.py logs/miss_trace_1.bin logs/miss_trace_2.bin logs/miss_trace_3.bin --sites logs/miss_trace_sites.txt --gen GEN --raw RAW --replay miss_replay.exe --silent app/src/cpu/hot/silent_stores.txt --out app/src/cpu/hot/prefetch_ahead.txt
 ```
 
-A quarter of an hour to an hour on 16 threads. It prints each rule it takes, and at the end what they are worth on the test recording,
-thread by thread. `--logs` tries the learned rules too; `--start FILE` goes on from earlier rules; `--least 0.0004` asks more of each rule.
+A quarter of an hour to an hour on 16 threads. It prints each rule as it takes it, and keeps the rules so far in the --out file's name
+with `.part` behind it: give that to `--start` if the search was stopped. At the end it prints what the rules are worth on the test
+recording, thread by thread.
+
+A quicker first answer: `--top 40 --rounds 1 --least 0.001`. `--start FILE` goes on from earlier rules. `--logs` tries the learned rules too.
 
 **8. Build with them:** `tools/post_codegen.py`, then the Switch build. `python tools/prefetch_ahead.py --gen app/generated --retune` changes
 the numbers of rules that are in the code already, without the whole of it.
 
 Delete the recordings afterwards. The rules stay good when the code is generated again or the base is synced: they go by guest address.
 Make them again for another title update, or when the port's busy places have changed.
+
+## Fitting it to a game's patterns
+
+**Every game needs this, not only the search** (the user, 2026-12-13). The search can only take what the kinds of rule reach, and those were
+made for Katamari's lists and arrays. Katamari's search took 24 % off its game threads in the model; the first round of PGR4's, the second game,
+took 4 %. So look at what is left, change the predictor to match how this game's code walks its data, and go round again until as many of the
+waits are gone as can be.
+
+**1. See what is left**, for the thread that limits the frame:
+
+```
+python tools/miss_left.py logs/miss_trace_1.bin logs/miss_trace_2.bin --sites logs/miss_trace_sites.txt --gen GEN --raw RAW --replay miss_replay.exe --rules app/src/cpu/hot/prefetch_ahead.txt --thread N
+```
+
+It prints each thread's waiting with and without the rules (take N from there), the loads and functions that still wait, and every
+pointer those waits lie behind, followed back to where it comes from. Then read the function itself in RAW: what does it walk over, and
+what does it know some steps before it needs the data?
+
+**2. Match the pattern:**
+
+| What you see | What to do |
+| --- | --- |
+| A regular step or distance, and no rule on it | The search left it out: the distance is past its limits, or it looked at too few places. Widen `candidates()` / `walks()` in tools/prefetch_tune.py, or run it with a larger `--top` and a smaller `--least` |
+| The pointer is read and used at once (a small number in brackets) | Asking at the pointer is too late. Ask one step up the chain, at the array or the object the pointer comes from |
+| A chain longer than `path3`, or one that starts at something other than an array | A longer path, or a path from a list's node |
+| A load with an index and no pointer (`lbzx`, `lwzx`): a table | A new kind: the index comes from an earlier load, so the table's place is known there (base + index x size) |
+| A tree or a hash chain | A new kind: both children, or the bucket's first node, when the key is known |
+| Two or three loads of one object far apart in the code | More offsets at the place where the pointer is first known |
+| One loop in a function that is a copy or a fill | `ahead`, far enough: the waits are the distance, not the number of rules |
+| The same order each frame and no distance at all | `--logs`. No gain on Katamari, so only with a console proof |
+| A function that a hand-written native replaces | The rule never runs there: ask in the native, `REX_PF_SITE_<address>` |
+| Stores, or `lwarx` on a line another thread writes | Not a prefetch's work. Stores that change nothing: step 6 above |
+
+**3. A new kind goes into three places,** each with its test:
+
+- `tools/prefetch_ahead.py`: the macro, its numbers in `load_rules()`, where its statement stands (`one()`), a line in the description;
+- `tools/miss_replay.cpp`: what it asks for and **all that it costs** (its instructions, its own reads), or the search will take rules that lose;
+- `tools/prefetch_tune.py`: `candidates()` or `walks()` proposes it, `without()` knows how many numbers come before its offsets.
+
+The safety rules hold for it too: it only asks, its result is never used as data, and a read through a guess goes through `rex_pf_object_` and
+`rex_pf_peek_`. Price the idea first: the list says how much lies behind the pattern, and a pattern with 1 % of the waits is not worth a kind.
+
+**4. Search again** with `--start` from the last rules, and go back to 1. Stop when two changes running bring less than 1 % of the limiting thread's
+time in the model, or when what is left is spread over many places with no pattern in common.
+
+**5. The console decides,** after each change that the model likes by more than a per cent or two: the model promises too much for small gains. Take
+out what does not show. A kind that works goes to the base with its test, like any general fix: another game may walk its data the same way.
 
 ## Checking on the console
 
@@ -213,7 +265,8 @@ saves 0.8 % of the main thread's time there and costs 0.2 %; on the console the 
 | `RENUT_MISS_CENSUS` (CMake, off) | The recorder, PC only. `RENUT_MISS_CENSUS_PREFETCH` shows what the rules leave |
 | `tools/prefetch_ahead.py` | Puts the rules into the generated code (post_codegen runs it) |
 | `tools/miss_replay.cpp`, `tools/prefetch_tune.py` | The model and the search |
-| `tools/tests/prefetch_ahead_test.py`, `prefetch_tune_test.py`, `miss_census_test.cpp`, `silent_stores_test.py` | Their tests; run them after a change to any of these |
+| `tools/miss_left.py` | What the game still waits for with its rules, and the pattern behind each wait |
+| `tools/tests/prefetch_ahead_test.py`, `prefetch_tune_test.py` (the search and miss_left.py), `miss_census_test.cpp`, `silent_stores_test.py` | Their tests; run them after a change to any of these |
 
 A rule inside a function that a hand-written native replaces never runs; the native can ask for it with the macro
 `REX_PF_SITE_<address>(pointer)`.

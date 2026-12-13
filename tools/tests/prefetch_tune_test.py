@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -140,6 +141,35 @@ with tempfile.TemporaryDirectory(prefix='a b') as d:
                         '--raw', os.path.join(d, 'raw'), '--replay', exe, '--model', '--memory 240 --window 36 --fills 6 --far 16', '--logs', '--out', out], capture_output=True, text=True)
     print('\n'.join('    ' + l for l in r.stdout.splitlines()[-9:]))
     check('the tuner runs', r.returncode == 0, r.stderr[-600:])
+    check('its rules so far are gone when it ends', not os.path.exists(out + '.part'))
+    part = os.path.join(d, 'some.txt')      # tools/miss_left.py: the list's rule only, so the array's chain is what is left
+    open(part, 'w').write('82000000 lines 3300 3340\n')
+    l = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'miss_left.py'), a, '--sites', os.path.join(d, 'sites.txt'), '--gen', os.path.join(d, 'gen'), '--raw', os.path.join(d, 'raw'),
+                        '--replay', exe, '--rules', part, '--thread', '1', '--top', '3'], capture_output=True, text=True)
+    left = l.stdout.splitlines()
+    check('what is left: the threads with and without the rules', l.returncode == 0 and any(x.startswith('thread 1:') and 'with the rules' in x for x in left), l.stdout[:400] + l.stderr[-400:])
+    k = left.index('The loads that wait (% of what is left, and added up):') if l.returncode == 0 else 0
+    check('what is left: the array now, not the list', {x.split()[3] for x in left[k + 1:k + 3]} == {'82000010', '82000018'}, left[k:k + 4])
+    check('what is left: its pointer followed back to the array and its step', any('82000014 lwz r6,36(r4)' in x and '<- +36 of' in x and 'lwz r4,0(r8) [step 4 ' in x for x in left), left[-8:])
+    p = subprocess.Popen([sys.executable] + r.args[1:-1] + [out + '2'], stdout=subprocess.PIPE, text=True)      # stopped after its first finds
+    seen = []
+    for l in p.stdout:
+        seen.append(l)
+        if sum(' % ' in x or x.rstrip().endswith('%') for x in seen) >= 3:
+            break
+    p.kill()
+    p.wait()
+    for _ in range(100):      # its replay ends by itself once nobody asks it anything
+        try:
+            os.rename(exe, exe + '_')
+            os.rename(exe + '_', exe)
+            os.remove(exe)
+            break
+        except OSError:
+            time.sleep(0.2)
+    check('its replay ends too', not os.path.exists(exe))
+    part = pa.load_rules(out + '2.part') if os.path.exists(out + '2.part') else {}
+    check('stopped half-way: the finds were shown at once, and their rules are there to go on from', len(seen) >= 3 and part and set(part) <= {0x82000000, 0x8200000C, 0x82000024, 0x82000034, 0x82000038, 0x8200003C}, (seen[-1:], part))
     if r.returncode == 0:
         rules = pa.load_rules(out)
         kinds = {at: sorted(k for k, _ in v) for at, v in rules.items()}
