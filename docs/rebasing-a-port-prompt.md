@@ -169,7 +169,9 @@ The work, in order
 5. The Switch build and Ryujinx: the NRO with the game's shader package (tools\switch_shaders.ps1, the DKSH cache with
    tools\deko3d_variant_cache.py), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
    verify keys on. The picture must match the reference build's (the same scenes, and the PC build): every difference
-   found in a RenderDoc capture first. When a hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches
+   found in a RenderDoc capture first. Grep the codegen's log for "WARNING unhooked_d3d_check" (port 772): a
+   D3DVertexDeclaration_GetDeclaration the game links has to be bound by the port, and a hook added needs
+   tools/post_codegen.py again (the callers' calls are direct). When a hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches
    single hooks off by key (renut_hooks_off, renut_hooks_only): halve the list. A game that runs per frame slows down at a lower frame rate: compare its scenes
    by frame, not by time. The base's off-by-default.md section 1 keys: turn one on in the game's toml only after its
    own A/B shows the same fault. Keys the last release had on and the base has off, and fixes the original project

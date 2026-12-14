@@ -163,7 +163,11 @@ The work, in order
    Sonic 4's data.cpk). Before the first Renut build, list the argument registers each hooked D3D function reads in the
    generated code and compare them with the hook's signature: an LTCG-linked Direct3D drops constant arguments (Sonic
    4's CreateDevice and Present take none; docs/xdk-notes.md). A D3D function the game calls and no hook covers runs the
-   XDK's own body on Renut's device (N+'s level editor stopped in BeginIndexedVertices). When the picture breaks and a
+   XDK's own body on Renut's device (N+'s level editor stopped in BeginIndexedVertices). Grep the codegen's log for
+   "WARNING unhooked_d3d_check": the game links D3DVertexDeclaration_GetDeclaration, whose hook the base has but every port
+   binds itself. Unhooked, the game reads an Xbox object Renut does not make, and the fault looks like a broken shader
+   (Project Gotham Racing 3's striped car lights, in DLC cars only). After adding any hook run tools/post_codegen.py again:
+   the callers' calls are direct by then and would pass it by. When the picture breaks and a
    hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches single hooks off by key (renut_hooks_off,
    renut_hooks_only): halve the list. When the GPU limits the frame, look at the heaviest world pixel shaders: one that
    discards only below a constant (its material alpha) goes into renut_early_depth_shaders (docs/off-by-default.md). Check where the game reads its controller: banjo_late_input

@@ -921,3 +921,12 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 765 (game-code batch 4, the runtime): a game's semaphore polls and releases answered at the import, and the runtime's 700 busiest
   variables side by side. Both ports on the console, Beautiful Katamari: draw thread -9 %, main thread -5 %, all threads -6 % CPU time.
 - Port 766: release builds (LTO) link again; they stopped at `undefined reference to rex_quiet_base` since port 764.
+- Ports 767-770 (upstream ReXGlue v0.15.0): 767 XMA sounds that start in the middle of their buffer, or whose offset is past its end;
+  768 a switch's number of cases is exact (`codegen_switch_bound_straight_line`, on now; every switch of 17 games compared); 769 the
+  jump table reader; 770 the command ring tells the game its position before it waits. 768 and 769 take effect at the next code
+  generation.
+- Ports 772-773 (from pgr3-nx): a warning when a game links D3DVertexDeclaration_GetDeclaration and the port has not bound its hook (wrong
+  vertex layouts: PGR3's striped car lights; PGR4 has it unbound too), and tools/tiny_calls.py leaves out functions that name an inline leaf.
+- Port 771 (game-code batch 5): store checks in a straight line and four smaller ideas. Beautiful Katamari at the console's normal clocks,
+  plain builds: main thread -5.4 %, draw thread -6 %, all threads -3 % CPU time; about half of it to expect in a trained release.
+  `tools/console_scenes.py` compares builds over whole scenes, to a third of a per cent.

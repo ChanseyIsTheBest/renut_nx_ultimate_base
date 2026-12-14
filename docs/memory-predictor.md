@@ -41,6 +41,11 @@ milliseconds a frame at 30 fps, each race):
 | Port 755's code, no rules | 12.56, 12.73, 12.33 (-4.8 %) | 11.95, 11.92, 11.69 (-4.8 %) | 52.3, 52.6, 51.2 (-2 %) |
 | With 100 rules of its own | 12.46, 12.15 (-1.9 % more) | 11.26, 11.06 (-5.8 % more) | 51.3, 50.9 (-2 % more) |
 
+**The third game, Project Gotham Racing 3** (pgr3-nx's own report, 2026-12-14; the model only, not measured on the console yet): its main thread
+waits for memory 56 % of its time without rules, and 108 rules take 35 % off it on a track the search never saw (the render thread 9 %). A kind of
+rule tried there and dropped: 16-bit numbers that pick a pointer from a table (an expression graph's inputs). It worked as built and cost more
+than the plain "ahead" rules.
+
 The audio thread's gain is clear, the main thread's about as large as its races differ. The model had said -4.9 and -13.9 %, so a good third of it
 came. No look-ahead faulted, and the render thread and the GPU stayed as they were.
 
@@ -242,8 +247,12 @@ out what does not show. A kind that works goes to the base with its test, like a
 4. `tools/console_waits.py` (a build with `-DBANJO_SWITCH_GAME_LINES=ON`) says which guest instructions still wait.
 
 The model is fitted to the clocks above. A trip to the memory is a time, not a number of cycles, so at other clocks give the search
-the cycles it takes there, `--model "--memory N"` (80 ns x the CPU's GHz is a first guess). Nobody has measured the rules at
-stock clocks yet: expect less, the waits are a smaller part of the time there. It followed the main thread
+the cycles it takes there, `--model "--memory N"`. At the console's **normal clocks** (CPU 1020, memory 1600 MHz, handheld) that is about **200**
+(Beautiful Katamari, 2026-12-14: its main thread takes 103.9 G cycles for the demos there, 98.5 G at the clocks above): twice the
+nanoseconds, as the memory is slower and the GPU keeps it busy. The 48 rules searched again with that number became 66; the model promised
+1.2 % less on the main thread, **the console gave nothing** (95.9 s against 95.8 and 96.3; the prefetches' own share of the samples 6 -> 7 %).
+The old rules stayed: a second search for other clocks is not worth it. `--rounds 0 --start RULES` only judges a set of rules on the last
+recording. The model followed the main thread
 within 0.2 % of a core over the five builds it was fitted to, but promises too much for the draw thread and for what comes after the first large
 gains: take its last few per cent as a maybe.
 
