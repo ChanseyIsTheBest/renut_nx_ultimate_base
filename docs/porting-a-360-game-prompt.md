@@ -259,6 +259,20 @@ The work, in order
      - Once the game plays on the PC: record three busy places with a -DRENUT_MISS_CENSUS=ON build, look at the share
        each thread waits (`python tools/miss_left.py` without --rules), run the search on them, then post_codegen and the Switch
        build. The first search takes about an hour, nearly all of it the machine's.
+     - The trail (port 779) needs no pattern at all: the game's threads write down where they are, and a helper thread on a free core
+       fetches what came next the last time round (Katamari's main thread -9.3 % with ports 774 to 786; this one's first form alone -4.9 %). Give it this game's loads: with
+       the recordings `python tools/trail_tune.py` (the guide's step 8; never with --fans: slower on the console), or at once from the recorder's live list with --census, before any
+       search. In the console log "[trail]" names the threads it follows and how many visits came as the last time: under half, or a
+       helper that finds no free core, and it gives little. Measure with `memory_trail = false` against it in one build: the model has been wrong
+       about a whole list (port 790), so no list goes into a release that the console has not timed.
+     - What the prefetches cost: a console profile of a busy place with the stack sampler on, then `python tools/prefetch_price.py` (port 786). Over
+       some 2 % of a thread at prefetches, look at the rules of the functions it names, and time a build without them. A hint, no verdict: in
+       Katamari the rules it blamed were worth 10 % of the main thread (port 790). Rules searched with a base between ports 786 and 789
+       (the model then charged too much for a prefetch): search them again.
+     - The draw runs (port 782): in the console log's 10 s line "ring draw runs (A/B 530)" must count the race's or the level's draws. "0 runs of
+       0 draws" there means the game draws from a thread the base does not follow: find out why before any other render-thread work. The same
+       report's "conversions handed to the ring cleaner" (port 780) must not be 0 in a game with dynamic vertices; if core 2 is the game's
+       busiest, measure A/B 413 and 421 before shipping them on.
      - Then edit the predictor to fit this game: the search alone is not enough (the user, 2026-12-13). Its kinds of rule were made for
        Katamari's code patterns, and this game walks its data its own way. `python tools/miss_left.py` lists what the limiting thread
        still waits for and the pattern behind each wait. Read those functions, change or add kinds of rule that match them
@@ -289,6 +303,31 @@ The work, in order
        time (minutes; hours mean members inlined inside members multiplied: game-code-ideas.md's "Bugs").
        Batch 1's four measured-slower parts stay off (ideas 70, 98, 127, 142: docs/off-by-default.md section 18)
        unless this game's own console A/B says otherwise.
+   - What game-code batches 4 and 6 take for granted about every game, looked at once in this one (both are tests, not for play):
+     - A PC build with CMake RENUT_LATE_FORMS_CHECK=ON, through the scenes of step 1's census: grep its log for "[late forms]".
+       One kind of line is wanted, every 30 seconds: "[late forms] compared so far: ...; 0 differences", with both counts above
+       zero (a check that compared nothing is silent too: port 789). Every other line names the switch to turn OFF in this port's
+       app/CMakeLists.txt, after a look at why:
+       RENUT_STACK_RANGE (a guest stack outside its range or not aligned to 16), RENUT_CARD_BIT_TEST (a store into the device
+       registers' window), RENUT_STACK_VECTORS (a vector's stack slot that is not where the stack pointer says,
+       or a float or word taken from a vector that is not the one in the stack: that one is a bug of the step, report it).
+       Again after every regeneration of the code.
+     - After every Switch build: `python tools/fixed_ctx_check.py app/out/switch/renut` (the guest registers' fixed place, x27:
+       sdk/include/rex/ppc/fixed_ctx.h) has to say 0 and 0. Once, and again when hooks were added: a Switch build with
+       RENUT_FIXED_CTX_CHECK=ON played through the menus and some gameplay (Ryujinx will do). It stops with a "[fixed ctx]"
+       line where host code entered the game without setting x27: a call through a PPCFunc pointer of this port's own, which has to be
+       rex::ppc::CallGuest(function, ctx, base). Calls by name need nothing.
+       A port whose executable holds a second program that was built without this: --leave-out with its address range.
+       "reference is ambiguous" in a Switch build: a game function is declared both in an unnamed namespace (REX_IMPORT) and at
+       file scope (a hook). Its name is an object now, no longer one extern "C" function: move the REX_IMPORT out to file scope.
+     - The poison run (a PC build, banjo_hot_poison_dead = true, banjo_hot_guard_calls = 0, banjo_hot_guard_period = 1048576; the
+       demos or a level, 7 minutes) covers idea 271 too: an argument register that the last call destroyed is not handed to the next
+       call through a pointer. If the game breaks there and not with RENUT_LIVENESS_LEFTOVERS=0 in the environment of
+       tools/post_codegen.py, keep that for this port and say which function it was.
+   - Sound that loops: the decoder's work goes up with the sounds that play (Project Gotham Racing 3, eight cars: 110,000 contexts in
+     10 s, 0.9 of a core). Look at the "[xma] split" line in the port's heaviest scene. Katamari's toml has
+     banjo_xma_frame_cache = false: take that line out of this port's (the base's default is on), and give it room with
+     banjo_xma_frame_cache_mb (128 there, 56 used) if the "XMA frame cache" line answers less than nine in ten.
 7. The not-exact switches, each only after its census on this game's own race (docs/off-by-default.md sections 4, 7 and
    13; rebasing-a-port-prompt.md step 6 has the method in full). Every one is off in the base. The PC build counts what
    each would change while it runs the exact forms (banjo_diag_runtime_census = true: the "[census]" lines every 10 s),

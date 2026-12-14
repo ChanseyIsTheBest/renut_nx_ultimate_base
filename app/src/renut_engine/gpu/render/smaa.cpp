@@ -412,8 +412,11 @@ bool Prepare(VideoState &s, HostSurface *surface, uint32_t width, uint32_t heigh
     m.edge_framebuffer = MakeFramebuffer(s, {m.edges.texture.get(), m.src.texture.get()}, m.mask.texture.get());
     m.edge_only_framebuffer = MakeFramebuffer(s, {m.edges.texture.get()}, m.mask.texture.get());  // pgr4-nx
     m.weights_framebuffer = MakeFramebuffer(s, {m.weights.texture.get()}, m.mask.texture.get());
-    for (auto &t : m.targets)  // (they name the old mask)
+    for (auto &t : m.targets) {  // (they name the old mask)
+      if (t.framebuffer)
+        Video::DropFramebufferLocked(t.framebuffer);  // pgr3-nx (2026-12-14): with the frame, as below
       t = {};
+    }
     m.target_framebuffer = nullptr;
     if (!m.edge_framebuffer || !m.weights_framebuffer)
       return Fail("its framebuffers");
@@ -454,6 +457,11 @@ bool Prepare(VideoState &s, HostSurface *surface, uint32_t width, uint32_t heigh
       for (u32 i = 0; i < ways; ++i)
         if (!m.targets[i].framebuffer || m.targets[i].used < hit->used)
           hit = &m.targets[i];
+      // pgr3-nx (2026-12-02, #116; on this base 2026-12-14): the replaced one retired with the frame, not destroyed here. PGR3's
+      // target surface is made again every frame, so no entry ever answers: one framebuffer destroyed a frame, each a wait
+      // for the command stage to play all it holds (the record worker's line: 207 drains a 10 s, every one a framebuffer).
+      if (hit->framebuffer)
+        Video::DropFramebufferLocked(hit->framebuffer);
       hit->framebuffer = MakeFramebuffer(s, {surface->texture.get()}, m.mask.texture.get());
       hit->surface = surface;
       hit->generation = surface->generation;

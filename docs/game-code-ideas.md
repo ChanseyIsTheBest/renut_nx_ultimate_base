@@ -672,6 +672,49 @@ instructions: call arguments); vcmpbfp's two bits with BIT (three places in the 
 running instructions now); big pages (there since November, and this game's data is in the view that has them). **The processor's own
 counters** (cache misses, mispredicted branches): PMUSERENR_EL0 is 0 on every core, Horizon keeps them to itself.
 
+## Batch 6: the main thread (the user, 2026-12-14: "keep grinding out universal performance improvements on the cpu for guest (Game) code even if they are small"; "main thread game code"; "you can do deep and complex changes")
+
+Base port 778. Normal clocks, as batch 5. Three ideas, all exact, all on:
+
+| # | Idea | What it does here | Switch |
+|---|---|---|---|
+| 267 | The guest registers' place (`PPCContext*`) in x27 for all game code (`rex/ppc/fixed_ctx.h`, `tools/fixed_ctx.py`): no game function takes, saves or hands on that argument any more, and host code enters the game through one gate (`RexGuestCall`) | 37,900 functions a pushed register and a move shorter; a frame's calls 5 % fewer instructions | CMake `RENUT_FIXED_CTX`; `RENUT_FIXED_CTX_CHECK` compares it at every call; `tools/fixed_ctx_check.py` reads the finished program |
+| 268 | A vector's stack slot addressed by the stack pointer as it is, and a float read back out of a vector's slot taken from the vector's register (`tools/stack_vectors.py`); a single's conversion that only looks at zeros (`SingleToDoublePure`) | 2,043 accesses, 111 lanes; a load of four bytes out of a vector just stored waited for the store | CMake `RENUT_STACK_VECTORS` (`RENUT_LATE_FORMS_CHECK` compares, in a PC or a Switch build; since port 789) |
+| 271 | An argument is a value somebody put there (`tools/reg_liveness.py`): a volatile register that the last call destroyed, and nobody wrote since, is not read by the next call through a pointer | The copies loaded r4 to r10 back after a call and stored them before the next, garbage both times: register hand-overs left out 363,000 -> 537,000 (general), 962,000 -> 1,105,000 (float) | environment `RENUT_LIVENESS_LEFTOVERS=0` |
+
+| CPU seconds, three demos | Before | 267 (two runs) | 267, 268 | 267, 268, 271 |
+| --- | --- | --- | --- | --- |
+| Main thread | 96.60 | 96.25, 96.41 (-0.3 %) | 96.02 (-0.6 %) | 95.54 (-1.1 %) |
+| Draw thread | 82.66 | 82.47, 85.30 | 82.80 | 82.53 |
+| All threads | 266.38 | 265.65, 268.94 | 266.42 | 264.89 (-0.6 %) |
+
+**The lesson: instructions are no longer what the main thread waits for.** The model had promised 2 to 5 % for 267 alone. Of 4,400 samples of the main
+thread, taken where the oldest unfinished instruction stands, **62 % are at loads** (43 % words of the game's data, 11 % vectors, 8 % store
+cards), and integer work, 39 % of the instructions, has 11 %. What is saved at a call ran beside something that waited anyway.
+
+Traps of 267, each with its test (`tools/tests/fixed_ctx_test.py`): GCC 16 forgets that a register is taken when its declaration comes out of a
+precompiled header; `__restrict` on a context argument lets it assume that the register's way to the same memory does not exist; an LTO link needs
+`-ffixed-x27`.
+
+**Tried and dropped** (the model, some of them built): `preserve_none` for every guest function (+0.5 to +1.4 %); the memory's base or r1 in a fixed register
+too (+0.6, -0.3 %); every loop's barrier out (nothing in sum: some loops -19 %, others +21 %: out of registers); mispredicted branches (5 % at most, a
+long tail); r1 and r3 to r7 in registers between copies (no cycles in the model).
+
+## Batch 7: the hottest loops (2026-12-15)
+
+Base port 786. 145,000 samples of the main thread at normal clocks, added up by machine loop instead of by function: 88 % are in loops, the ten
+hottest have a third. Three general shapes came out of reading them:
+
+| # | Idea | What it does here | Switch |
+|---|---|---|---|
+| 272 | A loop whose only stores are checked ones (idea 215): neighbouring checks make one branch, the card is marked only with a store made, and what the loop loads from a place that stays the same is kept in a local and loaded again after a store (`tools/silent_stores.py`, `loops`) | The second hottest loop, 5.9 % of the main thread: "clear a byte and a word in each of 750 objects". 33 instructions a round -> 22, eight loads -> four; 13.1 -> 9.1 cycles in the processor's model | environment `RENUT_SILENT_LOOPS` |
+| 273 | A whole-number word read back from a vector just stored on the stack is the vector's lane (`tools/stack_vectors.py`, `REX_STACK_WORD`) | The flags of a vector comparison, read as three words: the words at 4 and 12 waited until the store was in the cache, three quarters of the loop's time | CMake `RENUT_STACK_VECTORS` |
+| 274 | A vector made of two or three words just stored, and one that lay there, is put together from the registers and a load of four bytes (`tools/stack_forward.py`) | 24 -> 39 places; x, y and z worked out, w stays | environment `RENUT_STACK_FORWARD_FOUR=1`: four words only |
+
+**What a prefetch costs** (`tools/prefetch_price.py`): 6.9 % of those samples are at prefetch instructions, 3.7 % at loads made only for one. (Not a gain to
+have: without them the main thread was 11.7 % slower, port 790.)
+docs/memory-predictor.md, "Checking on the console".
+
 ## What the other ports found (2026-12-09)
 
 Read before each batch, so an idea another port measured as no gain is not tried again: blur-nx, sasrt-nx, ssasr-nx

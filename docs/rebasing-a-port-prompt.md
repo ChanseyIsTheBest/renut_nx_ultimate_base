@@ -226,6 +226,24 @@ The work, in order
       17,120 of 31.6 M single operations with a non-single input, the guard retired after 32 looks (188 changed
       groups, all marked), the verify 0 of 1,472 draws differ, no state-tagged staged draw, FL FR C filled, the r1
       mirror 0 differences in 21.5 M calls, 860,933 stack forwards with 0 differences.
+      What game-code batches 4 and 6 take for granted, looked at once in this game: a PC build with CMake
+      RENUT_LATE_FORMS_CHECK=ON through <CENSUS_SCENES>. The line wanted, every 30 seconds: "[late forms] compared so far: ...;
+      0 differences", with both counts above zero (before port 789 the PC build compared no stack vector and was silent: a run
+      made then proves nothing, do it again). Any other "[late forms]" line names the switch to turn OFF for this game
+      (RENUT_STACK_RANGE, RENUT_CARD_BIT_TEST, RENUT_STACK_VECTORS), after a look at why. After every Switch
+      build `python tools\fixed_ctx_check.py app\out\switch\renut` has to say 0 and 0, and once a Switch build with
+      RENUT_FIXED_CTX_CHECK=ON is played through menus and gameplay (Ryujinx will do): a "[fixed ctx]" line names a game function that
+      host code entered without setting x27, always a call through a PPCFunc pointer of the port's own: write
+      rex::ppc::CallGuest(function, ctx, base) there. Calls by name need nothing (sdk\include\rex\ppc\fixed_ctx.h).
+      A port whose executable holds a second program that was built without this: --leave-out with its address range.
+      "reference is ambiguous" in a Switch build: a game function is declared both in an unnamed namespace (REX_IMPORT) and at
+      file scope (a hook). Its name is an object now, no longer one extern "C" function: move the REX_IMPORT out to file scope.
+      The poison run of this step covers idea 271 too (an argument register that the last call destroyed is not handed to the next
+      call through a pointer): if the game breaks there and not with RENUT_LIVENESS_LEFTOVERS=0 in the environment of
+      tools\post_codegen.py, keep that for this port.
+      Sound that loops: look at the "[xma] split" line in the heaviest scene. If the decoder takes more than a tenth of a core,
+      banjo_xma_frame_cache = true (the base's default; Katamari's toml, which older ports copied, has false) and banjo_xma_frame_cache_mb = 128:
+      it took Project Gotham Racing 3's from 0.9 of a core to 0.08.
       Not in this run, as each changes what runs or needs its own build: the stale-read and memo censuses (one PC
       census build can carry both, SSASR_STALE_CENSUS=ON and SSASR_MEMO_CENSUS=ON); the guard races (d, h, and i's
       SSASR_GUARD_RELAXED_FLAGS, a guard build of its own so its differences are the flags' alone); the poison race
@@ -499,6 +517,20 @@ The work, in order
      - Once the game plays on the PC: record three busy places with a -DRENUT_MISS_CENSUS=ON build, look at the share
        each thread waits (`python tools/miss_left.py` without --rules), run the search on them, then post_codegen and the Switch
        build. The first search takes about an hour, nearly all of it the machine's.
+     - The trail (port 779) needs no pattern at all: the game's threads write down where they are, and a helper thread on a free core
+       fetches what came next the last time round (Katamari's main thread -9.3 % with ports 774 to 786; this one's first form alone -4.9 %). Give it this game's loads: with
+       the recordings `python tools/trail_tune.py` (the guide's step 8; never with --fans: slower on the console), or at once from the recorder's live list with --census, before any
+       search. In the console log "[trail]" names the threads it follows and how many visits came as the last time: under half, or a
+       helper that finds no free core, and it gives little. Measure with `memory_trail = false` against it in one build: the model has been wrong
+       about a whole list (port 790), so no list goes into a release that the console has not timed.
+     - What the prefetches cost: a console profile of a busy place with the stack sampler on, then `python tools/prefetch_price.py` (port 786). Over
+       some 2 % of a thread at prefetches, look at the rules of the functions it names, and time a build without them. A hint, no verdict: in
+       Katamari the rules it blamed were worth 10 % of the main thread (port 790). Rules searched with a base between ports 786 and 789
+       (the model then charged too much for a prefetch): search them again.
+     - The draw runs (port 782): in the console log's 10 s line "ring draw runs (A/B 530)" must count the race's or the level's draws. "0 runs of
+       0 draws" there means the game draws from a thread the base does not follow: find out why before any other render-thread work. The same
+       report's "conversions handed to the ring cleaner" (port 780) must not be 0 in a game with dynamic vertices; if core 2 is the game's
+       busiest, measure A/B 413 and 421 before shipping them on.
      - Then edit the predictor to fit this game: the search alone is not enough (the user, 2026-12-13). Its kinds of rule were made for
        Katamari's code patterns, and this game walks its data its own way. `python tools/miss_left.py` lists what the limiting thread
        still waits for and the pattern behind each wait. Read those functions, change or add kinds of rule that match them

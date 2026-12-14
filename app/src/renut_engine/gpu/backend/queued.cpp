@@ -169,6 +169,12 @@ REXCVAR_DEFINE_BOOL(banjo_renut_neon_compare, true, "Banjo/Enhancements",
 // ssasr-nx's PC census: at 32 MB thousands made and deleted every 10 s; at 96 MB none after warm-up. Mind the heap.
 // The user (2026-11-27): 64 MB by default (Beautiful Katamari: 30.5 MB held at 32 with none made, 47.8 MB with the
 // submit worker on).
+REXCVAR_DEFINE_INT32(renut_capture_pool_count, 8192, "Renut",
+                     "Renut's renderer, without banjo_renut_small_captures: how many queued draws' captures the pool keeps for "
+                     "later (2,048 before: a game that draws more a frame had the rest deleted by the render thread and made "
+                     "again by its own, every frame). Past 2,048 only while ssasr_capture_pool_mb has room")
+    .range(2048, 16384)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(ssasr_capture_pool_mb, 64, "Banjo/Enhancements",
                      "The capture pool's byte cap in MB (8-512): 64 (the user's default, 2026-11-27; 32 before); ssasr-nx "
                      "uses 96 (its census: the pool's churn gone). Check the game's heap headroom first (ssasr_renut_host50_census's capture pool line)")
@@ -575,6 +581,14 @@ private:
   // 12.9 KB each: the byte cap holds them to about as many as before (32 MB: 2,048 of those were 26 MB).
   static constexpr size_t kMaxFree = 2048;        // more than a frame's draws in flight (banjo-nx: ~2,000 a frame)
   static constexpr size_t kMaxFreeSmall = 8192;   // bangaio-nx: twice the storm's
+  // pgr3-nx (2026-12-14, renut_capture_pool_count): without banjo_renut_small_captures the pool kept 2,048. PGR3's eight cars draw
+  // 3,000 to 4,600 times a frame, so the render thread deleted a thousand captures and more every frame (each a free under the
+  // malloc lock: _free_r and its mutex 5 % of its samples on the console) and the game thread made them again, 12.9 KB zeroed
+  // each. Past 2,048 the byte cap holds (ssasr_capture_pool_mb).
+  static size_t MaxFree() {
+    static const size_t v = size_t(std::clamp(int(REXCVAR_GET(renut_capture_pool_count)), 2048, 16384));
+    return v;
+  }
   // ssasr-nx (2026-11-27, the malloc follow-up's third fix): 96 MB, was 32. The PC census: the pool at 28-31 MB of the
   // 32 in five reports of six, making and deleting 3,700-4,700 captures a report (each new one empty, grown again on the
   // game thread). The console's heap at its race peak: 1,244 MB in use of 3,030 (14 MB of it free in 83,568 pieces:
@@ -599,7 +613,8 @@ private:
     std::vector<DrawCapture *> &list = big ? big_ : free_;
     std::vector<u32> &held = big ? big_held_ : free_held_;
     const size_t count = free_.size() + big_.size();
-    if (small ? count >= kMaxFreeSmall || held_ + c_held > MaxHeldBytes() : count >= kMaxFree)
+    if (small ? count >= kMaxFreeSmall || held_ + c_held > MaxHeldBytes()
+              : count >= MaxFree() || (count >= kMaxFree && held_ + c_held > MaxHeldBytes()))  // pgr3-nx (2026-12-14)
       return false;
     list.push_back(c);
     held.push_back(c_held);

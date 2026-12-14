@@ -1005,6 +1005,9 @@ struct Bound {
   // pgr4-nx (2026-12-10, A/B 590): the zero stream (zero_stream at kZeroStreamSlot) is bound in this list: only the
   // two zero binds use that slot, both with the same view.
   bool zero_bound = false;
+  // pgr3-nx (2026-12-02, its per-draw batch's #141; on this base 2026-12-14): raised by every change of the viewport state below
+  // (SetViewport's, and each reset of viewport_set); never back to a number a draw kept (ResetBound). See pgr3_viewport_skip.
+  uint32_t viewport_serial = 1;
   UploadAllocation zero_stream;
   UploadAllocation empty_stream;  // deadpool-nx (deadpool_whole_sparse_streams): kEmptyStreamSize zeros
   ConstantUpload vs_constants, ps_constants;
@@ -1138,12 +1141,14 @@ bool SasrtExpNoExports() {
                                                                      viewport};
     cmd->setViewports(viewports, count);
     g_bound.viewport = viewport;
+    ++g_bound.viewport_serial;  // pgr3-nx (#141)
   }
   if (!g_bound.viewport_set || more || r.left != scissor.left || r.top != scissor.top ||
       r.right != scissor.right || r.bottom != scissor.bottom) [[unlikely]] {
     const plume::RenderRect scissors[d3d::kMaxRenderTargets] = {scissor, scissor, scissor, scissor};
     cmd->setScissors(scissors, count);
     g_bound.scissor = scissor;
+    ++g_bound.viewport_serial;  // pgr3-nx (#141)
   }
   if (!g_bound.viewport_set || more) [[unlikely]]
     g_bound.viewport_count = count;
@@ -3315,11 +3320,13 @@ bool ZeroStreamOnceOn_slow_() {
                                             on && banjo::renut_gpu::g_ab_off_plain != 590);
 }
 [[gnu::cold, gnu::noinline]] void ResetBound(uint64_t generation) {
+  const uint32_t viewport_serial = g_bound.viewport_serial;  // pgr3-nx (#141)
   static const bool in_place = REXCVAR_GET(renut_reset_bound_in_place);
   if (in_place && banjo::renut_gpu::g_ab_off_plain != 585)
     ::new (static_cast<void *>(&g_bound)) Bound{};
   else
     g_bound = Bound{};
+  g_bound.viewport_serial = viewport_serial + 1;  // pgr3-nx (#141)
   g_bound.generation = generation;
 }
 [[gnu::always_inline]] inline void SyncBound(VideoState &s) {  // banjo-nx (2026-10-27): inline (a call a draw)
@@ -3697,7 +3704,7 @@ void UiDepthEnsureLocked(plume::RenderRect want) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 void UiDepthCompleteLocked() {
   if (g_uip.active) {
@@ -4113,7 +4120,7 @@ void DropSmallerDepth(const GuestDevice &device, Targets &t, uint64_t vs_hash, u
         g_bound.framebuffer = nullptr;
         g_bound.pipeline = nullptr;
         g_bound.layout = false;
-        g_bound.viewport_set = false;
+        g_bound.viewport_set = false, ++g_bound.viewport_serial;
         return;
       }
     }
@@ -4534,7 +4541,7 @@ bool InheritEdramSurfaceLocked(HostSurface *target, bool from_view_sync = false)
     g_bound.framebuffer = nullptr;
     g_bound.pipeline = nullptr;
     g_bound.layout = false;
-    g_bound.viewport_set = false;
+    g_bound.viewport_set = false, ++g_bound.viewport_serial;
   }
   return true;
 }
@@ -4715,7 +4722,7 @@ void CarryEdramBeforeDrawLocked(const Targets &t) {
     g_bound.framebuffer = nullptr;
     g_bound.pipeline = nullptr;
     g_bound.layout = false;
-    g_bound.viewport_set = false;
+    g_bound.viewport_set = false, ++g_bound.viewport_serial;
   }
 }
 
@@ -10252,6 +10259,18 @@ void MeshNextStep(MeshObject &e) {
     }
   }
 }
+// pgr3-nx (2026-12-02, its per-draw batch's #141; on this base 2026-12-14): see FastDrawLocked's SetViewport.
+REXCVAR_DEFINE_BOOL(pgr3_viewport_skip, true, "PGR3/Renderer",
+                    "Renut's fast draw path: SetViewport not called while its inputs and the list's viewport state are "
+                    "what its last call left (it would set nothing). Exact. In-run A/B 428")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+RENUT_SWITCH_HOT(Pgr3ViewportSkipOn, ::banjo::renut_gpu::kDsPgr3ViewportSkip)
+bool Pgr3ViewportSkipOn_slow_() {
+  static const bool on = REXCVAR_GET(pgr3_viewport_skip);
+  return ::banjo::renut_gpu::DrawSwitchFill(::banjo::renut_gpu::kDsPgr3ViewportSkip,
+                                            on && banjo::renut_gpu::g_ab_off_plain != 428);
+}
+
 // pgr4-nx (2026-12-05, the user's 24 h render-thread task): see FastDrawLocked's prefetch of the index buffer header.
 REXCVAR_DEFINE_BOOL(renut_ib_header_prefetch, true, "Renut",
                     "Renut's renderer: the fast path prefetches an indexed draw's index buffer header (guest memory) as it "
@@ -15684,7 +15703,8 @@ void FinishRecordingLocked(VideoState &) {
 // at the end of a heap allocation, or a buffer freed between the draw and the kick): on the Xbox 360 the GPU reads
 // whatever is there, here the read faulted the render thread in ConvertVertices (dishonored-nx: guest 0x9192B000, its
 // rex_crash.log of 2026-10-29). Host memory (a draw's copied user-pointer vertices) is always readable.
-static bool GuestBytesReadable(const u8 *p, size_t len) {
+// 'memo' false: without the kept answers below, which are the render thread's (a conversion on another thread).
+static bool GuestBytesReadable(const u8 *p, size_t len, bool memo = true) {
   if (!p || !len)
     return true;
 #if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && defined(__aarch64__))
@@ -15726,11 +15746,11 @@ static bool GuestBytesReadable(const u8 *p, size_t len) {
     uint32_t lo = 0, hi = 0;
     uint64_t generation = 0;
   };
-  static ReadableMemo memo[64];
+  static ReadableMemo kept[64];
   const uint32_t lo = uint32_t(address), hi = uint32_t(address + len - 1);
-  const bool memo_on = sasrt::gpu_round::On(sasrt::gpu_round::kRt2ReadableMemo);
+  const bool memo_on = memo && sasrt::gpu_round::On(sasrt::gpu_round::kRt2ReadableMemo);
   const uint64_t generation = rex::memory::g_page_access_generation.load(std::memory_order_acquire);
-  ReadableMemo &m = memo[(lo >> 16) & 63u];
+  ReadableMemo &m = kept[(lo >> 16) & 63u];
   if (memo_on && m.heap == heap && m.generation == generation && m.lo <= lo && hi <= m.hi) {
     sasrt::gpu_round::Count(sasrt::gpu_round::kRt2ReadableMemo);
     return true;
@@ -15752,21 +15772,82 @@ static bool GuestBytesReadable(const u8 *p, size_t len) {
 // dishonored-nx (2026-10-31; port 101): how many bytes from 'p' on are readable (whole 4 KB pages, as far as the first
 // page that is not). A stream whose range ran a little past its allocation keeps its real vertices; only the part past
 // the commit is zero (dishonored-nx: zeroing it all made black models at a distance).
-static size_t GuestReadablePrefix(const u8 *p, size_t len) {
-  if (!banjo::renut_gpu::VertexReadableCheckOn() || GuestBytesReadable(p, len))
+static size_t GuestReadablePrefix(const u8 *p, size_t len, bool memo = true) {
+  if (!banjo::renut_gpu::VertexReadableCheckOn() || GuestBytesReadable(p, len, memo))
     return len;
   constexpr size_t kPage = 4096;
   size_t done = 0;
   const size_t head = kPage - size_t(reinterpret_cast<uintptr_t>(p) & (kPage - 1));
   size_t step = std::min(len, head);
   while (done < len) {
-    if (!GuestBytesReadable(p + done, step))
+    if (!GuestBytesReadable(p + done, step, memo))
       break;
     done += step;
     step = std::min(kPage, len - done);
   }
   return done;
 }
+
+// pgr3-nx (2026-12-02, the per-draw batch's #119 and #124, docs/pgr3-draw-batch.md; on the base of 2026-12-14): a kick's vertex
+// conversions and its fetch data copies made on the ring cleaner's thread (core 2), in order in front of the cleaning of the
+// upload ranges they write (QueueBackgroundReads: a range waits for the work queued before it, and every submit waits for its
+// ranges). The render thread keeps the readable check, the log and the cache's bookkeeping, which read no converted byte.
+// The game hears of a fence, a callback, a frame or a drain only once the reads are done (render_thread::NoteDeferredReads),
+// as it may write those bytes again then. The same bytes. PGR3's console, Tokyo's start grid: -4.8 % and
+// -1.7 % render thread. (pgr4-nx's renut_kick_copies_off_thread makes the copies alone, on the stage's core 3, which PGR3's audio
+// fills: +0.7 % there.)
+}  // namespace renut::gpu
+REXCVAR_DEFINE_BOOL(pgr3_fills_off_thread, true, "PGR3/Renderer",
+                    "Renut's renderer, deko3d: a kick's vertex conversions on the upload ring cleaner's thread, not the render "
+                    "thread (needs the ring cleaner). The same bytes. In-run A/B 413")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(pgr3_fetch_copies_off_thread, true, "PGR3/Renderer",
+                    "Renut's renderer, deko3d: a kick's vertex fetch data copies there too. The same bytes. In-run A/B 421")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace renut::gpu {
+struct Pgr3FillJob {
+  struct Fill {
+    u32 host_stride, first_element, element_count;
+    const u8 *guest;
+    u32 stride, count, good, endian;  // good: the vertices converted (the rest zeros: an uncommitted page)
+    u8 *host;
+  };
+  std::vector<Fill> fills;
+  std::vector<HostVertexElement> elements;
+  struct Copy {
+    u8 *dst;
+    const u8 *src;
+    u32 readable, size;
+  };
+  std::vector<Copy> copies;
+  // renut-ultimate (audit, 2026-12-15): the pages' state as the render thread checked them. Any page that lost read access
+  // since (a buffer the game freed right after the kick) has them looked at again here, right before they are read, as
+  // they were when the render thread read them.
+  uint64_t generation = rex::memory::g_page_access_generation.load(std::memory_order_acquire);
+  void Run() {
+    if (rex::memory::g_page_access_generation.load(std::memory_order_acquire) != generation) [[unlikely]] {
+      for (Fill &f : fills)
+        if (f.good && f.stride)
+          f.good = std::min(f.good, u32(GuestReadablePrefix(f.guest, size_t(f.good) * f.stride, false) / f.stride));
+      for (Copy &c : copies)
+        c.readable = u32(GuestReadablePrefix(c.src, c.readable, false));
+    }
+    for (const Fill &f : fills) {
+      if (f.good)
+        ConvertVertices(elements.data() + f.first_element, f.element_count, f.host_stride, f.guest, f.stride, f.good,
+                        f.endian, f.host);
+      if (f.good < f.count) [[unlikely]]
+        std::memset(f.host + size_t(f.good) * f.host_stride, 0, size_t(f.count - f.good) * f.host_stride);
+    }
+    for (const Copy &c : copies) {
+      if (c.readable)
+        std::memcpy(c.dst, c.src, c.readable);
+      if (c.readable < c.size) [[unlikely]]
+        std::memset(c.dst + c.readable, 0, c.size - c.readable);
+    }
+  }
+};
+uint64_t g_pgr3_fills_moved = 0, g_pgr3_fills_kept = 0, g_pgr3_copies_moved = 0;  // the 10 s line's
 
 // sasrt-nx (2026-12-02, the user: "try and fix vertex explosions with the other frames ahead setting"):
 // sasrt_renut_kick_stream_copies. One frame ahead (rr6_frames_ahead 1; SASRT's sasrt_renut_frames_ahead), the game writes the next frame's dynamic
@@ -16112,8 +16193,69 @@ constexpr bool SteadyCensusOn() { return false; }
 void FlushVertexFillsLocked() {
   ++g_flush_serial;  // banjo-nx: banjo_renut_exact_streams' intervals
   banjo::renut_gpu::CountKick();
+  const bool had_copies = !g_copy_fills.empty();  // (renut_fetch_copy_census)
   static uint32_t unreadable_logged = 0;  // dishonored-nx (2026-10-30; port 101)
   static const bool redeem = REXCVAR_GET(banjo_renut_stream_redeem);  // port 145 (tw2de_nx's), on by default
+  // pgr3-nx (2026-12-02, #119 and #124; Pgr3FillJob). Not with held export buffers (the list below lets them go, and a fill may
+  // read one), not in the store cards' verify form (it reads converted bytes back, and its check in ConvertVertices is one
+  // thread's), not with the kick's own copies (sasrt_renut_kick_stream_copies: they are gone after this call).
+#if defined(PLUME_DEKO3D)
+  static const bool fills_key = REXCVAR_GET(pgr3_fills_off_thread), copies_key = REXCVAR_GET(pgr3_fetch_copies_off_thread);
+  const bool off_ok = (fills_key || copies_key) && g_held_retired.empty() && !banjo::renut_gpu::StoreCardsVerifyOn() &&
+                      !KickCopiesOn() && !SteadyCensusOn();
+  const bool fills_off = off_ok && fills_key && !g_stream_fills.empty() && banjo::renut_gpu::g_ab_off_plain != 413;
+  const bool copies_off = off_ok && copies_key && !g_copy_fills.empty() && banjo::renut_gpu::g_ab_off_plain != 421 &&
+                          !render_thread::KickCopierOn();  // (A/B 526's thread makes them when a game asks for it)
+  if (fills_off || copies_off) {
+    auto job = std::make_shared<Pgr3FillJob>();
+    if (copies_off) {
+      job->copies.reserve(g_copy_fills.size());
+      for (const PendingCopy &c : g_copy_fills) {
+        job->copies.push_back({c.dst, c.src, u32(GuestReadablePrefix(c.src, c.size)), c.size});
+        g_fetch_fill_bytes += c.size;  // banjo-nx (2026-10-27): the 10 s line's
+      }
+      g_pgr3_copies_moved += g_copy_fills.size();
+      g_copy_fills.clear();
+    }
+    if (fills_off) {
+      job->fills.reserve(g_stream_fills.size());
+      for (const PendingStreamFill &f : g_stream_fills) {
+        const size_t bytes = size_t(f.count) * f.stride;
+        const size_t readable = GuestReadablePrefix(f.guest, bytes);
+        u32 good = f.count;
+        if (readable < bytes) [[unlikely]] {
+          good = f.stride ? u32(readable / f.stride) : 0u;
+          if (unreadable_logged < 16) {
+            ++unreadable_logged;
+            RGPU_WARN("[streams] vertex stream {} bytes not committed in guest memory past {} bytes: {} of {} vertices "
+                      "converted, the rest zeros (dishonored_renut_vertex_readable_check)",
+                      bytes, readable, good, f.count);
+          }
+        }
+        if (::renut::gpu::host_batch::CensusOn())  // (counted as below)
+          ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertRangeBytes, uint64_t(f.count) * f.host_stride);
+        job->fills.push_back({f.host_stride, f.first_element, f.element_count, f.guest, f.stride, f.count, good, f.endian,
+                              f.host});
+        if (readable < bytes)
+          continue;  // (not tracked, as below)
+        if (f.cacheable)
+          TrackConvertedStream(f);
+        else if (redeem && f.stride)
+          RedeemQuietStream(f);
+      }
+      // (#139: copied in one allocation, not swapped: the swap left the render thread's vector without room at every kick.)
+      job->elements.assign(g_fill_elements.begin(), g_fill_elements.end());  // (TrackConvertedStream read them above)
+      g_pgr3_fills_moved += job->fills.size();
+      g_stream_fills.clear();
+    }
+    const uint64_t seq = QueueBackgroundReads([job] { job->Run(); });
+    if (seq)
+      render_thread::NoteDeferredReads(seq);
+    else
+      job->Run();
+  }
+  g_pgr3_fills_kept += g_stream_fills.size();
+#endif
   for (const PendingStreamFill &f : g_stream_fills) {
     // sasrt-nx (2026-12-02, sasrt_renut_kick_stream_copies): the kick's copy of these bytes when there is one: the
     // conversion and the stream cache's tracking (its hash and its copy) read it, not the guest bytes, which may be the
@@ -16189,6 +16331,9 @@ void FlushVertexFillsLocked() {
   g_fill_elements.clear();
   // sasrt-nx (2026-11-12, batch C/D, item D2; port 93): the ones only this list holds go to the pool (64 at most, up
   // to 1 MB each)
+  // renut-ultimate (audit, 2026-12-15): an earlier kick's conversions, handed to the ring cleaner, may still read one.
+  if (!g_held_retired.empty())
+    WaitBackgroundReads();
   for (auto &p : g_held_retired)
     if (p && p.use_count() == 1 && g_held_pool.size() < 64 && p->capacity() <= (1u << 20))
       g_held_pool.push_back(std::move(p));
@@ -16246,7 +16391,7 @@ void FlushVertexFillsLocked() {
   if (FetchCensusOn()) [[unlikely]] {
     // pgr4-nx (2026-12-05, renut_fetch_copy_census): the kicks, and every 10 s the buffers copied most (by bytes).
     ++g_fetch_census_kicks_all;
-    if (!g_copy_fills.empty())
+    if (had_copies)
       ++g_fetch_census_kicks;
     static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     if (std::chrono::steady_clock::now() >= next) {
@@ -16970,6 +17115,8 @@ struct KeyHot {
 };
 struct FastState {
   bool valid = false;
+  u8 vp_count = 0;    // pgr3-nx (#141): the colour target count and g_bound.viewport_serial after this path's last SetViewport
+  u32 vp_serial = 0;  // (0: the next fast draw sets it)
   uint64_t seq = 0;
   ShaderRecord *vs = nullptr, *ps = nullptr;  // ps: the device's, before the depth-only answer
   plume::RenderShader *host_vs = nullptr, *host_ps = nullptr;
@@ -17549,13 +17696,13 @@ void FlushResolveMipsLocked(HostTexture &t) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 // sasrt-nx (2026-10-20, sasrt_renut_deko3d_clear_new; surfaces.cpp): a new target was cleared with its own framebuffer.
 void ForgetBoundTargetsLocked() {
   g_bound.framebuffer = nullptr;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 // asura-nx: the bound framebuffer, pipeline, layout and viewport forgotten (textures.cpp CopyStackedResolve's draws).
@@ -17563,7 +17710,7 @@ void ForgetBoundGraphicsStateLocked() {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 void InvalidateFastDrawLocked() {
@@ -19007,6 +19154,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
         RGPU_WARN("banjo_renut_fast_draw_verify: the kept viewport differs from the one computed");
     }
     f.viewport = viewport;
+    f.vp_serial = 0;  // pgr3-nx (#141): this draw sets it
     f.viewport_tiles = g_tiles.size();
     f.viewport_predication = g_replay_predication;
     SetShared(sc, sc.screen_space, u32(viewport.screen_space ? 1 : 0));
@@ -19818,7 +19966,14 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
     plume::Deko3DPrefetchPipelineShaders(pipeline);  // banjo-nx (2026-10-27): while the viewport and layout go first
 #endif
   uint64_t steady_sub_t13 = steady_on ? SteadyTicks() : 0;  // renut_steady_census: viewport, pipeline and push binds
-  SetViewport(cmd, f.viewport.viewport, f.viewport.scissor, targets.color_count);
+  // pgr3-nx (#141, pgr3_viewport_skip, A/B 428): not called when the kept viewport and the target count are the last fast
+  // draw's and the list's viewport state is what that draw's call left: it would set nothing (its compares read Bound's
+  // viewport lines, 25 KB from the first).
+  if (f.vp_serial != g_bound.viewport_serial || f.vp_count != targets.color_count || !Pgr3ViewportSkipOn()) {
+    SetViewport(cmd, f.viewport.viewport, f.viewport.scissor, targets.color_count);
+    f.vp_serial = g_bound.viewport_serial;
+    f.vp_count = u8(targets.color_count);
+  }
   if (!g_bound.layout) {
     cmd->setGraphicsPipelineLayout(s.draw_layout.get());
     cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
@@ -20309,6 +20464,7 @@ void StoreFastStateLocked(const DrawCall &call, ShaderRecord *vs, ShaderRecord *
   f.surface_epoch = SurfaceEpochLocked();
   f.sasrt_write_seq = g_surface_write_seq;  // sasrt-nx (2026-10-29): the EDRAM depth restore (FastDrawLocked)
   f.viewport = viewport;
+  f.vp_serial = 0;  // pgr3-nx (#141): the next fast draw sets it
   f.viewport_tiles = g_tiles.size();
   f.viewport_predication = g_replay_predication;
   f.depth_only = depth_only;
@@ -21088,7 +21244,7 @@ bool SasrtCarryResolveContentLocked(HostTexture *from, HostTexture *to) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -22971,7 +23127,7 @@ void EdramStencilFromColourLocked(const Targets &t) {
   // The draw binds its own layout, pipeline and viewport again (its targets stay bound).
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 #else
   (void)t;
 #endif
@@ -24531,7 +24687,7 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
       g_bound.framebuffer = nullptr;
       g_bound.pipeline = nullptr;
       g_bound.layout = false;
-      g_bound.viewport_set = false;
+      g_bound.viewport_set = false, ++g_bound.viewport_serial;
     }
   }
   // banjo-nx (2026-10-26, the record-time draw path): what the next draw's FastDrawLocked starts from; not after a draw
@@ -24942,6 +25098,10 @@ void CompleteMemExportsLocked(uint32_t slot) {
       e.second.clear();
     return;
   }
+  // renut-ultimate (audit, 2026-12-15): the results below go over guest memory that conversions handed to the ring cleaner
+  // (pgr3_fills_off_thread) or to the kick copier (A/B 526) may still read for the draws before them.
+  WaitBackgroundReads();
+  render_thread::KickCopiesWait(UINT64_MAX);
   auto &s = State();
   plume::RenderBuffer *readback = s.memexport_readback[slot].get();
   // banjo-nx (2026-10-23, batch 6): the slot's windows only (the readback buffer is CPU-cached: map drops the lines read).
@@ -25266,9 +25426,12 @@ std::string KindWhyReport() {
                      "kick, or unused 120 frames) {} "
                      "(banjo_renut_stream_second_sighting, A/B 71); quad lists drawn with the index buffer made once "
                      "{} (banjo_renut_quad_indices, A/B 72); streams rewritten at 8 conversions in a row, hash skipped {} "
-                     "(renut_stream_volatile_skip)",
+                     "(renut_stream_volatile_skip); conversions handed to the ring cleaner {}, made on the render thread {} "
+                     "(pgr3_fills_off_thread, A/B 413), fetch copies handed over {} (pgr3_fetch_copies_off_thread, A/B 421)",
                      k[kKindTess], k[kKindUpVertices], points, k[kKindUpIndices], k[kKindNoCount], k[kKindFan],
-                     k[kKindQuads], k[kKindSkin], k[kKindOff], first, forgotten, quads, volatile_skipped);
+                     k[kKindQuads], k[kKindSkin], k[kKindOff], first, forgotten, quads, volatile_skipped,
+                     std::exchange(g_pgr3_fills_moved, 0), std::exchange(g_pgr3_fills_kept, 0),
+                     std::exchange(g_pgr3_copies_moved, 0));
 }
 
 std::string WholeBuffersReport() {
@@ -26634,7 +26797,7 @@ bool ResolveDepth(HostSurface *surface, HostTexture *dest, const ClearRect &src,
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -27425,7 +27588,7 @@ bool ResolveFixed16Locked(HostSurface *surface, HostTexture *dest, const plume::
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -27503,7 +27666,7 @@ bool S4ep2Resolve7e3Locked(HostSurface *surface, HostTexture *dest, const plume:
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -27753,7 +27916,7 @@ bool RestoreDepthFromColorLocked(HostSurface *depth, HostSurface *color) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -27850,7 +28013,7 @@ bool DrawSampleGridResolveLocked(HostSurface *grid, HostTexture *dest, const plu
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -27923,7 +28086,7 @@ bool DrawCopyFromSlotLocked(uint32_t source_slot, HostTexture *dest, const plume
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -28121,7 +28284,7 @@ bool DrawMsResolveLocked(HostSurface *surface, HostTexture *dest, const plume::R
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 #else
   (void)surface, (void)dest, (void)rect, (void)host_x, (void)host_y;
@@ -28319,7 +28482,7 @@ void SyncColorViewHalo3Locked(HostSurface *surface) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 // asura-nx (v1.0.0; asura_renut_view_sync_32bpp): every pair of the 32bpp EDRAM layouts (8_8_8_8, 2_10_10_10,
@@ -28493,7 +28656,7 @@ void SyncColorView32bppLocked(HostSurface *surface) {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 // halo3-nx's pair as before, or asura-nx's every 32bpp pair (asura_renut_view_sync_32bpp, off).
@@ -28608,7 +28771,7 @@ bool DrawFusedEncodeResolveLocked(HostSurface *latest, HostTexture *dest, const 
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
   return true;
 }
 
@@ -29071,7 +29234,7 @@ void CascadeCopyOthersLocked() {
   g_bound.framebuffer = nullptr;
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
-  g_bound.viewport_set = false;
+  g_bound.viewport_set = false, ++g_bound.viewport_serial;
 }
 
 // A whole clear of a target's depth (ClearTargetsLocked, before the clear): the target that draws the cascades takes the
@@ -30253,7 +30416,7 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
           // The draw path binds its own layout, pipeline and viewport again.
           g_bound.pipeline = nullptr;
           g_bound.layout = false;
-          g_bound.viewport_set = false;
+          g_bound.viewport_set = false, ++g_bound.viewport_serial;
         }
       }
     }

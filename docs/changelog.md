@@ -930,3 +930,39 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 771 (game-code batch 5): store checks in a straight line and four smaller ideas. Beautiful Katamari at the console's normal clocks,
   plain builds: main thread -5.4 %, draw thread -6 %, all threads -3 % CPU time; about half of it to expect in a trained release.
   `tools/console_scenes.py` compares builds over whole scenes, to a third of a per cent.
+- Ports 774-777 (from edge_of_time_nx, the Switch port of Spider-Man: Edge of Time): 774 a vertex buffer bind of deko3d's that could write
+  past the command memory (a rare GPU fault); 775 the game's sound calls and the decoder change only their own fields of a sound (changes
+  got lost before); 776 the skipped GPU waits know the images the renderer's own passes read; 777 an emptied slot's size, and the exit. All on,
+  each with a key (777's exit part has none).
+- Port 778 (game-code batch 6): the guest registers' place fixed in x27 for all game code, vector stack slots addressed directly, and no more
+  registers handed over that the last call destroyed. Beautiful Katamari's main thread -1.1 %. Host code of a port that calls the game through a
+  PPCFunc pointer has to go through `rex::ppc::CallGuest` now (a build with RENUT_FIXED_CTX_CHECK finds the ones that do not, while the game runs).
+- Port 779, the trail: the memory predictor learns a game's order by itself. The game's threads write down where they are, and a helper thread on
+  a free core fetches what came next the last time round. Beautiful Katamari's main thread -4.9 % on top of its own rules, at normal clocks.
+  A port needs its list of loads (`tools/trail_tune.py`, a recording or just the recorder's live list): docs/memory-predictor.md. A game without one
+  gets no helper. `tools/prefetch_ahead.py --retune` gave two rules of one kind at one load the same numbers: fixed.
+- Ports 780-785 (from pgr3-nx: its render-thread speed-ups, all on): 780 a kick's vertex conversions and fetch copies on another core
+  (render thread -4.8 % and -3.0 % in PGR3); 782 the draw runs follow the thread that draws (-3.3 %: they had never run there; look for "0 runs
+  of 0 draws" in your 10 s line); 783 prefetches into the L2 and no needless viewport calls (-1.7 %); 784 a framebuffer made again no longer
+  makes the render thread wait; 785 a deeper capture pool. Port 781, found while checking them: a submit could go to the GPU before its memory
+  was clean when two threads waited for the ring cleaner together. Rare, in every port since the command stage.
+  782 also closes a hole of port 650's draw runs: an item another thread pushed while a run was being opened could be overtaken by later
+  draws (1 in 240,000 under load). Both have a test that runs the program's own code with several threads.
+- Port 786 (game-code batch 7): the main thread's hottest loops. A loop that clears flags costs a third less, words read back from a vector on the
+  stack no longer wait for the cache, and vectors put together from two or three stored words do not either. `tools/prefetch_price.py` says what a
+  game's prefetches cost it on the console (Beautiful Katamari's main thread: 6.9 % of its time), and the rule search charges for them now.
+- Port 787, fans: the memory predictor's helper fetches whole objects. The game's thread writes down which object it is at, and the helper asks for the
+  listed places of the ones that come next; before, the game's own thread asked for them and stood waiting at its prefetches. Beautiful Katamari's thread
+  makes a third of the prefetches it made. `tools/trail_tune.py --fans 3` finds a game's fans.
+- Port 788 (found by pgr3-nx), **take it with port 778**: `rex::ppc::GuestToHostFunction` entered the game without its registers in x27. A game that uses
+  Direct3D's InsertCallback crashed in its first frames on the Switch; Beautiful Katamari does not use it. `tools/fixed_ctx_check.py --leave-out` passes
+  over a second program in the same executable.
+- Port 789 (found by pgr3-nx), **take it with port 778 and make the game's code again**: on the Switch a few floats came out of a vector stored long before
+  instead of the stack (PGR3's car fell through its track; 7 of Beautiful Katamari's 702 places were wrong). The check build that should have seen
+  it, RENUT_LATE_FORMS_CHECK, compared nothing on the PC: it does now, in PC and Switch builds, and says how many values it compared. A run of it made
+  before this port proves nothing about RENUT_STACK_VECTORS.
+- Port 790: the memory predictor as the console wants it. The fans of port 787 are out of Beautiful Katamari's list: they made its main thread 11.7 %
+  slower, where the model had said 2.6 % faster. With the list before them the main thread is 9.3 % faster than at port 773 (two runs each, normal clocks).
+  The helper takes less of its core: two threads followed instead of three, half as many wake-ups, and its own table fetched early (18 % of a core -> 16 % timed with the first two; the third not timed yet). The model's price
+  of a prefetch is back to what it was before port 786: **rules searched with a base between 786 and 789 should be searched again**, and no list goes into a
+  release that the console has not timed.

@@ -247,8 +247,9 @@ endif()
 #   - RENUT_QUIET_TEXT (233, 249; Switch): the text loops' eight bytes at a time in assembly that uses seven registers
 #     (rex/ppc/byte_loops.h). OFF: C++ functions.
 #   - RENUT_STACK_RANGE (231; Switch): the compiler is told where guest stacks lie (tools/late_forms.py). OFF: not told.
-#   - RENUT_LATE_FORMS_CHECK (PC): looks, at every function and store, whether what 231 and 234 take for granted holds, and logs
-#     where it does not (cpu/banjo_hot_guest.cpp). For test runs.
+#   - RENUT_LATE_FORMS_CHECK (PC and Switch): looks, at every function and store, whether what 231 and 234 take for granted holds,
+#     and compares every address, float and word of tools/stack_vectors.py (268, 273) with the stack's; logs where it does not hold,
+#     and every 30 s how many it compared (cpu/banjo_hot_guest.cpp). For test runs.
 option(RENUT_CARD_BIT_TEST "Store cards: the test is the address's sign bit (exact but for the device registers' window)" ON)
 if(RENUT_CARD_BIT_TEST)
     add_compile_definitions(REX_CARD_BIT_TEST)
@@ -291,11 +292,28 @@ option(RENUT_HIDDEN_SYMBOLS "Switch: the program's own symbols hidden (exact)" O
 if(NOT RENUT_HIDDEN_SYMBOLS)
     add_compile_definitions(REX_DEFAULT_VISIBILITY)
 endif()
+#   - RENUT_STACK_VECTORS (268): vector accesses of stack slots by the stack pointer, and a float that is read back from a vector just
+#     stored from the vector (tools/stack_vectors.py).
+option(RENUT_STACK_VECTORS "Vector accesses of stack slots by the stack pointer (exact)" ON)
+if(NOT RENUT_STACK_VECTORS)
+    add_compile_definitions(REX_STACK_VECTORS_OFF)
+endif()
+#   - RENUT_FIXED_CTX (game-code idea 267; Switch): the guest registers' address in x27 for good, not an argument every function keeps and
+#     saves a register for (rex/ppc/fixed_ctx.h, tools/fixed_ctx.py). Needs the copies in place (SASRT_HOT_IN_PLACE, below).
+#     RENUT_FIXED_CTX_CHECK: a test build that compares x27 with the argument in every function of the game.
+option(RENUT_FIXED_CTX "Switch: the guest registers' address in a register of its own (exact)" ON)
+option(RENUT_FIXED_CTX_CHECK "Switch test builds: stop where host code enters the game without setting that register" OFF)
+if(REXGLUE_PLATFORM_SWITCH AND RENUT_FIXED_CTX)
+    add_compile_definitions(RENUT_FIXED_CTX)
+    if(RENUT_FIXED_CTX_CHECK)
+        add_compile_definitions(RENUT_FIXED_CTX_CHECK)
+    endif()
+endif()
 option(RENUT_STACK_RANGE "Switch: the compiler is told where guest stacks lie and that they are aligned (exact)" ON)
 if(NOT RENUT_STACK_RANGE)
     add_compile_definitions(REX_STACK_RANGE_OFF)
 endif()
-option(RENUT_LATE_FORMS_CHECK "PC test builds: log a stack outside its range or a store into the device registers' window" OFF)
+option(RENUT_LATE_FORMS_CHECK "Test builds: log a stack outside its range, a store into the device registers' window, a wrong stack vector or lane" OFF)
 if(RENUT_LATE_FORMS_CHECK)
     add_compile_definitions(REX_STACK_RANGE_CHECK REX_CARD_WINDOW_LOOK)
 endif()
@@ -898,6 +916,9 @@ if(SASRT_HOT_IN_PLACE)
     endif()
 endif()
 message(STATUS "renut: localized copies in place ${SASRT_HOT_IN_PLACE} (SASRT_HOT_IN_PLACE)")
+if(REXGLUE_PLATFORM_SWITCH AND RENUT_FIXED_CTX AND NOT SASRT_HOT_IN_PLACE)  # the guard runs a copy on other registers
+    message(FATAL_ERROR "renut: copies behind hooks (SASRT_HOT_IN_PLACE OFF) need -DRENUT_FIXED_CTX=OFF (game-code idea 267)")
+endif()
 
 # sa2-nx's CPU rounds of 2026-10-12 (docs/enhancements.md, "sa2-nx's CPU rounds"): one switch back per post-codegen
 # step (tools/post_codegen.py). OFF compiles the statements as they were before the step, on every platform, so a PC
@@ -1106,6 +1127,11 @@ if(REXGLUE_PLATFORM_SWITCH)
         set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -fomit-frame-pointer)
     endif()
 endif()
+foreach(_banjo_target renut_recomp ${_renut_module_targets})  # game-code idea 267: the generated code (rex/ppc/fixed_ctx.h)
+    if(TARGET ${_banjo_target})
+        target_compile_definitions(${_banjo_target} PRIVATE REX_GUEST_TU=1)
+    endif()
+endforeach()
 foreach(_banjo_target renut_recomp renut ${_renut_module_targets})
     if(TARGET ${_banjo_target} AND _banjo_round_definitions)
         target_compile_definitions(${_banjo_target} PRIVATE ${_banjo_round_definitions})
@@ -1209,12 +1235,16 @@ if(REXGLUE_PLATFORM_SWITCH)
             "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src/ui/switch_perf.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src/core/exception_handler_switch.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src/core/fiber_switch.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src/core/fixed_ctx_switch.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/../sdk/src/core/quiet_calls_switch.cpp")
     endif()
     if(BANJO_SWITCH_LTO)
         set(_banjo_lto_compile -flto -fno-fat-lto-objects)
         set(_banjo_lto_link -flto=${BANJO_SWITCH_LTO_JOBS} -flto-partition=balanced -ffp-contract=off
                             -fno-strict-aliasing)
+        if(RENUT_FIXED_CTX)  # game-code idea 267: the link has to know the register before its first function (GCC 16)
+            list(APPEND _banjo_lto_link -ffixed-x27)
+        endif()
         if(BANJO_SWITCH_IPA_PTA)
             list(APPEND _banjo_lto_compile -fipa-pta)
             list(APPEND _banjo_lto_link -fipa-pta)

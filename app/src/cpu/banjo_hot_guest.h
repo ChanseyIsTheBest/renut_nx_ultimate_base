@@ -25,6 +25,12 @@
 #include <rex/ppc/context.h>
 
 #include "cpu/banjo_hot_common.h"
+// Game-code idea 267 (rex/ppc/fixed_ctx.h, which says why): in a file of the game's code the guest registers are reached by their argument and
+// through x27, so nothing may promise the compiler that an argument is the only way to them (REX_FUNC, the hand natives and tiny functions
+// say so: `PPCContext& __restrict ctx`).
+#if defined(REX_GUEST_TU) && defined(RENUT_FIXED_CTX) && defined(__SWITCH__) && defined(__GNUC__) && !defined(__clang__)
+#define __restrict
+#endif
 // Game-code idea 254 (tools/tiny_calls.py): the tiny functions the copies call, as text.
 #if __has_include("hot/rex_tiny.h")
 #include "hot/rex_tiny.h"
@@ -290,6 +296,7 @@ template <auto NativeFn>
   }                                                                                                              \
   BANJO_HOT_COPY_SECTION(SYM)                                                                                    \
   REX_HOOK_RAW(SYM) {                                                                                            \
+    REX_CTX_CHECK(ctx); /* game-code idea 267 */                                                                 \
     if (banjo::hot::TryCustomOverride<&banjo::hot::n_##ID::Native>(ctx, base)) return;                           \
     if constexpr (DEFAULT)                                                                                       \
       BANJO_HOT_IN_PLACE_CALL(ID); /* game-code idea 20 */                                                       \
