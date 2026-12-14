@@ -916,3 +916,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   of its steps processed.
 - Port 763 (pgr4-nx): the memory predictor follows arrays of offsets that a base is added to (`rel`), and its search can look for an
   earlier place to ask in any function (`--earlier N`). PGR4's rules made with both: audio thread -5.8 %, main thread -1.9 %.
+- Port 764 (game-code batch 4, the generated code): 16 % less game code for the same work (stack addresses, card marks, indirect calls, text
+  loops, tiny calls). Take it with a code generation.
+- Port 765 (game-code batch 4, the runtime): a game's semaphore polls and releases answered at the import, and the runtime's 700 busiest
+  variables side by side. Both ports on the console, Beautiful Katamari: draw thread -9 %, main thread -5 %, all threads -6 % CPU time.

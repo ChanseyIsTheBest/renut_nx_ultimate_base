@@ -104,6 +104,8 @@ was. A log is read in order, sixteen visits to a cache line.
 - `log` and `logat` read nothing but their own memory, and every place in it is masked. Threads that share one can only spoil a
   prediction.
 - A PC build reads no guess at all, and its self-check compares the code as always.
+- **Not in Ryujinx:** the emulator hands no exception to the game, so the first guess that fails ends it, and the self-test fails on
+  purpose at the first frame. For an emulator run build with `-DRENUT_PREFETCH_AHEAD=OFF` (or at least `renut_prefetch_selftest = false`).
 
 ## Another game
 
