@@ -44,7 +44,6 @@
 827382F0 ahead 64    # sub_82738260 lwz r27,20(r29): without it +0.03 % of the cycles
 827797F4 array 64 8    # : without it +0.03 % of the cycles
 822746B0 lines 100f 0f 32f    # sub_82274698 lwz r31,1788(r30): without it +0.02 % of the cycles
-827382EC via 4 36 8    # : without it +0.02 % of the cycles
 8271F384 ahead 256    # sub_8271F358 lwz r30,8(r29): without it +0.02 % of the cycles
 827A5B44 ahead 128    # sub_827A5B00 lhz r10,8(r30): without it +0.01 % of the cycles
 827A5C34 trail    # sub_827A5B00 lwz r10,24(r4)

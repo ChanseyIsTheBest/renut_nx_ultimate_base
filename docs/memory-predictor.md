@@ -137,8 +137,11 @@ port 773, against the one with ports 774 to 786):
 | Draw thread | 86.14, 83.33 | 82.19, 82.81 | -2.6 % (the runs of one build are 3 % apart) | 16.1 % (two threads, every 100 us) |
 | All threads | 271.9, 270.0 | 292.9, 290.1 | +7.6 %: the helper | |
 
+And with the helper's cheaper loop (ports 790 and 791), the same day: main thread 89.75 and 90.92, port 773 once more 97.95; the helper 14.3 and **13.2 %** of a core. So:
+**the main thread 7 to 9 % faster**, the draw thread the same within the spread, and a seventh of a core for it.
+
 The second run of the new build had the cheaper helper, which cost the main thread nothing: the base's settings since port 790. The helper's own loop is shorter there
-too: 40 % of its time was one load, the table of what it had asked for a moment ago, and that is fetched early now. (What that saves has not been timed on the console yet.)
+too: 40 % of its time was one load, the table of what it had asked for a moment ago. That is fetched early now, and holds sixteen bits a line.
 
 The GPU pays for the lines more, as it shares the memory: 19.2 ms a frame in the demos with the helper, 19.0 without, 18.8 and 19.2 in two other runs of
 that evening, so nothing that shows. And its time is what limits those demos in handheld (48 fps with and without): the trail gives frames to a
@@ -383,6 +386,7 @@ saves 0.8 % of the main thread's time there and costs 0.2 %; on the console the 
 | Prefetches for stores | The store buffer hides a missed store; the prefetch waits instead. Loads only |
 | A guess followed without a check | Build B7 read through a garbage pointer and ended two minutes in. Hence the range test and the exception handler's table |
 | Guesses into pages not mapped in that view | 1,000 to 4,400 faults a second ate some of the draw thread's gain. The handler maps such a page once |
+| A guess behind an array's end (`827382EC via 4 36 8`, port 791) | Up to 1,000 steps into the exception handler a second, for 0.02 % in the model. And Ryujinx has no such handler: it ended the game. The profile's line "look-aheads' reads ... could not be made" names such a rule's function: take it out |
 | A learned table by the pointer (32 KB) | Missed the cache as often as the objects did |
 | A learned list, edited when the order changed | A draw list that reorders: 12 % of a core spent moving the list |
 | The remembered order alone, at lists that had a fixed distance | Saved less than its upkeep |

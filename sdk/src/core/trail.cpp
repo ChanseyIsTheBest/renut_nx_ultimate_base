@@ -9,7 +9,7 @@
 // priority an application may give, on the cores the game's threads run on: but those have the same one as a rule, so it takes turns with
 // them and its time is not for nothing. What the console said (2026-12-15, Beautiful Katamari at normal clocks, port 790): three threads and a
 // look every 50 microseconds 18.2 % of a core, two and 100 us 16.1 %, the main thread -9.3 % both times. 40 % of that was one load that
-// missed the L1 (rex/trail.h, kEarly). So: the two busiest threads, every 100 us, and 1,500 visits ahead, as a later look wants more of them.
+// missed the L1 (rex/trail.h, kEarly and recent_): 13.2 % since port 791. So: the two busiest threads, every 100 us, and 1,500 visits ahead, as a later look wants more of them.
 #include <rex/trail.h>
 
 #include <rex/cvar.h>

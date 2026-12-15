@@ -962,7 +962,10 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   it, RENUT_LATE_FORMS_CHECK, compared nothing on the PC: it does now, in PC and Switch builds, and says how many values it compared. A run of it made
   before this port proves nothing about RENUT_STACK_VECTORS.
 - Port 790: the memory predictor as the console wants it. The fans of port 787 are out of Beautiful Katamari's list: they made its main thread 11.7 %
-  slower, where the model had said 2.6 % faster. With the list before them the main thread is 9.3 % faster than at port 773 (two runs each, normal clocks).
-  The helper takes less of its core: two threads followed instead of three, half as many wake-ups, and its own table fetched early (18 % of a core -> 16 % timed with the first two; the third not timed yet). The model's price
+  slower, where the model had said 2.6 % faster. With the list before them the main thread is 7 to 9 % faster than at port 773 (four runs against three, normal clocks).
+  The helper takes less of its core: two threads followed instead of three, half as many wake-ups, and its own table fetched early (18 % of a core -> 16 % timed with the first two; 14.3 % with all three). The model's price
   of a prefetch is back to what it was before port 786: **rules searched with a base between 786 and 789 should be searched again**, and no list goes into a
   release that the console has not timed.
+- Port 791: the predictor's helper reads smaller tables (13.2 % of a core on the console; port 790 had 14.3 %, the fans 27 %), and one rule is out of Beautiful Katamari's list: it made Ryujinx end the game in the demos
+  (the Switch steps over such a read). In a port whose rules have `list` or `via`: the console profile's line "look-aheads' reads" names a function whose guesses
+  miss by the hundred; a rule like that costs more than it brings, and no Ryujinx run gets past it.

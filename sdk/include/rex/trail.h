@@ -89,7 +89,7 @@ class Follower {
         while (k < took) {
           const uint32_t e = ring[n & kMask];
           if (r == n || ring[r & kMask] != e) break;
-          if (!(n & 7)) found_[Hash(e, kFoundBits)] = n;
+          if (!(n & 7)) Found(e, n);
           ++r, ++n, ++k;
         }
         counts.same += k - from;
@@ -115,12 +115,10 @@ class Follower {
             more = true;
             break;
           }
-          __builtin_prefetch(&recent_[Hash(ring[(at + kEarly) & kMask] & kLine, kRecentBits)], 1, 3);
+          __builtin_prefetch(&recent_[Hash(ring[(at + kEarly) & kMask], kRecentBits)], 1, 3);
           const uint32_t line = ring[at & kMask];
           if (line > kLine) continue;  // (an object's entry, and no fans to say what that is)
-          uint32_t& q = recent_[Hash(line, kRecentBits)];
-          if ((q & kLine) == line && ((age - (q >> 26)) & 63) < kRecentAges) continue;  // asked for a moment ago
-          q = line | age << 26;
+          if (Recent(line, age)) continue;
           ++counts.asked;
           --asks;
           ask(line);
@@ -140,9 +138,7 @@ class Follower {
         upto_[at & (kPlaces - 1)] = sum_;
         const uint32_t e = ring[at++ & kMask], c = e >> 26;
         const auto want = [&](uint32_t line) {
-          uint32_t& q = recent_[Hash(line, kRecentBits)];
-          if ((q & kLine) == line && ((age - (q >> 26)) & 63) < kRecentAges) return;  // asked for a moment ago
-          q = line | age << 26;
+          if (Recent(line, age)) return;
           ++counts.asked;
           ++sum_;
           if (asks) --asks;  // (an object's lines go together)
@@ -170,10 +166,23 @@ class Follower {
   static constexpr uint32_t kPlaces = 8192;
   uint32_t sum_ = 0, upto_[kPlaces]{};      // the lines asked for, and how many that were before each entry was looked at
   bool on_ = false;
-  uint32_t found_[1u << kFoundBits]{};      // by the entry: one of its places
-  uint32_t recent_[1u << kRecentBits]{};    // lines asked for, and when (n_ / 1,024, six bits)
+  // Both tables hold a few bits of the hash in place of the word itself (port 791): recent_ is 16 KB then, half the L1 it has to share, and an
+  // entry nobody wrote before is known by found_ alone, without a look into the ring, half a megabyte that is seldom in a cache.
+  uint32_t found_[1u << kFoundBits]{};      // by the entry: one of its places in the ring (kBits) and 15 more bits of its hash
+  uint16_t recent_[1u << kRecentBits]{};    // lines asked for: ten more bits of the hash, and when (n_ / 1,024, six bits). One line in a thousand
+                                            // is taken for another that was asked for, and the game fetches it itself
 
   static uint32_t Hash(uint32_t e, uint32_t bits) { return (e * 0x9E3779B1u) >> (32 - bits); }
+  static uint32_t Tag(uint32_t e) { return (e * 0x9E3779B1u) << kFoundBits & ~kMask; }
+  void Found(uint32_t e, uint32_t n) { found_[Hash(e, kFoundBits)] = Tag(e) | (n & kMask); }
+  // Was the line asked for a moment ago? If not, it is now.
+  bool Recent(uint32_t line, uint32_t age) {
+    const uint32_t h = line * 0x9E3779B1u, tag = h >> (32 - kRecentBits - 10) & 0x3FF;
+    uint16_t& q = recent_[h >> (32 - kRecentBits)];
+    if ((q & 0x3FFu) == tag && ((age - (q >> 10)) & 63) < kRecentAges) return true;
+    q = uint16_t(tag | age << 10);
+    return false;
+  }
 
   // Entry n is not the next one of the last round.
   [[gnu::noinline]] void Place(uint32_t e, uint32_t n) {
@@ -187,17 +196,16 @@ class Follower {
         }
       }
     }
-    uint32_t& f = found_[Hash(e, kFoundBits)];
     if (same) {
       ++counts.same;
-    } else if (const uint32_t age = n - f; age > 64 && age < kKeep && ring_[f & kMask] == e) {
-      r_ = f + 1;
+    } else if (const uint32_t f = found_[Hash(e, kFoundBits)], age = (n - f) & kMask; (f & ~kMask) == Tag(e) && age > 64 && age < kKeep && ring_[f & kMask] == e) {
+      r_ = n - age + 1;
       on_ = true;
       ++counts.found;
     } else {
       ++counts.lost;  // a new object: the place stays
     }
-    if (!same || !(n & 7)) f = n;
+    if (!same || !(n & 7)) Found(e, n);
   }
 };
 

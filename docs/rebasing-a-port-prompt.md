@@ -518,11 +518,15 @@ The work, in order
        each thread waits (`python tools/miss_left.py` without --rules), run the search on them, then post_codegen and the Switch
        build. The first search takes about an hour, nearly all of it the machine's.
      - The trail (port 779) needs no pattern at all: the game's threads write down where they are, and a helper thread on a free core
-       fetches what came next the last time round (Katamari's main thread -9.3 % with ports 774 to 786; this one's first form alone -4.9 %). Give it this game's loads: with
+       fetches what came next the last time round (Katamari's main thread 7 to 9 % faster with ports 774 to 791; this one's first form alone 4.9 %). Give it this game's loads: with
        the recordings `python tools/trail_tune.py` (the guide's step 8; never with --fans: slower on the console), or at once from the recorder's live list with --census, before any
        search. In the console log "[trail]" names the threads it follows and how many visits came as the last time: under half, or a
        helper that finds no free core, and it gives little. Measure with `memory_trail = false` against it in one build: the model has been wrong
        about a whole list (port 790), so no list goes into a release that the console has not timed.
+       And look at the profile's line "look-aheads' reads ... could not be made": a function it names by the hundred has a rule that follows
+       garbage. Take that rule out: the Switch steps over it at a price, Ryujinx ends the game with "Invalid memory access" (port 791).
+     - Look at the pictures of every emulator run before it counts as a test: Katamari's sat in the save menu for a day, and a crash 150 s into
+       the first demo went unseen (port 791). Let an attract loop play by itself, without scripted presses, if the game has one.
      - What the prefetches cost: a console profile of a busy place with the stack sampler on, then `python tools/prefetch_price.py` (port 786). Over
        some 2 % of a thread at prefetches, look at the rules of the functions it names, and time a build without them. A hint, no verdict: in
        Katamari the rules it blamed were worth 10 % of the main thread (port 790). Rules searched with a base between ports 786 and 789
