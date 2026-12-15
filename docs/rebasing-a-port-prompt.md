@@ -138,7 +138,8 @@ The work, in order
      game-code batch 1's lists from Katamari's runs (app\indirect_promotions.txt, app\indirect_no_cache.txt,
      app\config\hot_edges.txt and hot_functions.txt, app\src\cpu\hot\localized*.txt, out\hot_insns.json and
      hot_entries.json; tools\ult_port_sync.py skips them since port 716), batch 3's rules of the memory predictor
-     (docs\memory-predictor.md; app\src\cpu\hot\prefetch_ahead.txt and silent_stores.txt, skipped too), pgo\ and pgo-inplace\, its tomls and
+     (docs\memory-predictor.md; app\src\cpu\hot\prefetch_ahead.txt and silent_stores.txt, skipped too: never merge them, keep the
+     port's own files whole; pgr3-nx's three-way merge of its list wrote conflict markers into it that its script counted as none), pgo\ and pgo-inplace\, its tomls and
      tools\make_katamari_tomls.py, dist\switch\katamari-nx, its DLC pack list, its shader file records.
    Record the base commit the branch starts from (docs\ultimate-sync.md): later base ports come in with
    tools\ult_port_sync.py --range <that commit>..<base commit>, every one of them, without --skip. The tool leaves out docs\
@@ -167,7 +168,8 @@ The work, in order
    SASRT_REG_LIVENESS_HOOKS_ABI=0 for a vector hit) and write down why. If the game has a setjmp / longjmp pair, check that the machine
    copies keep it working.
 5. The Switch build and Ryujinx: the NRO with the game's shader package (tools\switch_shaders.ps1, the DKSH cache with
-   tools\deko3d_variant_cache.py), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
+   tools\deko3d_variant_cache.py; for a release, from the console's own pipeline_list.bin, deko3d_variants.txt and log: one from an
+   emulator race had 699 of the 906 variants PGR3's console drew in the same race, nearly all the rest another on/off constant), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
    verify keys on. The picture must match the reference build's (the same scenes, and the PC build): every difference
    found in a RenderDoc capture first. Grep the codegen's log for "WARNING unhooked_d3d_check" (port 772): a
    D3DVertexDeclaration_GetDeclaration the game links has to be bound by the port, and a hook added needs
@@ -522,7 +524,11 @@ The work, in order
        the recordings `python tools/trail_tune.py` (the guide's step 8; never with --fans: slower on the console), or at once from the recorder's live list with --census, before any
        search. In the console log "[trail]" names the threads it follows and how many visits came as the last time: under half, or a
        helper that finds no free core, and it gives little. Measure with `memory_trail = false` against it in one build: the model has been wrong
-       about a whole list (port 790), so no list goes into a release that the console has not timed.
+       about a whole list (port 790), so no list goes into a release that the console has not timed. PGR3 learnt its main thread's order
+       100 % and its main thread still took 2.4 % more CPU a frame with the trail (pgr3-nx, 2026-12-15). Since port 793 the helper times its
+       own asks on the console every five minutes and stops for a thread they do not make faster: the log's "[trail] judged" lines say what it
+       found for each thread. They are a hint for the list, not its timing: a list whose threads are all judged off costs the trail's loads
+       for nothing (0.27 ms of PGR3's 21 a frame); take its loads out.
        And look at the profile's line "look-aheads' reads ... could not be made": a function it names by the hundred has a rule that follows
        garbage. Take that rule out: the Switch steps over it at a price, Ryujinx ends the game with "Invalid memory access" (port 791).
      - Look at the pictures of every emulator run before it counts as a test: Katamari's sat in the save menu for a day, and a crash 150 s into

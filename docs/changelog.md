@@ -969,3 +969,11 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
 - Port 791: the predictor's helper reads smaller tables (13.2 % of a core on the console; port 790 had 14.3 %, the fans 27 %), and one rule is out of Beautiful Katamari's list: it made Ryujinx end the game in the demos
   (the Switch steps over such a read). In a port whose rules have `list` or `via`: the console profile's line "look-aheads' reads" names a function whose guesses
   miss by the hundred; a rule like that costs more than it brings, and no Ryujinx run gets past it.
+- Port 792 (pgr3-nx's finding): the Switch profile's shares, "CPU total" and "game fps" read high by the time its own report took (about 8 % in
+  Beautiful Katamari's demos with the stack sampler on; PGR3's race showed 52.9 "fps" against a real 20). Its intervals now run from the last read.
+  A thread's ms a frame and tools/console_scenes.py's CPU seconds were right before too. Key `switch_profile_exact_interval`.
+- Port 793: the trail judges its own asks on the console. In PGR3 it made the main thread 2.4 % slower although it learnt its order fully; every
+  five minutes the helper now times each followed thread with and without its asks, and stops a thread's trail where they do not pay ("[trail]
+  judged" in the log). Beautiful Katamari: the main thread keeps it, two smaller threads stop, all threads 3.9 % less CPU than at port 791. A
+  port whose threads are all judged off should take the trail's loads out of its list. Both prompts also say where a release's DKSH cache comes
+  from (the console's own record) and that a rebase never merges prefetch_ahead.txt.

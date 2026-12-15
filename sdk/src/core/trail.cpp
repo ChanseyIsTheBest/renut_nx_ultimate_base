@@ -10,6 +10,12 @@
 // them and its time is not for nothing. What the console said (2026-12-15, Beautiful Katamari at normal clocks, port 790): three threads and a
 // look every 50 microseconds 18.2 % of a core, two and 100 us 16.1 %, the main thread -9.3 % both times. 40 % of that was one load that
 // missed the L1 (rex/trail.h, kEarly and recent_): 13.2 % since port 791. So: the two busiest threads, every 100 us, and 1,500 visits ahead, as a later look wants more of them.
+//
+// Port 792, the judge (rex/trail.h, Judge): PGR3's main thread took 2.4 % more CPU a frame with the asks (pgr3-nx, 2026-12-15). Half a minute
+// after the start and then every memory_trail_judge_every_s, the helper asks in every other memory_trail_judge_ms and not in the others, for
+// memory_trail_judge_pairs pairs; a thread whose CPU a visit was not lower with the asks by memory_trail_judge_gain writes no trail until the
+// next look ("[trail] judged" in the log). Only the helper writes a thread's trail pointer besides the thread itself: to null, again each second
+// while the thread is quiet (a visit under way may put it back), and the ring is never freed, so a late write lands in it.
 #include <rex/trail.h>
 
 #include <rex/cvar.h>
@@ -54,6 +60,22 @@ REXCVAR_DEFINE_INT32(memory_trail_look_us, 100, "Memory",
 REXCVAR_DEFINE_INT32(memory_trail_cores, 0, "Memory",
                      "Switch: the cores memory_trail's helper may run on, a mask (0: all the game's)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(memory_trail_judge, true, "Memory",
+                    "Switch (port 792): memory_trail times its own asks every few minutes, and a thread they do not make faster writes no trail "
+                    "until the next look (\"[trail] judged\" in the log). false: it always asks")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(memory_trail_judge_ms, 500, "Memory",
+                     "Switch: memory_trail_judge's phases, with the asks and without, in milliseconds (100-10000)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(memory_trail_judge_pairs, 12, "Memory",
+                     "Switch: how many pairs of phases memory_trail_judge times in a look (4-64)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(memory_trail_judge_every_s, 300, "Memory",
+                     "Switch: seconds between two of memory_trail_judge's looks (10-3600; the first is half a minute after the start)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(memory_trail_judge_gain, 5, "Memory",
+                     "Switch: how much less CPU a visit memory_trail_judge wants with the asks, in tenths of a percent (0-200; 5: 0.5 %)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex::trail {
 
@@ -77,6 +99,14 @@ struct One {
   std::atomic<bool> looked{false};        // the helper is at it: the context must not go
   std::atomic<bool> follow{false};
   Follower::Counts said;
+  // Port 792, the judge's (the helper's thread only, under g_mutex)
+  Handle handle = 0;
+  bool quiet = false;            // judged: the asks did not pay, and the thread writes no trail until the next look
+  PPCContext* judged = nullptr;  // whose figures these are
+  u64 ticks0 = 0, visits0 = 0;   // at the start of the phase
+  double cost[2]{-1, -1};        // CPU ticks a visit, without the asks [0] and with them [1], in this pair
+  uint32_t pairs = 0;
+  float ratios[Judge::kMostPairs]{};
 };
 
 std::mutex g_mutex;  // g_threads, and which trail is whose
@@ -91,6 +121,23 @@ constinit uint32_t g_fan_rows = 0;
 
 double Weight(const GameThread& t) {
   return t.share * (t.trail >= 0 && g_trails[t.trail]->follow.load(std::memory_order_relaxed) ? 1.33 : 1.0);
+}
+
+// A trail anew: the ring emptied, the follower made again where it lies (it has 96 KB, and assigned from a new one it was first built on this
+// thread's stack: port 787's first build ended there), and the judge's figures gone.
+void Begin(One& one) {
+  std::memset(one.ring, 0, kSize * 4);
+  std::destroy_at(&one.follower);
+  ::new (static_cast<void*>(&one.follower)) Follower();
+  one.follower.ahead = uint32_t(std::clamp(int(REXCVAR_GET(memory_trail_ahead)), 16, 4096));
+  one.follower.lines = uint32_t(std::clamp(int(REXCVAR_GET(memory_trail_lines)), 64, 8192));
+  one.follower.fans = g_fans;
+  one.follower.rows = g_fan_rows;
+  one.follower.Start(one.ring);
+  one.said = {};
+  one.quiet = false;
+  one.judged = nullptr;
+  one.pairs = 0;
 }
 
 void Ask(uint32_t line) {
@@ -137,16 +184,8 @@ void Choose(u64 passed) {
         g_trails[k] = one;
       }
       One& one = *g_trails[k];
-      std::memset(one.ring, 0, kSize * 4);
-      // Made again where it lies: it has 96 KB, and assigned from a new one it was first built on this thread's stack (port 787's first build ended there).
-      std::destroy_at(&one.follower);
-      ::new (static_cast<void*>(&one.follower)) Follower();
-      one.follower.ahead = uint32_t(std::clamp(int(REXCVAR_GET(memory_trail_ahead)), 16, 4096));
-      one.follower.lines = uint32_t(std::clamp(int(REXCVAR_GET(memory_trail_lines)), 64, 8192));
-      one.follower.fans = g_fans;
-      one.follower.rows = g_fan_rows;
-      one.follower.Start(one.ring);
-      one.said = {};
+      Begin(one);
+      one.handle = t->handle;
       t->trail = k;
       std::atomic_ref<uint32_t*>(t->ctx->trail).store(one.ring, std::memory_order_release);
       one.ctx.store(t->ctx, std::memory_order_release);
@@ -154,6 +193,73 @@ void Choose(u64 passed) {
                   100.0 * t->share);
     }
     g_trails[t->trail]->follow.store(true, std::memory_order_relaxed);
+  }
+  // Port 792: a quiet thread's trail stays off (a visit under way when it was turned off writes the pointer back)
+  for (One* one : g_trails)
+    if (PPCContext* ctx = one && one->quiet ? one->ctx.load(std::memory_order_relaxed) : nullptr)
+      if (std::atomic_ref<uint32_t*>(ctx->trail).load(std::memory_order_relaxed))
+        std::atomic_ref<uint32_t*>(ctx->trail).store(nullptr, std::memory_order_relaxed);
+}
+
+// Port 792, the judge. A look starts: the quiet threads write their trails again (anew: the look's first phase is not timed, a round to learn).
+void LookStarts() {
+  std::lock_guard lock(g_mutex);
+  for (One* one : g_trails) {
+    if (!one) continue;
+    PPCContext* ctx = one->ctx.load(std::memory_order_relaxed);  // (under the lock: a thread that ends waits for it)
+    if (one->quiet && ctx) {
+      Begin(*one);
+      std::atomic_ref<uint32_t*>(ctx->trail).store(one->ring, std::memory_order_release);
+    }
+    one->judged = nullptr;
+    one->pairs = 0;
+  }
+}
+
+// A phase has ended (-1: the warm-up): each followed thread's CPU a visit in it, and a pair's ratio after its second half.
+void PhaseEnds(int32_t phase) {
+  std::lock_guard lock(g_mutex);
+  for (One* one : g_trails) {
+    if (!one) continue;
+    if (phase >= 0 && !(phase & 1)) one->cost[0] = one->cost[1] = -1;  // a pair starts
+    PPCContext* ctx = one->ctx.load(std::memory_order_relaxed);
+    u64 ticks = 0;
+    if (!ctx || one->quiet || !one->follow.load(std::memory_order_relaxed) ||
+        R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, one->handle, u64(-1)))) {
+      one->judged = nullptr;
+      continue;
+    }
+    const u64 visits = one->follower.counts.entries;
+    if (phase >= 0 && one->judged == ctx) {
+      const u64 dv = visits - one->visits0;
+      one->cost[Judge::Asking(uint32_t(phase)) ? 1 : 0] = dv >= 1000 ? double(ticks - one->ticks0) / double(dv) : -1;
+      if ((phase & 1) && one->cost[0] > 0 && one->cost[1] > 0 && one->pairs < Judge::kMostPairs)
+        one->ratios[one->pairs++] = float(one->cost[1] / one->cost[0]);
+    }
+    one->ticks0 = ticks, one->visits0 = visits, one->judged = ctx;
+  }
+}
+
+// The look's end: each followed thread's verdict.
+void LookEnds(uint32_t pairs, double gain) {
+  std::lock_guard lock(g_mutex);
+  for (const GameThread& t : g_threads) {
+    if (!t.ctx || t.trail < 0) continue;
+    One& one = *g_trails[t.trail];
+    if (one.ctx.load(std::memory_order_relaxed) != t.ctx || one.quiet) continue;
+    const int keep = Judge::Keep(one.ratios, one.pairs, pairs / 2, gain);
+    if (keep < 0) {
+      if (one.pairs || one.follow.load(std::memory_order_relaxed))
+        REXLOG_INFO("[trail] judged {}: {} pairs of {} timed, too few to say; it goes on asking", t.name, one.pairs, pairs);
+      continue;
+    }
+    REXLOG_INFO("[trail] judged {}: its CPU a visit {:+.1f} % with the asks (the median of {} pairs; wanted: {:.1f} % or less): {}", t.name,
+                100.0 * (Judge::Median(one.ratios, one.pairs) - 1.0), one.pairs, -100.0 * gain,
+                keep ? "they go on" : "no trail until the next look");
+    if (!keep) {
+      one.quiet = true;
+      std::atomic_ref<uint32_t*>(t.ctx->trail).store(nullptr, std::memory_order_relaxed);
+    }
   }
 }
 
@@ -177,18 +283,30 @@ void Main(void*) {
   const u64 second = armGetSystemTickFreq(), quiet = second / 2000;  // 500 us
   const s64 sleep = s64(std::clamp(int(REXCVAR_GET(memory_trail_look_us)), 2, 1000)) * 1000;
   u64 worked = armGetSystemTick(), chosen = worked, said = worked;
+  // Port 792, the judge: phase -1 is a warm-up (the trails woken again learn a round), 0 to 2 * pairs - 1 are timed; kIdle between looks.
+  const bool judge = REXCVAR_GET(memory_trail_judge);
+  const u64 phase_len = u64(std::clamp(int(REXCVAR_GET(memory_trail_judge_ms)), 100, 10000)) * second / 1000;
+  const uint32_t pairs = uint32_t(std::clamp(int(REXCVAR_GET(memory_trail_judge_pairs)), 4, int(Judge::kMostPairs)));
+  const u64 every = u64(std::clamp(int(REXCVAR_GET(memory_trail_judge_every_s)), 10, 3600));
+  const double gain = std::clamp(int(REXCVAR_GET(memory_trail_judge_gain)), 0, 200) / 1000.0;
+  constexpr int32_t kIdle = -2;
+  int32_t phase = kIdle;
+  u64 phase_at = worked, next_look = worked + 30 * second;  // (a game's first half minute is its loading)
+  bool asking = true;
   for (;;) {
     uint32_t took = 0;
     bool more = false;
     for (One* one : g_trails) {
-      if (!one || !one->follow.load(std::memory_order_relaxed)) continue;
+      if (!one || !one->follow.load(std::memory_order_relaxed) || one->quiet) continue;
       one->looked.store(true, std::memory_order_seq_cst);
       if (PPCContext* ctx = one->ctx.load(std::memory_order_seq_cst)) {
         const uint32_t* at = std::atomic_ref<uint32_t*>(ctx->trail).load(std::memory_order_acquire);
         if (at) {
           const uint32_t end = uint32_t(at - one->ring) & kMask;
           bool left = false;
-          const uint32_t n = one->follower.Step(end, 1024, 256, Ask, &left);
+          // (without the asks it follows the same: the look's two sides differ by the PRFMs alone)
+          const uint32_t n = asking ? one->follower.Step(end, 1024, 256, Ask, &left)
+                                    : one->follower.Step(end, 1024, 256, [](uint32_t) {}, &left);
           // the ring's lines it will write next, into the L2 to be written: no trip to the memory for them
           for (uint32_t k = 0; k < n; k += 16) __asm__ __volatile__("prfm pstl2keep, [%0]" : : "r"(&one->ring[(end + 256 + k) & kMask]));
           took += n;
@@ -198,10 +316,23 @@ void Main(void*) {
       one->looked.store(false, std::memory_order_release);
     }
     const u64 now = armGetSystemTick();
+    if (judge && phase == kIdle && int64_t(now - next_look) >= 0) {
+      LookStarts();
+      phase = -1, phase_at = now, asking = true;
+    } else if (judge && phase != kIdle && now - phase_at >= phase_len) {
+      PhaseEnds(phase);
+      phase_at = now;
+      if (++phase == int32_t(2 * pairs)) {
+        LookEnds(pairs, gain);
+        phase = kIdle, next_look = now + every * second, asking = true;
+      } else {
+        asking = Judge::Asking(uint32_t(phase));
+      }
+    }
     if (took || more) worked = now;
     if (more) continue;
     if (now - chosen >= second) {
-      Choose(now - chosen);
+      if (phase == kIdle) Choose(now - chosen);  // (during a look the same threads are followed: a pair needs both its halves)
       chosen = now;
       if (now - said >= 30 * second) {
         Say();
