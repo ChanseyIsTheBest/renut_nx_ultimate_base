@@ -1336,6 +1336,26 @@ const char *AbName(int target) {
   case 421: return "pgr3_fetch_copies_off_thread";
   case 428: return "pgr3_viewport_skip";
   case 430: return "pgr3_ring_prefetch_l2";
+  case 432: return "pgr3_gpu_diag_nofill (off half: no pixels)";
+  case 433: return "pgr3_post_handover";
+  case 450: return "pgr3_gpu_raw_vertex_inputs";
+  case 451: return "pgr3_gpu_view_cull";
+  case 452: return "diagnostic: the scene's depth kept from the frame before (off half; parked only)";
+  case 442: return "diagnostic: vertices and indices from one small buffer (off half)";
+  case 443: return "diagnostic: indices from one small buffer (off half)";
+  case 444: return "diagnostic: vertices from one small buffer (off half)";
+  case 445: return "diagnostic: a trivial vertex shader (off half)";
+  case 446: return "diagnostic: nothing rasterized (off half)";
+  case 448: return "diagnostic: the vertex shader before kept (off half)";
+  case 449: return "diagnostic: every indexed draw twice (off half)";
+  case 447: return "diagnostic: two vertex inputs fetched, the others constants (off half)";
+  case 434: return "diagnostic: no pixel constant updates (off half)";
+  case 435: return "diagnostic: no texture handles (off half)";
+  case 436: return "diagnostic: no vertex / index buffer binds (off half)";
+  case 437: return "diagnostic: shader binds twice (off half)";
+  case 438: return "diagnostic: no indexed draws (off half)";
+  case 439: return "diagnostic: constant updates twice (off half)";
+  case 440: return "diagnostic: no pixel shader binds (off half)";
   case 2: return "render thread pin (banjo_ring_core)";
   case 3: return "banjo_renut_shared_dedupe";
   case 4: return "banjo_renut_push_point_only";
@@ -2594,6 +2614,25 @@ REXCVAR_DEFINE_BOOL(renut_deko3d_uam_mul_zero_wins, true, "Renut",
                     "Port 612 (uam patch 14; false: flag 536870912): the GPU's multiplies follow the Xenos' rule, 0 "
                     "times anything is 0 (FMUL.FMZ / FFMA.FMZ, no cost). false: IEEE products (another DKSH cache)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// pgr3-nx (2026-12-15, uam patch 16): the same bits with fewer instructions, in the vertex shaders that fetch their elements
+// from memory (PGR3's crowd: 305 to 234 instructions).
+REXCVAR_DEFINE_BOOL(pgr3_deko3d_uam_fetch_folds, true, "PGR3/GPU",
+                    "The words of one vertex element share their address (GlobalOffsetFold through the fetch's sums and mask), and the "
+                    "conversions choose their half and sign themselves (ConversionFold). Same bits. Off: a DKSH cache of its own")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(pgr3_deko3d_uam_schedule, true, "PGR3/GPU",
+                    "uam puts each shader's instructions in an order that keeps the GPU's units fed (PostRASchedule; the "
+                    "latencies measured on the Switch). The same instructions and results. Off: a DKSH cache of its own")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 794 (uam patch 17, pgr3-nx's): dFdy as the GPU takes it. Mesa multiplied the operand by a state uam never backs (word 0 of
+// constant buffer 0, deko3d's gl_BaseVertex, 0), so every vertical derivative was 0 (base port 519's warning). Closer to the 360's:
+// on. false (uam's second word, bit 1): as before, with a DKSH cache of its own (deko3d_shaders_f<flags>_x1.bin); SMAA's three-sample
+// edges (pgr3_gpu_smaa_quad_rows) need it on.
+REXCVAR_DEFINE_BOOL(renut_deko3d_uam_dfdy_exact, true, "Renut",
+                    "Port 794 (uam patch 17): dFdy / HLSL's ddy as the GPU takes it, the row below minus the row above. false: "
+                    "Mesa's form, always 0 on deko3d (another DKSH cache; SMAA's three-sample edges off)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+unsigned Deko3DUamFlags2() { return REXCVAR_GET(renut_deko3d_uam_dfdy_exact) ? 0u : 1u; }
 unsigned Deko3DUamFlags() {
   // PRMT (1), offsets in the load (2), the shift distribution (4), the input interpolation cache (8), the choice
   // per pixel shader (16), value numbering (32) keeping the interpolations (128), no reconvergence around uniform
@@ -2633,6 +2672,12 @@ unsigned Deko3DUamFlags() {
   // Port 612 (uam patch 14): IEEE products only when the key is false.
   if (!REXCVAR_GET(renut_deko3d_uam_mul_zero_wins))
     flags |= 536870912u;
+  // pgr3-nx (2026-12-15, uam patch 16): the vertex fetch's two passes, on unless the key is false.
+  if (!REXCVAR_GET(pgr3_deko3d_uam_fetch_folds))
+    flags |= 1073741824u | 2147483648u;
+  // pgr3-nx (2026-12-15, uam patch 18): the instruction scheduler, on unless the key is false.
+  if (!REXCVAR_GET(pgr3_deko3d_uam_schedule))
+    flags |= 16777216u;
   return flags;
 }
 // banjo-nx (2026-10-27): the background threads' core: the system core when the process has it

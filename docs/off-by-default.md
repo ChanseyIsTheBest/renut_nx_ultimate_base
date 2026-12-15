@@ -569,6 +569,17 @@ Off at the user's word (2026-12-14). The two lines go together; without them the
 | `switch_thread_cores` = `"NAME=0xF@3"` (empty) | A heavy game thread may use every core and prefers the fourth, so it does not wait there behind the system and the audio. NFSMW 25.0 -> 27.7 fps by its author's numbers; here it has only been shown to run, its final form not yet on a console. For a game that a second heavy thread limits |
 | `switch_overlay_own_thread` (false) | Status Monitor's frame rate from a thread of its own, and the heavy thread off the fourth core for `switch_overlay_core_gap_ms` (20) every 500 ms, so that the number keeps moving |
 
+## 26. pgr3-nx's GPU round (port 794): what stays off in the base
+
+| Key | What it does |
+| --- | --- |
+| `pgr3_post_handover` (false; on in pgr3-nx, A/B 433) | A resolve left in a colour target's image is not copied out when a full-screen pass is proven to draw over the whole target (pgr3-nx: GPU 29.77 -> 28.57 ms). The proof knows PGR3's post-processing vertex shader (32A7425940BCD513) alone; on, every other game's draws into a handed target take the slow path for nothing. A port that adds its own full-screen vertex shader to `Pgr3Cover` (render/draw.cpp) may turn it on |
+| `pgr3_gpu_view_cull` (false, A/B 451) | Draws wholly outside the view left out: exact (372,827 draws checked on the GPU, 0 with a triangle), GPU -0.37 ms, render thread +1.63 ms in PGR3. Off where the render thread is the limit; it needs a box per mesh from the game's own constants |
+| `pgr3_cube_half_rate` (false, A/B 446) | A 256x256 reflection cube drawn half its faces an update: NOT exact (the other faces keep the last update's image); about half of PGR3's cube's 3.8 ms |
+| `pgr3_gpu_diag_nofill`, `pgr3_diag_ablate`, `pgr3_diag_dump_commands_s`, `pgr3_diag_view_cull`, `pgr3_diag_vertex_layouts`, `pgr3_diag_post_cover`, `pgr3_diag_post_poison` (all off; A/B 432, 434-449, 452) | Measurements: 1x1 scissors, one triangle a draw, commands left out or made twice, the frame's depth kept, the draw census (logs/draws.csv beside the NRO), the cover proof's answers. NOT pixel-identical when on |
+| `renut_deko3d_uam_dfdy_exact` = false (on by default) | uam patch 17 undone: Mesa's dFdy, always 0 on deko3d. Its own DKSH cache file (deko3d_shaders_f1471_x1.bin), and SMAA's three-sample edges fall back to four |
+| `negabs` in tools/deko3d_glsl_opt.py's default (out) | pgr3-nx runs it after checking its own shaders (its tools/glsl_pass_exclude.txt lists the eight it would change); 0 * c is not 0 for a negative, infinite or NaN constant c |
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false

@@ -977,3 +977,14 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   judged" in the log). Beautiful Katamari: the main thread keeps it, two smaller threads stop, all threads 3.9 % less CPU than at port 791. A
   port whose threads are all judged off should take the trail's loads out of its list. Both prompts also say where a release's DKSH cache comes
   from (the console's own record) and that a rebase never merges prefetch_ahead.txt.
+- Port 794 (pgr3-nx's GPU round and its other universal changes, the user: "port over all the gpu improvements and other improvements from
+  pgr3"): on the console pgr3-nx's GPU frame went from 29.77 to about 25.6 ms (-14 %) with the same pixels. On here: uam patches 16 (vertex
+  fetches), 17 (dFdy, which was always 0) and 18 (the instruction order), SMAA's edges from three samples, packed vertex formats, raw vertex
+  inputs (tools/deko3d_glsl_opt.py rawvin; tools/deko3d_variant_cache.py --raw-inputs), the pass jumpsel, a texture wait for a file read still
+  writing it, the game's own 3D height (banjo_renut_game_3d_height), vupkd3d128 type 6's exact form, the input script's test keys. Off: the
+  post hand-over (its proof knows one PGR3 shader), the view test, the cube by halves, the diagnostics, negabs (docs/off-by-default.md 26).
+  **A shader package and DKSH cache made before this port still work, without the gains: make both again** (the cache with --raw-inputs from a
+  list this build wrote). A release's GLSL package comes from its installer: the installer's pass list has to be this tool's for players to get
+  the raw inputs. Beautiful Katamari on the console: the same GPU time in its demos within 0.5 % (its frame is not what these change),
+  the same pictures.
+- Port 795: pgr3-nx's three profile tools (tools/profile_run_breakdown.py, profile_insmix.py, profile_load_chains.py), with --syms for a stripped ELF.

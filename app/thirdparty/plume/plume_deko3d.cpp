@@ -485,6 +485,15 @@ namespace plume {
         case RenderFormat::R8_SNORM: size = DkVtxAttribSize_1x8; type = DkVtxAttribType_Snorm; return true;
         case RenderFormat::R8_UINT: size = DkVtxAttribSize_1x8; type = DkVtxAttribType_Uint; return true;
         case RenderFormat::R8_SINT: size = DkVtxAttribSize_1x8; type = DkVtxAttribType_Sint; return true;
+        // pgr3-nx (2026-12-14, pgr3_packed_vertices)
+        case RenderFormat::R10G10B10A2_SNORM_VERTEX: size = DkVtxAttribSize_10_10_10_2; type = DkVtxAttribType_Snorm; return true;
+        case RenderFormat::R10G10B10A2_UNORM_VERTEX: size = DkVtxAttribSize_10_10_10_2; type = DkVtxAttribType_Unorm; return true;
+        case RenderFormat::R16G16B16A16_SSCALED: size = DkVtxAttribSize_4x16; type = DkVtxAttribType_Sscaled; return true;
+        case RenderFormat::R16G16B16A16_USCALED: size = DkVtxAttribSize_4x16; type = DkVtxAttribType_Uscaled; return true;
+        case RenderFormat::R16G16_SSCALED: size = DkVtxAttribSize_2x16; type = DkVtxAttribType_Sscaled; return true;
+        case RenderFormat::R16G16_USCALED: size = DkVtxAttribSize_2x16; type = DkVtxAttribType_Uscaled; return true;
+        case RenderFormat::R8G8B8A8_SSCALED: size = DkVtxAttribSize_4x8; type = DkVtxAttribType_Sscaled; return true;
+        case RenderFormat::R8G8B8A8_USCALED: size = DkVtxAttribSize_4x8; type = DkVtxAttribType_Uscaled; return true;
         default: return false;
         }
     }
@@ -1330,6 +1339,10 @@ namespace plume {
         return (max ? fa > fb : fa < fb) ? a : b;
     }
 
+    const std::vector<uint32_t> *Deko3DShaderRawInputs(const RenderShader *shader) {
+        const Deko3DShader *s = static_cast<const Deko3DShader *>(shader);
+        return s && s->usage.rawInputs && Deko3DGetOptions().vsInputMask ? &s->usage.vertexInputs : nullptr;
+    }
     const std::vector<uint32_t> *Deko3DShaderPreshader(const RenderShader *shader) {
         const Deko3DShader *s = static_cast<const Deko3DShader *>(shader);
         return s && !s->usage.preProgram.empty() ? &s->usage.preProgram : nullptr;
@@ -2752,6 +2765,7 @@ namespace plume {
         // banjo-nx (2026-10-27): a vertex shader whose text never names gl_VertexID cannot read it, in any variant (a
         // variant's defines only remove code): its draws may give their base vertex to the draw (Renut's whole-buffer
         // draws), the vertex index it does not read being the only thing that differs.
+        shader->usage.rawInputs = shader->stage == DkStage_Vertex && text.find("vec4 dk_vin(uint s)") != std::string::npos;  // pgr3-nx
         shader->usage.readsVertexId = shader->stage != DkStage_Vertex || text.find("gl_VertexID") != std::string::npos;
         // banjo-nx (2026-11-23, banjo_renut_tile_twin_merge): twinsel's own read of it counts (dk_twin_lower).
         shader->usage.readsFragCoord = shader->stage != DkStage_Fragment || text.find("gl_FragCoord") != std::string::npos;
@@ -2803,6 +2817,7 @@ namespace plume {
         logf("uam thread: starting (heap %" PRIu64 " MB free, process %" PRIu64 " MB unused)", heapFree >> 20, processFree >> 20);
         const uint64_t i0 = armTicksToNs(armGetSystemTick());
         uam::setBanjoFlags(g_deko3dOptions.uamFlags);  // banjo-nx (2026-10-18)
+        uam::setBanjoFlags2(g_deko3dOptions.uamFlags2);  // port 794
         // banjo-nx (2026-10-18): off the render thread's core and below the game's threads (package 33's first run
         // compiled 231 variants during play: a core busy for minutes, every thread slower).
         {
@@ -4077,6 +4092,31 @@ namespace plume {
                 st.isBgra = bgra ? 1 : 0;
                 break;
             }
+        }
+        // pgr3-nx (2026-12-15, pgr3_gpu_raw_vertex_inputs): the raw attributes, after the shader's own; a variant fetches the ones
+        // it reads (vsInputMask): its own inputs or these.
+        for (uint32_t i = 0; i < desc.specConstantsCount; i++) {
+            const uint32_t id = desc.specConstants[i].index, v = desc.specConstants[i].value;
+            if (id < 1470 || id > 1477 || !(v >> 31))
+                continue;
+            const uint32_t a = uint32_t(vin.size()) + (id - 1470);
+            if (a >= std::size(p->attribs))
+                continue;
+            static const DkVtxAttribSize kWords[5] = {DkVtxAttribSize_1x32, DkVtxAttribSize_1x32, DkVtxAttribSize_2x32,
+                                                      DkVtxAttribSize_3x32, DkVtxAttribSize_4x32};
+            for (uint32_t k = p->attribCount; k <= a; k++) {
+                memset(&p->attribs[k], 0, sizeof(p->attribs[k]));
+                p->attribs[k].isFixed = 1;
+                p->attribs[k].size = DkVtxAttribSize_1x32;
+                p->attribs[k].type = DkVtxAttribType_Float;
+            }
+            p->attribCount = std::max(p->attribCount, a + 1);
+            DkVtxAttribState &st = p->attribs[a];
+            st.isFixed = 0;
+            st.bufferId = (v >> 8) & 15u;
+            st.offset = (v & 255u) * 16u;
+            st.size = kWords[std::min((v >> 16) & 7u, 4u)];
+            st.type = DkVtxAttribType_Uint;
         }
         for (uint32_t a = 0; a < p->attribCount; a++)  // sasrt-nx (2026-11-08, Deko3DOptions::vsInputMask)
             p->fetchedAttribs |= uint32_t(p->attribs[a].isFixed == 0) << a;

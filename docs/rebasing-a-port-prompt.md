@@ -169,7 +169,9 @@ The work, in order
    copies keep it working.
 5. The Switch build and Ryujinx: the NRO with the game's shader package (tools\switch_shaders.ps1, the DKSH cache with
    tools\deko3d_variant_cache.py; for a release, from the console's own pipeline_list.bin, deko3d_variants.txt and log: one from an
-   emulator race had 699 of the 906 variants PGR3's console drew in the same race, nearly all the rest another on/off constant), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
+   emulator race had 699 of the 906 variants PGR3's console drew in the same race, nearly all the rest another on/off constant; since port 794
+   with `--raw-inputs LIST` from a list this build wrote, and the shader package made again with the new passes: one from before the port
+   works but has none of its GPU gains), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
    verify keys on. The picture must match the reference build's (the same scenes, and the PC build): every difference
    found in a RenderDoc capture first. Grep the codegen's log for "WARNING unhooked_d3d_check" (port 772): a
    D3DVertexDeclaration_GetDeclaration the game links has to be bound by the port, and a hook added needs
@@ -533,6 +535,10 @@ The work, in order
        garbage. Take that rule out: the Switch steps over it at a price, Ryujinx ends the game with "Invalid memory access" (port 791).
      - Look at the pictures of every emulator run before it counts as a test: Katamari's sat in the save menu for a day, and a crash 150 s into
        the first demo went unseen (port 791). Let an attract loop play by itself, without scripted presses, if the game has one.
+     - Where a thread's time goes (port 795, pgr3-nx's tools): `python tools/profile_run_breakdown.py RUN ELF OUT.md` (CPU by core, thread, kind of
+       code and function), `tools/profile_insmix.py` (the kinds of instruction a thread's samples land on in the recompiled code) and
+       `tools/profile_load_chains.py` (where each sampled load's address came from: a chain of loads, a context or stack reload); `--syms`
+       with the build's nm list for a stripped ELF. Katamari's main thread: 57 % of its recompiled samples on loads, 9 % on prefetches.
      - What the prefetches cost: a console profile of a busy place with the stack sampler on, then `python tools/prefetch_price.py` (port 786). Over
        some 2 % of a thread at prefetches, look at the rules of the functions it names, and time a build without them. A hint, no verdict: in
        Katamari the rules it blamed were worth 10 % of the main thread (port 790). Rules searched with a base between ports 786 and 789

@@ -106,6 +106,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #endif
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b)
 #include <rex/cvar.h>
+#include <rex/filesystem.h>  // port 794: GetExecutableFolder (the draw census beside the NRO)
 // asura-nx (v1.0.2): a whole depth clear to 1.0 clears only the box drawn since the last one, and a whole float-only
 // depth resolve into a texture of the same size draws only the union of the last two boxes (shadow maps). NOT exact: a
 // depth write outside the tracked paths, or a write to the resolve texture by another path, is missed. asura-nx sets it
@@ -1109,6 +1110,32 @@ REXCVAR_DEFINE_INT32(sasrt_gpu_exp_export_parts, 0, "SASRT/GPU",
 REXCVAR_DEFINE_BOOL(sasrt_gpu_exp_export_twice, false, "SASRT/GPU",
                     "EXPERIMENT (2026-11-08), same pixels: every memexport draw is drawn twice (the second writes the "
                     "same bytes): what the export draws themselves cost the GPU, apart from the waits around them");
+// pgr3-nx (2026-12-14): the GPU's share of each pass that is not its pixels (vertices, primitives, commands).
+REXCVAR_DEFINE_INT32(pgr3_gpu_diag_nofill, 0, "PGR3/Debug",
+                     "A measurement, NOT pixel-identical: in A/B 432's off half every draw has a 1x1 scissor: its vertex work stays, "
+                     "its pixels go (the GPU profile by A/B half then says what each pass costs without them). 2: and only its first "
+                     "triangle is drawn: what is left is the draws themselves. 3: as 2, in every draw of both halves (for A/B 434-440: "
+                     "what each kind of command costs the draws). 4: as 1, in every draw of both halves")
+    .range(0, 4);
+REXCVAR_DEFINE_INT32(pgr3_diag_ablate, 0, "PGR3/Debug",
+                     "A measurement, NOT pixel-identical: plume's g_deko3dAblate bits for the whole run (131072: the scene's depth kept from the "
+                     "frame before, A/B 452's off half)");
+RENUT_SWITCH_HOT(Pgr3DiagNofill, ::banjo::renut_gpu::kDsPgr3DiagNofill)
+bool Pgr3DiagNofill_slow_() {
+  static const bool on = REXCVAR_GET(pgr3_gpu_diag_nofill) != 0;
+  return ::banjo::renut_gpu::DrawSwitchFill(::banjo::renut_gpu::kDsPgr3DiagNofill,
+                                            REXCVAR_GET(pgr3_gpu_diag_nofill) >= 3 || (on && banjo::renut_gpu::g_ab_off_plain == 432));
+}
+#if defined(PLUME_DEKO3D) && defined(__aarch64__)
+extern uint32_t g_pgr3_draw_tag;  // (Pgr3ViewCullLocked)
+inline u32 Pgr3DrawTag() { return g_pgr3_draw_tag; }
+#else
+inline u32 Pgr3DrawTag() { return 0; }
+#endif
+inline u32 Pgr3DiagCount(u32 count) {
+  static const bool one = REXCVAR_GET(pgr3_gpu_diag_nofill) == 2 || REXCVAR_GET(pgr3_gpu_diag_nofill) == 3;
+  return Pgr3DiagNofill() && one ? std::min(count, 3u) : count;
+}
 RENUT_SWITCH_HOT(SasrtExpShadowNofill, ::banjo::renut_gpu::kDsSasrtExpShadowNofill)  // pgr4-nx (2026-12-09, the inlining pass)
 bool SasrtExpShadowNofill_slow_() {
   static const bool on = REXCVAR_GET(sasrt_gpu_exp_shadow_nofill);
@@ -1126,6 +1153,8 @@ bool SasrtExpNoExports() {
                         const plume::RenderRect &scissor_in, uint32_t color_count) {
   plume::RenderRect scissor = scissor_in;
   if (SasrtExpShadowNofill() && color_count == 0 && viewport.width == 1024.0f && viewport.height == 1024.0f) [[unlikely]]
+    scissor = plume::RenderRect(0, 0, 1, 1);
+  if (Pgr3DiagNofill()) [[unlikely]]
     scissor = plume::RenderRect(0, 0, 1, 1);
   // Every index set so far is rewritten, so none keeps an older value.
   uint32_t count = std::clamp(color_count, 1u, uint32_t(d3d::kMaxRenderTargets));
@@ -3492,6 +3521,34 @@ extern uint64_t g_pingpong[6];
 bool SsasrPingPongOn();
 bool SsasrPingPongKeyOn();  // port 454: the key alone (no A/B), latched
 void PingPongReport();
+// pgr3-nx (2026-12-14, pgr3_post_handover): see Pgr3TakeForCoverLocked.
+// Port 794: off in the base. The proof that a pass covers its target knows PGR3's full-screen vertex shader alone (Pgr3TakeForCoverLocked);
+// on, every other game's draws into a handed target take the slow path for nothing. pgr3-nx turns it on in its own defaults.
+REXCVAR_DEFINE_BOOL(pgr3_post_handover, false, "PGR3/Renderer",
+                    "deko3d: a resolve left in a colour target's image (banjo_deko3d_color_handover) is not copied out when a "
+                    "full-screen pass of the game is proven to draw over the whole target: the texture keeps the image, the target takes "
+                    "another. Nor before passes proven to draw over a corner only, until something needs the rest. The same texels. "
+                    "In-run A/B 433. The proof knows PGR3's post-processing vertex shader only (pgr3-nx: 1.2 ms of GPU a frame): off in "
+                    "the base")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool Pgr3PostHandOverOn() {
+  static const bool on = REXCVAR_GET(pgr3_post_handover) && IsDeko3DSw();
+  return on && banjo::renut_gpu::g_ab_off_plain != 433;
+}
+// A target whose image holds only 'valid' (host pixels) of its content; the rest is in 'held', the image that texture 'from' took.
+// The target's 'handed' counts it, so whatever is about to write the target comes to DepthHandOverBeforeBindLocked first.
+struct Pgr3Pending {
+  HostTexture *from = nullptr;
+  std::shared_ptr<DepthImage> held;
+  plume::RenderRect valid{};
+  bool draw_ok = false;  // the draw being recorded writes proven pixels only
+  bool read_ok = false;  // the resolve being recorded reads 'valid' only
+};
+Pgr3Pending g_pgr3_pending;  // of g_pgr3_pending_surface
+uint64_t g_pgr3_post[6] = {};  // 0 images taken whole, 1 taken with the rest pending, 2 pending dropped, 3 filled, 4 parts copied, 5 unproven
+void Pgr3PendingDropLocked();
+void Pgr3PendingFillLocked(const plume::RenderRect *need);  // null: all of it
+void Pgr3TakeForCoverLocked(HostSurface *surface, const plume::RenderRect &host);
 // The draw being recorded writes every pixel of g_pp_cover_rect (guest pixels) of g_pp_cover_surface, and only there.
 HostSurface *g_pp_cover_surface = nullptr;
 plume::RenderRect g_pp_cover_rect{};
@@ -13419,6 +13476,7 @@ bool SsasrPreshaderOn() {
   static const bool on = REXCVAR_GET(ssasr_gpu_preshader);
   return SsasrSunOn(on, 334);
 }
+// (pgr3-nx's motion blur row, pgr3_motion_blur and constant 1420, is PGR3's own: its game layer, not the base's; port 794.)
 }  // namespace
 // Port 532: whether the reciprocal model is made at start (backend/video.cpp RequestRcpTableLocked: 2^23 significands,
 // a 32 MB readback). With ssasr_gpu_preshader_rcp off (the default since port 532) nothing reads it.
@@ -13655,6 +13713,9 @@ namespace {
   static const bool clamp_census = REXCVAR_GET(ssasr_diag_clamp_census);
   if (ps_entry && clamp_census)
     s.w[35] |= 128u;  // 1409
+  // ([35] bits 8-9 are pgr3-nx's motion blur constant, set by its own layer; port 794 leaves them 0 here.)
+  if (banjo::renut_gpu::g_ab_off_plain == 450) [[unlikely]]
+    s.w[35] |= 0x2000u;  // pgr3-nx (2026-12-15, pgr3_gpu_raw_vertex_inputs' off half): a pipeline with the inputs as before
 #endif
   return s;
 }
@@ -14223,7 +14284,7 @@ bool FindExportedStream(const GuestDevice &device, const DrawCall &call, const S
   u32 elements[2 * kStreamConvertTotalElements] = {};
   for (size_t i = 0; i < hs.elements.size(); ++i) {
     const HostVertexElement &e = hs.elements[i];
-    if (e.guest_offset % 4 || e.guest_offset + 4 > src.stride)
+    if (e.guest_offset % 4 || e.guest_offset + 4 > src.stride || e.conversion == ElementConversion::Copy32Masked)  // pgr3-nx
       return false;
     const bool expand = e.conversion == ElementConversion::ExpandFloat;
     // As ConvertVertices: swapping the halves too is the endian mode ^ 3.
@@ -18585,8 +18646,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   uint64_t handed_none_gen = f.handed_none_gen;
   // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a colour target holding a resolve left in its image goes the full way,
   // whose HandOverBeforeDrawLocked may take the image at a covering draw (here BindTargets would draw the resolve).
-  if (!unhanded && targets.color_count && targets.colors[0] && targets.colors[0]->handed && SsasrPingPongOn())
-      [[unlikely]]
+  if (!unhanded && targets.color_count && targets.colors[0] && targets.colors[0]->handed &&
+      (SsasrPingPongOn() || Pgr3PostHandOverOn() || targets.colors[0] == g_pgr3_pending_surface)) [[unlikely]]
     return FastMiss(kFastSpecial);
   // sasrt-nx (2026-10-29): the EDRAM depth restore (GatherTargets does it for gathered targets) for kept ones too, when another
   // writer (a clear, a resolve, a draw of DrawStateLocked) moved the write sequence since.
@@ -19971,7 +20032,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   // viewport lines, 25 KB from the first).
   if (f.vp_serial != g_bound.viewport_serial || f.vp_count != targets.color_count || !Pgr3ViewportSkipOn()) {
     SetViewport(cmd, f.viewport.viewport, f.viewport.scissor, targets.color_count);
-    f.vp_serial = g_bound.viewport_serial;
+    f.vp_serial = Pgr3DiagNofill() ? 0u : g_bound.viewport_serial;
     f.vp_count = u8(targets.color_count);
   }
   if (!g_bound.layout) {
@@ -20142,11 +20203,11 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
 #if defined(PLUME_DEKO3D)
     if (OpsInline(cmd))  // pgr4-nx (A/B 588)
       banjo::renut_gpu::record::detail::DrawIndexed(geometry.index_count, geometry.instance_count, first_index,
-                                                    base_draw ? int32_t(geometry.whole_base) + whole_place : 0, 0);
+                                                    base_draw ? int32_t(geometry.whole_base) + whole_place : 0, Pgr3DrawTag());
     else
 #endif
-      cmd->drawIndexedInstanced(geometry.index_count, geometry.instance_count, first_index,
-                                base_draw ? int32_t(geometry.whole_base) + whole_place : 0, 0);
+      cmd->drawIndexedInstanced(Pgr3DiagCount(geometry.index_count), geometry.instance_count, first_index,
+                                base_draw ? int32_t(geometry.whole_base) + whole_place : 0, Pgr3DrawTag());
   } else {
     ::renut::gpu::census::Scope draw_scope(::renut::gpu::census::kHostDraw);  // blur-nx (2026-11-17)
 #if defined(PLUME_DEKO3D)
@@ -20155,7 +20216,7 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
                                              base_draw ? geometry.whole_base + u32(whole_place) : 0u, 0);
     else
 #endif
-      cmd->drawInstanced(geometry.vertex_count, geometry.instance_count,
+      cmd->drawInstanced(Pgr3DiagCount(geometry.vertex_count), geometry.instance_count,
                          base_draw ? geometry.whole_base + u32(whole_place) : 0u, 0);
   }
   if (steady_on) [[unlikely]]
@@ -22700,7 +22761,157 @@ bool PingPongCoverLocked(const GuestDevice &device, const DrawCall &call, const 
   return true;
 }
 
+// pgr3-nx (2026-12-14, pgr3_post_handover): the host pixels of its one colour target that a full-screen pass of PGR3 writes, every
+// one of them, when that can be proven: PingPongCoverLocked's conditions on the state, for PGR3's vertex shader 32A7425940BCD513
+// (its position is the stream's as it is, or in pixels times c44.xy; the mode from c38.xy), at any resolution scale, one
+// rectangle, fan, strip or quad of four corners. 'why' says what refused it.
+REXCVAR_DEFINE_BOOL(pgr3_diag_vertex_layouts, false, "PGR3/Debug",
+                    "Diagnostic: each vertex shader's layouts logged once: the streams' guest and host sizes, the elements (X: expanded)");
+REXCVAR_DEFINE_BOOL(pgr3_diag_post_cover, false, "PGR3/Debug",
+                    "Diagnostic: pgr3_post_handover's proof run for every draw of the full-screen vertex shader, on any renderer, its "
+                    "answers logged, nothing done with them");
+namespace {
+constexpr uint64_t kPgr3FullScreenVs = 0x32A7425940BCD513ull;
+bool Pgr3CoverLog(uint64_t what) {  // each kind of pass once, 64 at most
+  static std::vector<uint64_t> seen;
+  if (seen.size() >= 64 || std::find(seen.begin(), seen.end(), what) != seen.end())
+    return false;
+  seen.push_back(what);
+  return true;
+}
+bool Pgr3Cover(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs, const ShaderRecord *ps,
+               const VertexDeclarationRecord *declaration, const u32 *shader_strides, const Targets &t,
+               const FloatConstants &constants, plume::RenderRect &host, int &why) {
+  const u32 corners = call.primitive == kRectangleList ? 3u : 4u;
+  why = 0;
+  if (vs.hash != kPgr3FullScreenVs || call.indexed || call.count != corners || call.tessellation ||
+      !(call.primitive == kRectangleList || call.primitive == kTriangleFan || call.primitive == kTriangleStrip ||
+        call.primitive == kQuadList) ||
+      t.color_count != 1 || !t.colors[0] || t.colors[0]->depth || !t.colors[0]->texture ||
+      t.colors[0]->samples != plume::RenderSampleCount::COUNT_1 || !declaration)
+    return false;
+  const d3d::Device &dev = device.dev();
+  const d3d::ControlPacket &cp = dev.m_ControlPacket;
+  why = 1;  // a pixel may be dropped, or one is culled
+  if (!ps || !ps->entry || (ps->entry->shaderFlags & kShaderFlagPixelKill) ||
+      (call.primitive != kRectangleList && (u32(cp.ModeControl) & 3u)) || (u32(cp.ClipControl) & 0x3Fu))
+    return false;
+  const u32 color_control = u32(cp.ColorControl);
+  why = 2;  // the alpha test, alpha to coverage
+  if (((color_control & 8u) && (color_control & 7u) != 7u) || ((color_control >> 4) & 1u))
+    return false;
+  const u32 dc = u32(cp.DepthControl);
+  why = 3;  // a stencil or depth test that can fail
+  if (t.depth && ((dc & 1u) || ((dc & 2u) && ((dc >> 4) & 7u) != 7u)))
+    return false;
+  why = 4;
+  if ((u32(cp.BlendControl0) & 0x1FFF1FFFu) != 0x00010001u || (u32(dev.m_ValuesPacket.ColorMask) & 0xFu) != 0xFu)
+    return false;
+  const auto number = [](const u8 *v) {
+    return std::bit_cast<float>((u32(v[0]) << 24) | (u32(v[1]) << 16) | (u32(v[2]) << 8) | v[3]);
+  };
+  // The shader's mode: c38.y over 0.5 the position as it is, c38.x over 0.5 pixels, else a matrix (not looked at).
+  const u8 *c38 = constants.Register(38), *c44 = constants.Register(44);
+  const bool pixels = 0.5f > number(c38 + 4);
+  why = 5;
+  if (pixels && 0.5f > number(c38))
+    return false;
+  const float sx = number(c44), sy = number(c44 + 4);
+  const HostVertexStream &hs = declaration->layout.streams[0];
+  const HostVertexElement *pos = nullptr;
+  for (const HostVertexElement &e : hs.elements)
+    if (e.usage == 0 && e.usage_index == 0)
+      pos = &e;
+  const u32 floats = !pos ? 0u : pos->type.format == 37 ? 2u : pos->type.format == 57 ? 3u : pos->type.format == 38 ? 4u : 0u;
+  why = 6;
+  if (!floats || pos->type.swizzle[0] != 0 || pos->type.swizzle[1] != 1)
+    return false;
+  const StreamSource src = GetStreamSource(device, call, vs, shader_strides, 0);
+  if (!src.data || src.held || src.endian != 2 || src.stride < pos->guest_offset + floats * 4 ||
+      call.start_vertex + corners > src.vertex_count)
+    return false;
+  const ViewportState vp = ComputeViewport(device, t);
+  float x[4] = {}, y[4] = {};
+  if (REXCVAR_GET(pgr3_diag_post_cover) && Pgr3CoverLog(~(ps->hash ^ t.width))) [[unlikely]] {
+    std::string list;
+    for (u32 i = 0; i < corners; ++i)
+      for (u32 k = 0; k < floats; ++k)
+        list += fmt::format("{}{}", k ? "," : "  ",
+                            number(src.data + size_t(call.start_vertex + i) * src.stride + pos->guest_offset + k * 4));
+    RGPU_INFO("[renut] post cover (diagnostic): ps {:016X} {} c38 {},{} c44 {},{} corners{}; viewport {},{} {}x{} screen space {} "
+              "origin {},{} depth remap {},{}", ps->hash, pixels ? "pixels" : "clip", number(c38), number(c38 + 4), sx, sy, list,
+              vp.viewport.x, vp.viewport.y, vp.viewport.width, vp.viewport.height, vp.screen_space, vp.pixel_origin[0],
+              vp.pixel_origin[1], vp.depth_remap[0], vp.depth_remap[1]);
+  }
+  why = 7;
+  for (u32 i = 0; i < corners; ++i) {
+    const u8 *v = src.data + size_t(call.start_vertex + i) * src.stride + pos->guest_offset;
+    x[i] = number(v);
+    y[i] = number(v + 4);
+    float z = floats > 2 ? number(v + 8) : 0.0f;
+    const float w = floats > 3 ? number(v + 12) : 1.0f;
+    if (pixels) {
+      x[i] = x[i] * sx - 1.0f;
+      y[i] = 1.0f - y[i] * sy;
+    }
+    if (vp.screen_space) {  // the shader's epilogue (shader_common.h): guest pixels, the half pixel with them, to -1..1
+      x[i] = (x[i] * vp.screen_scale[0] + vp.screen_offset[0] * w) * 2.0f / vp.guest_size[0] - w;
+      y[i] = (y[i] * vp.screen_scale[1] + vp.screen_offset[1] * w) * -2.0f / vp.guest_size[1] + w;
+    }
+    if (vp.depth_remap[0] != 0.0f)
+      z = z * vp.depth_remap[0] + w * vp.depth_remap[1];
+    if (w != 1.0f || !(z >= 0.0f && z <= 1.0f) || !(std::fabs(x[i]) < 16.0f) || !(std::fabs(y[i]) < 16.0f))
+      return false;
+  }
+  // Four corners of one rectangle (three for a rectangle list), each once, the fan's and the quad's in order round it.
+  why = 8;
+  const float x0 = std::min({x[0], x[1], x[2], x[corners - 1]}), x1 = std::max({x[0], x[1], x[2], x[corners - 1]});
+  const float y0 = std::min({y[0], y[1], y[2], y[corners - 1]}), y1 = std::max({y[0], y[1], y[2], y[corners - 1]});
+  u32 seen = 0, at[4] = {};
+  for (u32 i = 0; i < corners; ++i) {
+    if ((x[i] != x0 && x[i] != x1) || (y[i] != y0 && y[i] != y1))
+      return false;
+    at[i] = u32(x[i] == x1) | u32(y[i] == y1) << 1;
+    if ((seen >> at[i]) & 1u)
+      return false;
+    seen |= 1u << at[i];
+  }
+  if (corners == 4) {
+    // The two corners that the triangles do not share face each other: 1 and 3 in a fan or a quad, 0 and 3 in a strip.
+    const bool strip = call.primitive == kTriangleStrip;
+    if ((at[strip ? 0 : 1] ^ at[3]) != 3u)
+      return false;
+  }
+  why = 9;
+  if (vp.pixel_origin[0] != 0.0f || vp.pixel_origin[1] != 0.0f || !(vp.viewport.width > 0.0f) || !(vp.viewport.height > 0.0f))
+    return false;
+  // The pixels whose centres are inside by a sixteenth: the GPU's own sums and its 1/256 steps move an edge by less.
+  constexpr float kIn = 1.0f / 16.0f;
+  const float left = vp.viewport.x + (x0 + 1.0f) * 0.5f * vp.viewport.width;
+  const float right = vp.viewport.x + (x1 + 1.0f) * 0.5f * vp.viewport.width;
+  const float top = vp.viewport.y + (1.0f - y1) * 0.5f * vp.viewport.height;  // (y up, the viewport's first row at 1)
+  const float bottom = vp.viewport.y + (1.0f - y0) * 0.5f * vp.viewport.height;
+  const int32_t tw = int32_t(t.colors[0]->scale.Size(t.colors[0]->width)), th = int32_t(t.colors[0]->scale.Size(t.colors[0]->height));
+  host.left = std::max({int32_t(std::ceil(left + kIn - 0.5f)), vp.scissor.left, 0});
+  host.top = std::max({int32_t(std::ceil(top + kIn - 0.5f)), vp.scissor.top, 0});
+  host.right = std::min({int32_t(std::floor(right - kIn - 0.5f)) + 1, vp.scissor.right, tw});
+  host.bottom = std::min({int32_t(std::floor(bottom - kIn - 0.5f)) + 1, vp.scissor.bottom, th});
+  if (Pgr3CoverLog(ps->hash ^ u32(host.right) ^ uint64_t(host.bottom) << 16 ^ uint64_t(call.primitive) << 32))
+    RGPU_INFO("[renut] post cover (diagnostic): ps {:016X} prim {} {} x {}..{} y {}..{} viewport {},{} {}x{} scissor {},{}-{},{} offset {},{} "
+              "edges {} {} {} {} covers {},{}-{},{} of {}x{}", ps->hash, call.primitive, pixels ? "pixels" : "clip", x0, x1, y0, y1, vp.viewport.x,
+              vp.viewport.y, vp.viewport.width, vp.viewport.height, vp.scissor.left, vp.scissor.top, vp.scissor.right,
+              vp.scissor.bottom, vp.screen_offset[0], vp.screen_offset[1], left, top, right, bottom, host.left, host.top, host.right, host.bottom, tw, th);
+  why = -1;
+  return host.right > host.left && host.bottom > host.top;
+}
+}  // namespace
+
 bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay);
+#if defined(PLUME_DEKO3D) && defined(__aarch64__)
+namespace {
+void Pgr3CullAfterDraw(const u8 *device_state, const DrawCall &call, bool drawn);  // below
+}
+#endif
 
 // ssasr-nx (2026-11-28, ssasr_oob_triangles; the wedges, the user: "frames ahead 0 has costs lets try and fix it
 // without"). The particle batch (vs 96727A5250534911) draws a fixed list of 41040 indices (6840 quads) over a vertex
@@ -22841,6 +23052,36 @@ u32 OobTriangleCount(const u8 *device_state, const DrawCall &call) {
 }
 }  // namespace
 
+// pgr3-nx (2026-12-03, the shader round's item 47; NOT pixel-identical, off by default): PGR3's reflection cube (its
+// six faces drawn one after another into one 256x256 colour target, each resolved into its slice of the cube texture,
+// 3.8 ms of the London race's GPU frame and some 500 draws) drawn half a frame at a time: each cube update draws faces
+// 0, 2 and 4 or 1, 3 and 5 by turns, and the faces not drawn keep the last update's image (their draws are not
+// recorded, their resolve's copy is not made; its clear after still is). The target is learned at its resolves: a
+// single-sampled 256x256 colour target resolved into slices 0-5 at level 0.
+REXCVAR_DEFINE_BOOL(pgr3_cube_half_rate, false, "PGR3/Renderer",
+                    "PGR3 (A/B 446): the reflection cube's faces drawn by halves, each update 3 of the 6 by turns, the "
+                    "others keeping the last update's image (render/draw.cpp; not pixel-identical: a face's reflection "
+                    "is one update older half the time; about half the cube's 3.8 ms of GPU and its 500 draws)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace {
+struct Pgr3CubeHalf {
+  u32 target_va = 0;   // the cube's colour target, once learned
+  u32 dest_va = 0;     // the cube texture its faces resolve into
+  u32 face = 0;        // the face its draws are for now (the slice resolved last + 1)
+  u32 turn = 0;        // which half this update draws: faces with (face & 1) != turn
+  uint64_t draws_skipped = 0, faces_skipped = 0;
+};
+Pgr3CubeHalf g_cube_half;
+// pgr3_cube_half_rate (A/B 446): the switch learns and follows the cube; its off half draws every face.
+inline bool Pgr3CubeHalfOn() {
+  static const bool on = REXCVAR_GET(pgr3_cube_half_rate);
+  return on;
+}
+inline bool Pgr3CubeFaceSkipped(u32 face) {
+  return (face & 1u) == g_cube_half.turn && Pgr3CubeHalfOn() && banjo::renut_gpu::g_ab_off_plain != 446;
+}
+}  // namespace
+
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   static const bool oob_on = REXCVAR_GET(ssasr_oob_triangles);
   if (oob_on && call.indexed && call.count >= 6 && !call.up_indices) [[unlikely]] {
@@ -22858,7 +23099,13 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
       return DrawStateLockedInner(device_state, clamped, replay);
     }
   }
+#if defined(PLUME_DEKO3D) && defined(__aarch64__)
+  const bool drawn = DrawStateLockedInner(device_state, call, replay);
+  Pgr3CullAfterDraw(device_state, call, drawn);  // pgr3-nx (2026-12-15, pgr3_gpu_view_cull)
+  return drawn;
+#else
   return DrawStateLockedInner(device_state, call, replay);
+#endif
 }
 
 // Port 550 (fnxf_xiii-2, 2026-11-26, renut_edram_stencil; render/edram_stencil_rule.h): the screen washing out white
@@ -23133,8 +23380,542 @@ void EdramStencilFromColourLocked(const Targets &t) {
 #endif
 }
 
+#if defined(PLUME_DEKO3D) && defined(__aarch64__)
+namespace {
+// pgr3-nx (2026-12-15, pgr3_gpu_view_cull, A/B 451): an indexed draw whose vertices all lie outside one side of the view is not drawn: it
+// cannot give a pixel, so leaving it out is the game not having made the call. PGR3 draws the surroundings into each face of the
+// reflection cube with hardly a test of its own: on Tokyo's grid 230 of the cube's 698 draws and 171,000 of its 466,000 triangles
+// lie wholly outside the face, and 73 of the scene's 3,027 draws (the GPU's own counters, plume Deko3DDrawCensus).
+//
+// A box around the positions of each draw's vertices (the attribute as the vertex shader gets it), made once, after a draw that
+// was drawn, from guest memory that the store cards say is not written since; before a later draw with the same words the box goes
+// through the same constants as the vertices, and the draw is left out when the whole box is past x = w, x = -w, y = w, y = -w or w = 0 by more than any
+// rounding (kPgr3CullEps times the sum of the terms' sizes: the shader rounds about 25 times, 6e-8 each). Only vertex shaders
+// whose position is known to be (POSITION0.xyz * c55.w + c55.xyz) through c4-c7, or through c0-c3 (and c64-c67 by a weight of 0 to 1 when
+// c63.w > 0.5) and c24-c27 (their GLSL read one by one, 2026-12-15). Never one that a query counts, that reads exported vertices, or whose
+// viewport transform is off. The skipped draw's changes of state go to the next draw (Pgr3ChainTake), and its shader constants stay marked
+// until a draw uploads them, so nothing after it changes.
+// Off: on the Switch it saves the GPU 0.37 ms a frame and costs the render thread 1.63 ms (Tokyo's grid, in-run A/B, 2026-12-15), and the
+// render thread is PGR3's limit: each of 1,700 draws a frame looks its box up in two megabytes of them.
+REXCVAR_DEFINE_BOOL(pgr3_gpu_view_cull, false, "PGR3/GPU",
+                    "An indexed draw whose vertices all lie outside the view (most of the reflection cube's) is not sent to the GPU. "
+                    "The same pixels. Off: the look at each draw costs the render thread more than the GPU gains")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(pgr3_diag_view_cull, false, "PGR3/Debug",
+                    "Diagnostic of pgr3_gpu_view_cull: every draw it would leave out is drawn, and the GPU counts the triangles of it "
+                    "that are left after clipping; the log says how many draws had any (none is the answer wanted)");
+constexpr float kPgr3CullEps = 1.0e-4f;
+
+struct Pgr3ChainSkip {
+  uint64_t total = 0, last_raw = 0;
+  u32 pending = 0;
+};
+Pgr3ChainSkip g_pgr3_chain;
+uint64_t g_pgr3_chain_changed[2] = {};
+u32 g_pgr3_chain_fields = 0;
+// At every draw, before anything reads the hint: the changes of the draws left out just before it are its own, and the numbers close up
+// over them (each reader keeps the number of the draw it saw last and looks for the next one).
+[[gnu::always_inline]] inline void Pgr3ChainTake(uint64_t &raw) {
+  ChainHint &h = g_chain_hint;
+  raw = h.seq;
+  Pgr3ChainSkip &k = g_pgr3_chain;
+  if (!raw || !(k.total | k.pending))
+    return;
+  if (k.pending) {
+    if (raw == k.last_raw + 1) {
+      h.changed[0] |= g_pgr3_chain_changed[0];
+      h.changed[1] |= g_pgr3_chain_changed[1];
+      h.fields |= g_pgr3_chain_fields;
+      k.total += k.pending;
+    }
+    k.pending = 0;  // (another number: a gap the readers see, as without this)
+  }
+  h.seq = raw - k.total;
+}
+inline void Pgr3ChainSkipped(uint64_t raw) {
+  const ChainHint &h = g_chain_hint;
+  g_pgr3_chain_changed[0] = h.changed[0];
+  g_pgr3_chain_changed[1] = h.changed[1];
+  g_pgr3_chain_fields = h.fields;
+  g_pgr3_chain.last_raw = raw;
+  g_pgr3_chain.pending = 1;
+}
+
+struct alignas(64) Pgr3CullBox {
+  uint64_t key = 0;  // 0: none
+  float center[3] = {}, extent[3] = {};
+  uint64_t clean = 0;       // the flush interval its memory was last seen unwritten in
+  uint64_t used = 0;        // the frame
+  u32 tries = 0;            // how often it could not be made or kept
+  u32 state = 0;            // 0 to be made, 1 made, 2 never
+};
+static_assert(sizeof(Pgr3CullBox) == 64);
+struct alignas(64) Pgr3CullBoxData {
+  u32 words[10] = {};
+  const u8 *vertices = nullptr, *indices = nullptr;
+  u32 vertex_bytes = 0, index_bytes = 0;
+};
+static_assert(sizeof(Pgr3CullBoxData) == 64);
+struct Pgr3CullState {
+  static constexpr u32 kBoxes = 16384;
+  std::unique_ptr<Pgr3CullBox[]> boxes;
+  std::unique_ptr<Pgr3CullBoxData[]> data;
+  const ShaderRecord *vs = nullptr;  // the last draw's
+  uint64_t vs_hash = 0;
+  u32 form = 0;       // 0 not known, 1 c4-c7, 2 c0-c3 / c64-c67 and c24-c27
+  bool wanted = false;  // this draw has no box yet
+  u32 slot = 0;
+  uint64_t key = 0;
+  u32 words[10] = {};
+  u32 ib[3] = {};
+  // Where hardly a draw is ever outside, only one frame in sixteen is looked at.
+  struct Pass {
+    u32 target = 0;
+    u32 tested = 0, outside = 0;
+    uint64_t frame = 0;
+    bool on = true;
+  } passes[16];
+  uint64_t budget_frame = 0;
+  int32_t budget = 0;
+  // The log's.
+  uint64_t reported = 0, tested = 0, outside = 0, outside_indices = 0, made = 0, refused = 0, rewritten = 0;
+  // pgr3_diag_view_cull: why a draw was not looked at (since the last report), and why a box was refused (since the start).
+  uint64_t passed[10] = {}, refusals[16] = {};
+  u32 refused_format = 0;
+};
+Pgr3CullState g_pgr3_cull;
+bool Pgr3CullDiag() {
+  static const bool on = REXCVAR_GET(pgr3_diag_view_cull);
+  return on;
+}
+// A draw is not looked at: the reason's number, counted with the diagnostic.
+inline bool Pgr3CullPass(u32 why) {
+  if (Pgr3CullDiag()) [[unlikely]]
+    ++g_pgr3_cull.passed[why];
+  return false;
+}
+uint32_t g_pgr3_draw_tag = 0;  // pgr3_diag_view_cull: the next draw's first instance (plume takes it out again)
+
+u32 Pgr3CullFormOf(uint64_t hash) {
+  switch (hash) {
+  case 0x083E7FC7BFE42E74ull: case 0x77ADD2E0064C1282ull: case 0x83E2C62C6302AB4Full: case 0xCB1B81A243F9D872ull:
+  case 0x74670E23BC82C4CEull: case 0xAADCE62415445032ull: case 0xC237359481FCC530ull: case 0x12B05D7769D717ABull:
+    return 1;
+  case 0x1489508E69DD240Eull: case 0x7BDFF0AF34C9EEA3ull:
+    return 2;
+  default:
+    return 0;
+  }
+}
+
+// Two clip-space rows a draw's box is tested with: row and the sizes its terms have (for the rounding).
+struct Pgr3Row {
+  float32x4_t v, size;
+};
+[[gnu::always_inline]] inline float32x4_t Pgr3Constant(const FloatConstants &c, u32 r) {
+  return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(c.Register(r))));
+}
+[[gnu::always_inline]] inline Pgr3Row Pgr3Through(float32x4_t view, const float32x4_t (&world)[4], const float32x4_t (&world_size)[4]) {
+  const float32x4_t a = vabsq_f32(view);
+  Pgr3Row r;
+  r.v = vmulq_laneq_f32(world[0], view, 0);
+  r.v = vfmaq_laneq_f32(r.v, world[1], view, 1);
+  r.v = vfmaq_laneq_f32(r.v, world[2], view, 2);
+  r.v = vfmaq_laneq_f32(r.v, world[3], view, 3);
+  r.size = vmulq_laneq_f32(world_size[0], a, 0);
+  r.size = vfmaq_laneq_f32(r.size, world_size[1], a, 1);
+  r.size = vfmaq_laneq_f32(r.size, world_size[2], a, 2);
+  r.size = vfmaq_laneq_f32(r.size, world_size[3], a, 3);
+  return r;
+}
+// A bit for each side the whole box is past: x < -w, x > w, y < -w, y > w, and behind the camera (w < 0: no x lies between -w and w
+// then). 'center' has 1 and 'extent' 0 in lane 3.
+[[gnu::always_inline]] inline u32 Pgr3SidesPast(const Pgr3Row &x, const Pgr3Row &y, const Pgr3Row &w, float32x4_t center, float32x4_t extent) {
+  const auto most = [&](float32x4_t plane) {  // the plane's largest value over the box
+    return vaddvq_f32(vfmaq_f32(vmulq_f32(plane, center), vabsq_f32(plane), extent));
+  };
+  const float32x4_t reach = vaddq_f32(vabsq_f32(center), extent);
+  const float slack = kPgr3CullEps * vaddvq_f32(vmulq_f32(vaddq_f32(vaddq_f32(x.size, y.size), w.size), reach));
+  return u32(most(vaddq_f32(w.v, x.v)) + slack < 0.0f) | u32(most(vsubq_f32(w.v, x.v)) + slack < 0.0f) << 1 |
+         u32(most(vaddq_f32(w.v, y.v)) + slack < 0.0f) << 2 | u32(most(vsubq_f32(w.v, y.v)) + slack < 0.0f) << 3 |
+         u32(most(w.v) + slack < 0.0f) << 4;
+}
+bool Pgr3BoxOutside(const FloatConstants &c, u32 form, const Pgr3CullBox &box) {
+  const float32x4_t place = Pgr3Constant(c, 55);  // the positions' scale (w) and place (xyz)
+  const float scale = vgetq_lane_f32(place, 3);
+  const float32x4_t center = vsetq_lane_f32(1.0f, vfmaq_n_f32(place, vld1q_f32(box.center), scale), 3);
+  const float32x4_t extent = vsetq_lane_f32(0.0f, vmulq_n_f32(vld1q_f32(box.extent), std::fabs(scale)), 3);
+  if (form == 1) {
+    const auto row = [&](u32 r) {
+      const float32x4_t v = Pgr3Constant(c, r);
+      return Pgr3Row{v, vabsq_f32(v)};
+    };
+    return Pgr3SidesPast(row(4), row(5), row(7), center, extent) != 0;
+  }
+  const float32x4_t vx = Pgr3Constant(c, 24), vy = Pgr3Constant(c, 25), vw = Pgr3Constant(c, 27);
+  const auto sides = [&](u32 first) {
+    float32x4_t world[4], size[4];
+    for (u32 i = 0; i < 4; ++i) {
+      world[i] = Pgr3Constant(c, first + i);
+      size[i] = vabsq_f32(world[i]);
+    }
+    return Pgr3SidesPast(Pgr3Through(vx, world, size), Pgr3Through(vy, world, size), Pgr3Through(vw, world, size), center, extent);
+  };
+  u32 past = sides(0);
+  // Blended between two places by a weight of 0 to 1 (the box's making checked it): past a side when both are. (A NaN in c63: not
+  // above 0.5 for the shader either.)
+  if (past && vgetq_lane_f32(Pgr3Constant(c, 63), 3) > 0.5f)
+    past &= sides(64);
+  return past != 0;
+}
+
+// Whether this draw is left out. Otherwise 'wanted' says that its box is still to be made.
+bool Pgr3ViewCullLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
+  Pgr3CullState &s = g_pgr3_cull;
+  s.wanted = false;
+  static const bool on = REXCVAR_GET(pgr3_gpu_view_cull) && IsDeko3DSw();
+  if (!on || !call.indexed || call.tessellation || call.up_vertices || call.up_indices || call.count < 3 ||
+      (call.primitive != kTriangleStrip && call.primitive != kTriangleList) ||
+      banjo::renut_gpu::g_ab_off_plain == 451)
+    return Pgr3CullPass(0);
+  if (!g_chain_hint.seq)
+    return Pgr3CullPass(1);
+  if (g_tile_twin.active || native::g_occlusion_query_open)
+    return Pgr3CullPass(2);
+  const GuestDevice device(device_state);
+  if (!device.valid())
+    return false;
+  const u32 vs_va = device.U32(d3d::kDeviceOffsetVertexShader);
+  const ShaderRecord *vs = FindShaderLocked(vs_va, RecordKind::VertexShader);
+  if (!vs || !vs->entry)
+    return false;
+  if (vs != s.vs || vs->hash != s.vs_hash) {
+    s.vs = vs;
+    s.vs_hash = vs->hash;
+    s.form = Pgr3CullFormOf(vs->hash);
+  }
+  if (!s.form)
+    return Pgr3CullPass(3);
+  const uint64_t frame = TextureFrameLocked();
+  const u32 target = device.U32(d3d::kDeviceOffsetRenderTargets);
+  Pgr3CullState::Pass &pass = s.passes[((target >> 4) ^ (target >> 9)) & 15];
+  if (pass.target != target)
+    pass = {target, 0, 0, frame, true};
+  if (pass.frame != frame) {
+    if (pass.tested >= 32) {
+      pass.on = pass.outside * 64 >= pass.tested;
+      pass.tested = pass.outside = 0;
+    }
+    pass.frame = frame;
+  }
+  if (!pass.on && (frame & 15))
+    return Pgr3CullPass(4);
+  const d3d::Device &dev = device.dev();
+  if ((u32(dev.m_ControlPacket.VteControl) & 0x0Fu) != 0x0Fu || !(float(dev.m_ValuesPacket.VportXScale) > 0.0f) ||
+      !(float(dev.m_ValuesPacket.VportYScale) < 0.0f))
+    return Pgr3CullPass(5);  // (ComputeViewportSlow's screen_space)
+  if (!s.boxes) {
+    s.boxes = std::make_unique<Pgr3CullBox[]>(Pgr3CullState::kBoxes);
+    s.data = std::make_unique<Pgr3CullBoxData[]>(Pgr3CullState::kBoxes);
+  }
+  constexpr u32 kFetch = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(0);
+  u32 *const w = s.words;
+  w[0] = vs_va;
+  w[1] = device.U32(d3d::kDeviceOffsetVertexDeclaration);
+  w[2] = device.U32(d3d::kDeviceOffsetIndexBuffer);
+  w[3] = device.VertexFetchWord(kFetch, 0);
+  w[4] = device.VertexFetchWord(kFetch, 1);
+  w[5] = device.U32(d3d::kDeviceOffsetStreamSources);
+  w[6] = u32(device.U8(d3d::kDeviceOffsetStreamStrides)) | call.primitive << 8;
+  w[7] = call.start_index;
+  w[8] = call.count;
+  w[9] = u32(call.base_vertex);
+  uint64_t key = 0x9E3779B97F4A7C15ull;
+  for (u32 i = 0; i < 10; i += 2) {
+    key = (key ^ (uint64_t(w[i]) << 32 | w[i + 1])) * 0xFF51AFD7ED558CCDull;
+    key ^= key >> 32;
+  }
+  key |= 1;
+  s.key = key;
+  u32 slot = u32(key >> 40) & (Pgr3CullState::kBoxes - 1);
+  if (s.boxes[slot].key != key) {
+    slot ^= 1;
+    if (s.boxes[slot].key != key) {  // neither: the one not used for longer
+      const u32 other = slot ^ 1;
+      const u32 to = s.boxes[slot].used <= s.boxes[other].used ? slot : other;
+      if (s.boxes[to].key && s.boxes[to].used + 4 >= frame)
+        return Pgr3CullPass(6);  // both in use
+      s.slot = to;
+      s.wanted = true;
+      return Pgr3CullPass(7);
+    }
+  }
+  Pgr3CullBox &box = s.boxes[slot];
+  box.used = frame;
+  if (box.state != 1) {
+    s.slot = slot;
+    s.wanted = box.state == 0;
+    return Pgr3CullPass(box.state == 0 ? 7 : 8);
+  }
+  ++pass.tested;  // (only draws with a box: while they were still being made, every view looked as if nothing was ever outside it)
+  ++s.tested;
+  if (!Pgr3BoxOutside(DrawFloatConstants(device_state, replay, false), s.form, box))
+    return false;
+  // Outside. The box is this draw's, and its vertices' and indices' memory is as it was when it was made.
+  const Pgr3CullBoxData &d = s.data[slot];
+  const auto *ib = GuestPtr<const d3d::IndexBuffer>(w[2]);
+  if (std::memcmp(d.words, w, sizeof(d.words)) != 0 || !ib)
+    return false;
+  const bool is32 = (u32(ib->resource.Common) & d3d::kIndexBufferCommon32Bit) != 0;
+  const u8 *const ib_base = AddressPtr(u32(ib->Address));
+  const bool same = ib_base && ib_base + size_t(call.start_index) * (is32 ? 4 : 2) == d.indices && call.count * (is32 ? 4u : 2u) == d.index_bytes &&
+                    uint64_t(call.start_index + uint64_t(call.count)) * (is32 ? 4 : 2) <= u32(ib->Size);
+  if (!same || !PagesClean(d.vertices, d.vertex_bytes, box.clean) || !PagesClean(d.indices, d.index_bytes, box.clean)) {
+    ++s.rewritten;
+    box.state = ++box.tries > 12 ? 2 : 0;
+    s.slot = slot;
+    s.wanted = box.state == 0;
+    return false;
+  }
+  box.clean = g_flush_serial;
+  if (AnyPendingExports() && (PendingExportSlotsMemo(kExportAnswerFetch + ((kFetch - 64) & 31), w[3] & ~3u, w[4] & 0x3FFFFFCu) ||
+                              PendingExportSlotsMemo(kExportAnswerIndex, u32(ib->Address), u32(ib->Size))))
+    return false;
+  ++pass.outside;
+  ++s.outside;
+  s.outside_indices += call.count;
+  static const bool check = REXCVAR_GET(pgr3_diag_view_cull);
+  if (check) [[unlikely]] {
+    g_pgr3_draw_tag = plume::Deko3DCheckedDraw;
+    return false;
+  }
+  return true;
+}
+
+// The host attribute's first three components as the vertex shader gets them.
+bool Pgr3HostFloats(plume::RenderFormat format, const u8 *p, float (&out)[3]) {
+  using F = plume::RenderFormat;
+  const auto s16 = [&](u32 i) { int16_t v; std::memcpy(&v, p + i * 2, 2); return v; };
+  const auto u16_ = [&](u32 i) { uint16_t v; std::memcpy(&v, p + i * 2, 2); return v; };
+  switch (format) {
+  case F::R32G32B32_FLOAT:
+  case F::R32G32B32A32_FLOAT:
+    std::memcpy(out, p, 12);
+    return true;
+  case F::R16G16B16A16_SNORM:
+    for (u32 i = 0; i < 3; ++i)
+      out[i] = std::max(float(s16(i)) / 32767.0f, -1.0f);
+    return true;
+  case F::R16G16B16A16_SSCALED:
+    for (u32 i = 0; i < 3; ++i)
+      out[i] = float(s16(i));
+    return true;
+  case F::R16G16B16A16_UNORM:
+    for (u32 i = 0; i < 3; ++i)
+      out[i] = float(u16_(i)) / 65535.0f;
+    return true;
+  case F::R16G16B16A16_USCALED:
+    for (u32 i = 0; i < 3; ++i)
+      out[i] = float(u16_(i));
+    return true;
+  case F::R8G8B8A8_UNORM:
+    for (u32 i = 0; i < 3; ++i)
+      out[i] = float(p[i]) / 255.0f;
+    return true;
+  case F::R16G16_UNORM:
+    out[0] = float(u16_(0)) / 65535.0f, out[1] = float(u16_(1)) / 65535.0f, out[2] = 0.0f;
+    return true;
+  case F::R32_FLOAT:
+    std::memcpy(out, p, 4), out[1] = out[2] = 0.0f;
+    return true;
+  case F::R32G32_FLOAT:
+    std::memcpy(out, p, 8), out[2] = 0.0f;
+    return true;
+  default:
+    return false;
+  }
+}
+// After a draw without a box was drawn: its box, from the shaders and declaration that draw was drawn with (the fast state).
+void Pgr3CullMakeLocked(const u8 *device_state, const DrawCall &call) {
+  Pgr3CullState &s = g_pgr3_cull;
+  s.wanted = false;
+  const FastState &f = Fast();
+  if (!f.valid || f.vs != s.vs || !f.declaration)
+    return;
+  const uint64_t frame = TextureFrameLocked();
+  if (s.budget_frame != frame) {
+    s.budget_frame = frame;
+    s.budget = 12000;  // vertices and indices a frame
+  }
+  if (s.budget <= 0)
+    return;
+  Pgr3CullBox &box = s.boxes[s.slot];
+  if (box.key != s.key) {
+    box = {};
+    box.key = s.key;
+  }
+  box.used = frame;
+  const auto refuse = [&](u32 why) {
+    box.state = 2;
+    ++s.refused;
+    ++s.refusals[why];
+  };
+  const auto later = [&] {
+    if (++box.tries > 12)
+      refuse(1);
+  };
+  const GuestDevice device(device_state);
+  const HostVertexStream &hs = f.declaration->layout.streams[0];
+  const HostVertexElement *position = nullptr, *weight = nullptr;
+  for (const HostVertexElement &e : hs.elements) {
+    if (e.location == 0)
+      position = &e;
+    else if (e.location == 14)  // BLENDWEIGHT0
+      weight = &e;
+  }
+  // (A mesh without weights gives the shader 0 there, as any attribute no element feeds: between 0 and 1 too.)
+  if (!hs.used || !position)
+    return refuse(2);
+  const bool weighted = s.form == 2 && weight;
+  if (s.form == 2 && !weight) {
+    for (u32 stream = 1; stream < kMaxVertexStreams; ++stream)  // (or it comes from another stream: not looked at)
+      if (f.declaration->layout.streams[stream].used && (f.declaration->layout.streams[stream].location_mask & (1u << 14)))
+        return refuse(3);
+  }
+  const StreamSource src = GetStreamSource(device, call, *f.vs, f.shader_strides, 0);
+  const auto *ib = GuestPtr<const d3d::IndexBuffer>(s.words[2]);
+  if (!src.data || !src.stride || src.held || !src.vertex_count || !ib || call.count > 65536)
+    return refuse(4);
+  const u32 common = u32(ib->resource.Common), index_size = (common & d3d::kIndexBufferCommon32Bit) ? 4 : 2;
+  const u32 total = u32(ib->Size) / index_size;
+  const u8 *indices = AddressPtr(u32(ib->Address));
+  if (!indices || call.count > total || call.start_index > total - call.count)
+    return refuse(5);
+  indices += size_t(call.start_index) * index_size;
+  const u32 index_bytes = call.count * index_size;
+  const uint64_t now = g_flush_serial;
+  if (GuestReadablePrefix(indices, index_bytes, false) != index_bytes || !PagesClean(indices, index_bytes, now))
+    return later();
+  const u32 marker = index_size == 4 ? 0xFFFFFFFFu : 0xFFFFu;
+  const bool strip = call.primitive == kTriangleStrip;
+  if (!ReadIndices(indices, call.count, index_size == 4, d3d::IndexBufferEndian(common)))
+    return refuse(6);
+  u32 lo = ~0u, hi = 0;
+  for (const u32 i : g_indices) {
+    if (strip && i == marker)
+      continue;
+    lo = std::min(lo, i);
+    hi = std::max(hi, i);
+  }
+  const int64_t first = int64_t(lo) + call.base_vertex, last = int64_t(hi) + call.base_vertex;
+  if (lo > hi || first < 0 || last >= int64_t(src.vertex_count) || hi - lo > 65535 || hi - lo > call.count * 8 + 64)
+    return refuse(hi - lo > 65535 || hi - lo > call.count * 8 + 64 ? 7 : 8);
+  const u32 count = hi - lo + 1;
+  s.budget -= int32_t(call.count + count * 2);
+  const u8 *const vertices = src.data + size_t(first) * src.stride;
+  const u32 vertex_bytes = count * src.stride;
+  if (GuestReadablePrefix(vertices, vertex_bytes, false) != vertex_bytes || !PagesClean(vertices, vertex_bytes, now))
+    return later();
+  HostVertexElement elements[2] = {*position, weight ? *weight : *position};
+  elements[0].host_offset = 0;
+  elements[1].host_offset = 16;
+  if (elements[0].host_size > 16 || elements[1].host_size > 16)
+    return refuse(9);
+  static std::vector<u8> host;
+  host.resize(size_t(count) * 32);
+  ConvertVertices(elements, 2, 32, vertices, src.stride, count, src.endian, host.data());
+  float mn[3] = {INFINITY, INFINITY, INFINITY}, mx[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (const u32 i : g_indices) {
+    if (strip && i == marker)
+      continue;
+    const u8 *v = host.data() + size_t(i - lo) * 32;
+    float p[3], q[3];
+    if (!Pgr3HostFloats(elements[0].host_format, v, p)) {
+      s.refused_format = u32(elements[0].host_format);
+      return refuse(10);
+    }
+    if (!(std::fabs(p[0]) < 1e9f) || !(std::fabs(p[1]) < 1e9f) || !(std::fabs(p[2]) < 1e9f))
+      return refuse(11);
+    if (weighted) {
+      if (!Pgr3HostFloats(elements[1].host_format, v + 16, q)) {
+        s.refused_format = u32(elements[1].host_format);
+        return refuse(12);
+      }
+      if (!(q[0] >= 0.0f) || !(q[0] <= 1.0f))
+        return refuse(13);
+    }
+    for (u32 k = 0; k < 3; ++k) {
+      mn[k] = std::min(mn[k], p[k]);
+      mx[k] = std::max(mx[k], p[k]);
+    }
+  }
+  for (u32 k = 0; k < 3; ++k) {
+    box.center[k] = (mn[k] + mx[k]) * 0.5f;
+    box.extent[k] = std::max(mx[k] - box.center[k], box.center[k] - mn[k]) * 1.0001f;
+  }
+  Pgr3CullBoxData &d = s.data[s.slot];
+  std::memcpy(d.words, s.words, sizeof(d.words));
+  d.vertices = vertices;
+  d.indices = indices;
+  d.vertex_bytes = vertex_bytes;
+  d.index_bytes = index_bytes;
+  box.clean = now;
+  box.state = 1;
+  ++s.made;
+}
+[[gnu::noinline]] void Pgr3CullReport() {
+  Pgr3CullState &s = g_pgr3_cull;
+  const uint64_t frame = TextureFrameLocked();
+  if (frame < s.reported + 600)
+    return;
+  const double frames = double(frame - s.reported);
+  s.reported = frame;
+  uint64_t checked = 0, wrong = 0;
+  plume::Deko3DCheckedDraws(checked, wrong);
+  if (s.tested || s.made)
+    RGPU_INFO("[renut] view cull (pgr3_gpu_view_cull, A/B 451): of {:.0f} draws a frame looked at {:.0f} lay outside the view ({:.0f} indices); "
+              "{} boxes made, {} draws without one for good, {} made again (written){}",
+              s.tested / frames, s.outside / frames, s.outside_indices / frames, s.made, s.refused, s.rewritten,
+              checked ? fmt::format("; the GPU's check: {} such draws drawn, {} of them had a triangle left", checked, wrong) : std::string());
+  std::string refusals;
+  for (const uint64_t n : s.refusals)
+    refusals += fmt::format(" {}", n);
+  if (Pgr3CullDiag())
+    RGPU_INFO("[renut] view cull, draws a frame not looked at: {:.0f} not a plain indexed triangle draw, {:.0f} without a hint, {:.0f} in a query, {:.0f} "
+              "another vertex shader, {:.0f} where hardly one is outside, {:.0f} screen space, {:.0f} no place, {:.0f} no box yet, {:.0f} refused; "
+              "boxes refused by reason:{} (format {})",
+              s.passed[0] / frames, s.passed[1] / frames, s.passed[2] / frames, s.passed[3] / frames, s.passed[4] / frames, s.passed[5] / frames,
+              s.passed[6] / frames, s.passed[7] / frames, s.passed[8] / frames, refusals, s.refused_format);
+  std::fill(std::begin(s.passed), std::end(s.passed), 0);
+  s.tested = s.outside = s.outside_indices = 0;
+}
+// At the end of every DrawStateLocked.
+void Pgr3CullAfterDraw(const u8 *device_state, const DrawCall &call, bool drawn) {
+  g_pgr3_draw_tag = 0;
+  if (g_pgr3_cull.wanted) [[unlikely]] {
+    if (drawn)
+      Pgr3CullMakeLocked(device_state, call);
+    g_pgr3_cull.wanted = false;
+    Pgr3CullReport();
+  } else if ((g_pgr3_cull.tested & 4095) == 4095) [[unlikely]] {
+    Pgr3CullReport();
+  }
+}
+} // namespace
+#endif
+
 bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kDrawState);  // blur-nx (2026-11-17)
+#if defined(PLUME_DEKO3D) && defined(__aarch64__)
+  {  // pgr3-nx (2026-12-15, pgr3_gpu_view_cull / A/B 451)
+    uint64_t raw;
+    Pgr3ChainTake(raw);
+    if (Pgr3ViewCullLocked(device_state, call, replay)) {
+      Pgr3ChainSkipped(raw);
+      return true;
+    }
+  }
+#endif
   if (TileTwinsDiagOn()) [[unlikely]]  // banjo-nx (2026-11-23): before the fast path, every draw
     NoteAnyTwin(device_state, call, replay);
   // pgr4-nx (2026-12-09): the keys' read and the cull-both key from one byte of the switch table (its slow path reads
@@ -23147,6 +23928,14 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
   {  // sasrt-nx (2026-11-11, port 82; its GPU list's row 4; UNTESTED), sasrt_gpu_skip_cull_both: before everything else
     if (cull_both && SasrtCullBothLocked(device_state, call)) [[unlikely]]
       return true;
+  }
+  // pgr3-nx (2026-12-03, pgr3_cube_half_rate): a draw into the reflection cube's target for a face this update leaves.
+  if (g_cube_half.target_va && Pgr3CubeFaceSkipped(g_cube_half.face)) [[unlikely]] {
+    const GuestDevice cube_device(device_state);
+    if (cube_device.valid() && cube_device.U32(d3d::kDeviceOffsetRenderTargets) == g_cube_half.target_va) {
+      ++g_cube_half.draws_skipped;
+      return true;
+    }
   }
   // sasrt-nx (2026-11-08, sasrt_gpu_skip_inert_draws): before the fast path and the targets (SasrtInertDrawLocked). The
   // chain's next draw then finds no kept state of this one (its sequence number is not the last kept + 1): the full path.
@@ -23641,6 +24430,52 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
                   r.left, r.top, r.right, r.bottom, targets.colors[0]->width, targets.colors[0]->height);
     }
     PingPongReport();
+  }
+  if (vs->hash == kPgr3FullScreenVs && REXCVAR_GET(pgr3_diag_post_cover)) [[unlikely]] {
+    plume::RenderRect host;
+    int why = 0;
+    if (!Pgr3Cover(device, call, *vs, ps, declaration, shader_strides, targets, DrawFloatConstants(device_state, replay, false),
+                   host, why)) {
+      if (Pgr3CoverLog((ps ? ps->hash : 0) ^ targets.width ^ uint64_t(why) << 56 ^ uint64_t(call.primitive) << 32))
+        RGPU_INFO("[renut] post cover (diagnostic): ps {:016X} prim {} count {} indexed {} into {}x{}: refused by {} (mode {:X}, depth "
+                  "{:08X}, blend {:08X}, mask {:X})", ps ? ps->hash : 0, call.primitive, call.count, call.indexed, targets.width,
+                  targets.height, why, u32(device.dev().m_ControlPacket.ModeControl), u32(device.dev().m_ControlPacket.DepthControl),
+                  u32(device.dev().m_ControlPacket.BlendControl0), u32(device.dev().m_ValuesPacket.ColorMask));
+    }
+  }
+  if (REXCVAR_GET(pgr3_diag_vertex_layouts) && declaration) [[unlikely]] {
+    static std::vector<uint64_t> seen;
+    const uint64_t k = vs->hash ^ declaration->layout_hash * 0x9E3779B97F4A7C15ull;
+    if (seen.size() < 400 && std::find(seen.begin(), seen.end(), k) == seen.end()) {
+      seen.push_back(k);
+      std::string list;
+      for (u32 st = 0; st < kMaxVertexStreams; ++st) {
+        const HostVertexStream &hs = declaration->layout.streams[st];
+        if (!hs.used)
+          continue;
+        list += fmt::format("  s{} guest {} host {}:", st, hs.guest_vertex_bytes, hs.host_stride);
+        for (const HostVertexElement &e : hs.elements)
+          list += fmt::format(" u{}.{}@{} f{}{}{}[{}{}{}{}]->{}{}", e.usage, e.usage_index, e.guest_offset, e.type.format,
+                              e.type.is_signed ? "s" : "u", e.type.is_integer ? "i" : "n", e.type.swizzle[0], e.type.swizzle[1],
+                              e.type.swizzle[2], e.type.swizzle[3], e.host_size,
+                              e.conversion == ElementConversion::ExpandFloat ? "X" : "");
+      }
+      RGPU_INFO("[vertex layout] vs {:016X}{}", vs->hash, list);
+    }
+  }
+  // pgr3-nx (2026-12-14, pgr3_post_handover): a full-screen pass over a target holding a resolve.
+  struct Pgr3PostDraw {
+    ~Pgr3PostDraw() { g_pgr3_pending.draw_ok = false; }
+  } pgr3_post_draw;
+  if (pp_target && pp_target->handed && vs->hash == kPgr3FullScreenVs &&
+      (Pgr3PostHandOverOn() || pp_target == g_pgr3_pending_surface)) [[unlikely]] {
+    plume::RenderRect host;
+    int why = 0;
+    if (Pgr3Cover(device, call, *vs, ps, declaration, shader_strides, targets, DrawFloatConstants(device_state, replay, false),
+                  host, why))
+      Pgr3TakeForCoverLocked(pp_target, host);
+    else
+      ++g_pgr3_post[5];
   }
   g_pp_cover_surface = pp_covers ? pp_target : nullptr;
   g_pp_cover_rect = pp_covers ? pp_cover : plume::RenderRect{};
@@ -24642,10 +25477,10 @@ bool DrawStateLockedInner(const u8 *device_state, const DrawCall &call, const Re
     SetIndexBuffer(cmd, geometry.index_view);
     // banjo-nx: instanced for a tessellation grid (banjo_gpu_tess_grid); 1 for every other indexed draw.
     // banjo-nx (2026-10-26, stage 2): a whole draw from the game's first index, with its base vertex.
-    cmd->drawIndexedInstanced(geometry.index_count, geometry.instance_count, geometry.whole ? geometry.first_index : 0,
-                              0, 0);
+    cmd->drawIndexedInstanced(Pgr3DiagCount(geometry.index_count), geometry.instance_count, geometry.whole ? geometry.first_index : 0,
+                              0, Pgr3DrawTag());
   } else {
-    cmd->drawInstanced(geometry.vertex_count, geometry.instance_count, 0, 0);
+    cmd->drawInstanced(Pgr3DiagCount(geometry.vertex_count), geometry.instance_count, 0, 0);
   }
   }
   if (export_count && FinishMemExportLocked(s, exports, export_count, export_offsets))
@@ -27210,6 +28045,11 @@ inline bool S4ep2Is7e3Surface(const HostSurface *s) {
 // destination still holding other content gets it first when the resolve does not cover it.
 bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src, i32 dest_x, i32 dest_y,
                            bool words) {
+  if (g_pgr3_pending_surface && (d == g_pgr3_pending.from || s == g_pgr3_pending_surface)) [[unlikely]] {
+    // pgr3-nx (pgr3_post_handover): the image with the rest of a target may go; or the target is read: what this resolve reads.
+    const plume::RenderRect need = ScaleRect(plume::RenderRect(src.x1, src.y1, src.x2, src.y2), s->scale);
+    Pgr3PendingFillLocked(d == g_pgr3_pending.from ? nullptr : &need);
+  }
   const bool whole = src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(s->height) &&
                      dest_x == 0 && dest_y == 0;
   // Port 541 (renut_handover_min_texels; wwe2k14-nx's wwe2k14_handover_min_texels): a colour destination of fewer texels
@@ -27384,9 +28224,178 @@ bool TakeImageLocked(HostTexture &d, HostSurface &s) {
   return true;
 }
 
+// pgr3-nx (2026-12-14, pgr3_post_handover, A/B 433): PGR3's post chain resolves the 1024x600 scene three times a frame, whole, into
+// one texture, each resolve followed by a pass into the same target that reads it. The resolves were left in the target's image
+// (banjo_deko3d_color_handover) and copied out after all at that next draw: ~0.6 ms of GPU each at 1229x720. Two of the three need no
+// copy: the motion blur draws over every pixel of the target, and after the third come the bloom's two passes in the target's
+// corner (each resolved from that corner) and then the final mix, over every pixel. Pgr3Cover proves which pixels a pass writes:
+//   * the whole target: the texture takes the image and the target another one, as at a whole clear;
+//   * a part: the same, and what the target's new image lacks is noted (g_pgr3_pending) and copied when anything needs it: a draw
+//     or a clear not proven to stay inside the part, a resolve or a sample of more than it, another resolve into the texture.
+//     A pass over the whole target ends it: nothing was needed.
+// The same texels everywhere.
+bool Pgr3Inside(const plume::RenderRect &r, const plume::RenderRect &c) {
+  return c.left <= r.left && r.right <= c.right && c.top <= r.top && r.bottom <= c.bottom;
+}
+void Pgr3PendingDropLocked() {
+  if (HostSurface *s = std::exchange(g_pgr3_pending_surface, nullptr); s && s->handed) {
+    --s->handed;
+    ++g_handed_gen;
+  }
+  g_pgr3_pending = {};
+}
+void Pgr3PendingFillLocked(const plume::RenderRect *need) {
+  HostSurface *const s = g_pgr3_pending_surface;
+  if (!s)
+    return;
+  Pgr3Pending &p = g_pgr3_pending;
+  const int32_t w = int32_t(s->scale.Size(s->width)), h = int32_t(s->scale.Size(s->height));
+  // What it is to hold after: the parts asked for and what it holds, as one rect.
+  plume::RenderRect to(0, 0, w, h);
+  if (need) {
+    if (Pgr3Inside(*need, p.valid))
+      return;
+    to = plume::RenderRect(std::max(std::min(need->left, p.valid.left), 0), std::max(std::min(need->top, p.valid.top), 0),
+                           std::min(std::max(need->right, p.valid.right), w), std::min(std::max(need->bottom, p.valid.bottom), h));
+  }
+  const plume::RenderRect v = p.valid;
+  if (s->texture && p.held && p.held->texture && Video::EnsureCommandListLocked()) {
+    ++g_pgr3_post[3];
+    const plume::RenderBox parts[4] = {plume::RenderBox(to.left, to.top, to.right, v.top),
+                                       plume::RenderBox(to.left, v.bottom, to.right, to.bottom),
+                                       plume::RenderBox(to.left, v.top, v.left, v.bottom),
+                                       plume::RenderBox(v.right, v.top, to.right, v.bottom)};
+    plume::RenderCommandList *cmd = State().command_list;
+    TransitionDepthImageLocked(*p.held, plume::RenderTextureLayout::COPY_SOURCE);
+    TransitionSurfaceLocked(s, plume::RenderTextureLayout::COPY_DEST);
+    for (const plume::RenderBox &b : parts) {
+      if (b.right <= b.left || b.bottom <= b.top)
+        continue;
+      cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(s->texture.get()),
+                             plume::RenderTextureCopyLocation::Subresource(p.held->texture.get()), uint32_t(b.left),
+                             uint32_t(b.top), 0, &b);
+      ++g_pgr3_post[4];
+    }
+    TransitionDepthImageLocked(*p.held, plume::RenderTextureLayout::SHADER_READ);
+    g_bound.framebuffer = nullptr;
+  }
+  p.valid = to;
+  if (to.left <= 0 && to.top <= 0 && to.right >= w && to.bottom >= h)
+    Pgr3PendingDropLocked();
+}
+REXCVAR_DEFINE_BOOL(pgr3_diag_post_poison, false, "PGR3/Debug",
+                    "Diagnostic, NOT the same pixels if pgr3_post_handover is wrong: the image a target takes there is filled with "
+                    "magenta first, so a pixel no pass writes shows")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+void Pgr3PostPoisonLocked(HostSurface *surface) {
+  static const bool on = REXCVAR_GET(pgr3_diag_post_poison);
+  if (!on) [[likely]]
+    return;
+  HostSurface *const colors[] = {surface};
+  plume::RenderFramebuffer *fb = GetFramebufferLocked(colors, 1, nullptr);
+  if (!fb)
+    return;
+  TransitionSurfaceLocked(surface, plume::RenderTextureLayout::COLOR_WRITE);
+  State().command_list->setFramebuffer(fb);
+  State().command_list->clearColor(0, plume::RenderColor(30.0f, 0.0f, 30.0f, 1.0f));
+  g_bound.framebuffer = nullptr;
+}
+REXCVAR_DEFINE_DOUBLE(pgr3_diag_dump_commands_s, 0.0, "PGR3/Debug",
+                      "Diagnostic, deko3d: this many seconds after the first post pass, the next 16 command lists' words to "
+                      "logs/commands.bin beside the NRO; 0 never")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+void Pgr3DumpCommands() {
+#if defined(__SWITCH__) && defined(PLUME_DEKO3D)
+  static const double at = REXCVAR_GET(pgr3_diag_dump_commands_s);
+  static const auto start = std::chrono::steady_clock::now();
+  static bool done = at <= 0.0;
+  if (done || std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < at)
+    return;
+  done = true;
+  // port 794: beside the NRO (pgr3-nx wrote its own folder's path)
+  static const std::string path = (rex::filesystem::GetExecutableFolder() / "logs" / "draws.csv").string();
+  plume::Deko3DDrawCensus(8, path.c_str());
+#endif
+}
+void Pgr3PostReport() {
+  static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next)
+    return;
+  next = now + std::chrono::seconds(10);
+  RGPU_INFO("[renut] post hand-over (pgr3_post_handover, A/B 433): {} images taken at a pass over the whole target, {} at one over "
+            "a part; {} targets whose rest was never needed, {} filled ({} parts copied); {} passes not proven",
+            g_pgr3_post[0], g_pgr3_post[1], g_pgr3_post[2], g_pgr3_post[3], g_pgr3_post[4], g_pgr3_post[5]);
+  std::fill(std::begin(g_pgr3_post), std::end(g_pgr3_post), 0);
+}
+// A pass about to write every pixel of 'host' of 'surface', which holds a resolve (or has a part pending).
+void Pgr3TakeForCoverLocked(HostSurface *surface, const plume::RenderRect &host) {
+  const int32_t w = int32_t(surface->scale.Size(surface->width)), h = int32_t(surface->scale.Size(surface->height));
+  const bool whole = host.left <= 0 && host.top <= 0 && host.right >= w && host.bottom >= h;
+  if (surface == g_pgr3_pending_surface) {
+    if (whole) {
+      ++g_pgr3_post[2];
+      Pgr3PendingDropLocked();
+    } else {
+      g_pgr3_pending.draw_ok = Pgr3Inside(host, g_pgr3_pending.valid);
+    }
+    return;
+  }
+  HostTexture *holder = nullptr;
+  for (HostTexture *d : g_handed)
+    if (d->handed_from == surface) {
+      if (holder)
+        return;  // two textures wait for it: as before
+      holder = d;
+    }
+  if (!holder || !holder->handed_color || surface->generation != holder->handed_generation ||
+      surface->writes != holder->handed_writes)
+    return;
+  if (!whole)
+    Pgr3PendingFillLocked(nullptr);  // another target's
+  if (!TakeImageLocked(*holder, *surface))
+    return;
+  Pgr3PostPoisonLocked(surface);
+  Pgr3DumpCommands();
+#if defined(PLUME_DEKO3D)
+  {  // pgr3-nx (diagnostic, A/B 434-440): what each kind of command costs the GPU
+    const int t = banjo::renut_gpu::g_ab_off_plain;
+    plume::g_deko3dAblate = t >= 434 && t <= 440 ? 1u << (t - 434) : t >= 442 && t <= 449 ? 1u << (t - 434) : t == 452 ? 0x20000u : 0u;
+    plume::g_deko3dAblate |= u32(REXCVAR_GET(pgr3_diag_ablate));
+    // (Every draw's, whichever path recorded it: the fast emitter's draws never saw Pgr3DiagCount.)
+    if (const int nofill = REXCVAR_GET(pgr3_gpu_diag_nofill); nofill == 3 || (nofill == 2 && t == 432))
+      plume::g_deko3dAblate |= 0x10000u;
+    plume::g_deko3dAblatePs = g_pushed_buffers.address ? g_pushed_buffers.address + kPushedFloatStride : 0;
+  }
+#endif
+  Pgr3PostReport();
+  if (whole) {
+    ++g_pgr3_post[0];
+    return;
+  }
+  ++g_pgr3_post[1];
+  g_pgr3_pending_surface = surface;
+  g_pgr3_pending = {holder, holder->held, host, true, false};
+  ++surface->handed;
+  ++g_handed_gen;
+}
+
 void DepthHandOverBeforeBindLocked(HostSurface *surface, const plume::RenderRect *clear_rect, u32 clear_flags) {
   if (!surface || !surface->handed)
     return;
+  if (surface == g_pgr3_pending_surface) [[unlikely]] {  // pgr3-nx (pgr3_post_handover)
+    if (g_pgr3_pending.draw_ok)
+      return;
+    if (clear_rect && (clear_flags & 1u) && !(clear_flags & kPingPongCoverFlag) && clear_rect->left <= 0 && clear_rect->top <= 0 &&
+        clear_rect->right >= int32_t(surface->width) && clear_rect->bottom >= int32_t(surface->height)) {
+      ++g_pgr3_post[2];
+      Pgr3PendingDropLocked();  // a whole clear
+    } else {
+      Pgr3PendingFillLocked(nullptr);
+    }
+    if (!surface->handed)
+      return;
+  }
   // A colour target: bit 0 of the flags says this clear fills it (ClearTargets); the clear writes all its channels.
   const bool fills = surface->depth ? (clear_flags & 0x10) && ((clear_flags & 0x20) || !surface->stencil_used)
                                     : (clear_flags & 1u) != 0;
@@ -29580,7 +30589,13 @@ uint32_t DepthHandOverSlotLocked(HostTexture &d, const plume::RenderComponentMap
   return slot;
 }
 
+void Pgr3PendingBeforeReadLocked() {  // surfaces.cpp: the target's image is about to be sampled
+  if (!g_pgr3_pending.read_ok)
+    Pgr3PendingFillLocked(nullptr);
+}
 void DepthHandOverForgetLocked(HostTexture &d) {
+  if (g_pgr3_pending_surface && g_pgr3_pending.from == &d) [[unlikely]]  // pgr3-nx (pgr3_post_handover)
+    Pgr3PendingFillLocked(nullptr);
   UnhandLocked(d);
   d.held_current = false;
   if (d.held) {
@@ -29598,6 +30613,8 @@ void UiDepthPartialBeforeRetireLocked(const HostSurface *surface) {
 }
 
 void DepthHandOverBeforeRetireLocked(HostSurface *surface) {
+  if (surface && surface == g_pgr3_pending_surface)  // pgr3-nx (pgr3_post_handover): the target goes
+    Pgr3PendingDropLocked();
   if (!surface || !surface->handed)
     return;
   const bool list = Video::EnsureCommandListLocked();
@@ -29707,6 +30724,43 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
                           u32 dest_texture_va, const d3d::TextureFetchConstant *dest_format,
                           i32 dest_x, i32 dest_y, u32 dest_level, u32 dest_slice,
                           const float clear_color[4], float clear_depth, u32 clear_stencil) {
+  // pgr3-nx (2026-12-03, pgr3_cube_half_rate): the cube's resolves; a face not drawn this update keeps its slice (the
+  // copy is not made, the clear after it is).
+  if (Pgr3CubeHalfOn() && targets && dest_level == 0 && dest_slice < 6) [[unlikely]] {
+    Pgr3CubeHalf &c = g_cube_half;
+    const u32 source_va = targets[flags & 7];
+    if (!c.target_va && (flags & 7) < 4) {
+      const HostSurface *surface = GetHostSurfaceLocked(source_va);
+      // con104: learned at slice 0 it took another 256x256 target (resolved into a 2D texture); slice 5 is the cube's
+      // own (its last face). The next update starts at face 0.
+      if (surface && !surface->depth && surface->width == 256 && surface->height == 256 && dest_slice == 5 &&
+          dest_texture_va) {
+        c.target_va = source_va;
+        c.dest_va = dest_texture_va;
+        c.face = 0;
+        RGPU_INFO("[renut] pgr3_cube_half_rate: the reflection cube's target {:08X} (256x256) into texture {:08X}",
+                  source_va, dest_texture_va);
+      }
+    }
+    if (c.target_va && source_va == c.target_va && dest_texture_va == c.dest_va) {
+      const bool skipped = Pgr3CubeFaceSkipped(dest_slice);
+      c.face = dest_slice + 1;
+      if (dest_slice == 5) {
+        c.face = 0;
+        c.turn ^= 1u;
+      }
+      if (skipped) {
+        ++c.faces_skipped;
+        static u32 logged = 0;
+        if (LogLimited(logged, 2) || (c.faces_skipped % 9000) == 0)
+          RGPU_INFO("[renut] pgr3_cube_half_rate: {} faces and {} draws not drawn so far", c.faces_skipped,
+                    c.draws_skipped);
+        ResolveTargetsLockedImpl(targets, flags, source_rect, 0, dest_format, dest_x, dest_y, dest_level, dest_slice,
+                                 clear_color, clear_depth, clear_stencil);
+        return;
+      }
+    }
+  }
   if (S4CaptureActive()) [[unlikely]] {
     const bool capture = Video::EnsureCommandListLocked();
     if (capture)
@@ -29973,6 +31027,15 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
       const uint32_t slice = volume ? 0 : dest_slice;
       const uint32_t z = volume ? dest_slice : 0;
       const bool fits = fit(dest, src);
+      // pgr3-nx (2026-12-14, pgr3_post_handover): a target with a part of its content elsewhere has what this resolve reads first.
+      struct Pgr3PostRead {
+        ~Pgr3PostRead() { g_pgr3_pending.read_ok = false; }
+      } pgr3_post_read;
+      if (surface == g_pgr3_pending_surface) [[unlikely]] {
+        const plume::RenderRect need = ScaleRect(plume::RenderRect(src.x1, src.y1, src.x2, src.y2), surface->scale);
+        Pgr3PendingFillLocked(fits ? &need : nullptr);
+        g_pgr3_pending.read_ok = true;
+      }
       if (fused_from && !fits) {  // port 507: the encode needs the whole rect: carried as before
         fused_from = nullptr;
         SyncColorViewLocked(surface);

@@ -55,6 +55,7 @@
 #include "host_shaders/smaa_blend_ps.spirv.h"
 #include "host_shaders/smaa_edge_ps.spirv.h"
 #include "host_shaders/smaa_edge_quad_ps.spirv.h"
+#include "host_shaders/smaa_edge_quad_rows_ps.spirv.h"
 #include "host_shaders/smaa_edge_quad_verify_ps.spirv.h"
 #include "host_shaders/smaa_edge_ref_ps.spirv.h"
 #include "host_shaders/smaa_vs.spirv.h"
@@ -64,6 +65,7 @@
 #include "host_shaders/smaa_blend_ps.deko3d.h"
 #include "host_shaders/smaa_edge_ps.deko3d.h"
 #include "host_shaders/smaa_edge_quad_ps.deko3d.h"
+#include "host_shaders/smaa_edge_quad_rows_ps.deko3d.h"
 #include "host_shaders/smaa_edge_quad_verify_ps.deko3d.h"
 #include "host_shaders/smaa_edge_ref_ps.deko3d.h"
 #include "host_shaders/smaa_vs.deko3d.h"
@@ -74,6 +76,7 @@
 #include "host_shaders/smaa_blend_ps.dxil.h"
 #include "host_shaders/smaa_edge_ps.dxil.h"
 #include "host_shaders/smaa_edge_quad_ps.dxil.h"
+#include "host_shaders/smaa_edge_quad_rows_ps.dxil.h"
 #include "host_shaders/smaa_edge_quad_verify_ps.dxil.h"
 #include "host_shaders/smaa_edge_ref_ps.dxil.h"
 #include "host_shaders/smaa_vs.dxil.h"
@@ -88,6 +91,12 @@ REXCVAR_DEFINE_BOOL(sasrt_gpu_smaa_quad_edges, true, "SASRT/GPU",
                     "SMAA's edge pass reads four texels a pixel instead of five: the step to the horizontal neighbour in the "
                     "pixel's own 2x2 quad comes from the fine derivative of the luma (the same subtraction, bit for bit "
                     "on the console's GPU). The same edges, copy and mask; banjo_renut_diag_smaa_compare_s checks it")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// pgr3-nx (2026-12-15): three samples a pixel (smaa_edge_quad_rows_ps.hlsl; needs uam patch 17 on deko3d).
+REXCVAR_DEFINE_BOOL(pgr3_gpu_smaa_quad_rows, true, "PGR3/GPU",
+                    "SMAA's edge pass reads three texels a pixel instead of four: the step to the vertical neighbour in the pixel's "
+                    "own 2x2 quad from the fine derivative too. The same edges, copy and mask; banjo_renut_diag_smaa_compare_s "
+                    "checks it")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // pgr4-nx (2026-12-05, the user's 24 h render-thread task; renut_smaa_target_framebuffers, A/B 254): the blend pass's
 // framebuffer (the target with the mask) kept for the last four target surfaces, not the last one. PGR4 resolves its
@@ -246,7 +255,11 @@ bool MakeShaders(VideoState &s) {
   const bool verify = REXCVAR_GET(sasrt_gpu_smaa_quad_verify), quad = REXCVAR_GET(sasrt_gpu_smaa_quad_edges);
   if (verify)
     m.edge_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(smaa_edge_quad_verify_ps), "smaa_edge_quad_verify_ps");
-  else if (quad)
+  // Port 794: the rows' step is a dFdy, which deko3d gets right only with uam patch 17 (renut_deko3d_uam_dfdy_exact; on other back
+  // ends the second word is never read).
+  else if (quad && REXCVAR_GET(pgr3_gpu_smaa_quad_rows) && ::banjo::renut_gpu::Deko3DUamFlags2() == 0)
+    m.edge_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(smaa_edge_quad_rows_ps), "smaa_edge_quad_rows_ps");
+  if (!verify && quad && !m.edge_ps)
     m.edge_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(smaa_edge_quad_ps), "smaa_edge_quad_ps");
   m.edge_quad = m.edge_ps != nullptr;
   if ((verify || quad) && !m.edge_ps)
@@ -500,7 +513,7 @@ void Draw(plume::RenderCommandList *cmd, plume::RenderFramebuffer *framebuffer, 
 // masks are exact).
 struct Compare {
   std::unique_ptr<plume::RenderBuffer> readback[3];  // before, after, after through the full-screen passes
-  uint32_t width = 0, height = 0, row_texels = 0;
+  uint32_t width = 0, height = 0, row_texels = 0, texel_bytes = 4;
   plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
   uint64_t frame = 0;  // the frame the copies were recorded in; 0: none waiting
   std::chrono::steady_clock::time_point last{};
@@ -512,23 +525,25 @@ bool CompareWanted(VideoState &s, uint32_t width, uint32_t height, plume::Render
   const int32_t every = banjo::renut_gpu::SmaaCompareSeconds();
   if (every <= 0 || g_compare.frame)
     return false;
-  // blur-nx (2026-11-12): the readback and its TGA files are 4 bytes a texel: 8-bit targets only (not RGBA16F).
-  if (format != plume::RenderFormat::R8G8B8A8_UNORM && format != plume::RenderFormat::B8G8R8A8_UNORM)
+  // pgr3-nx (2026-12-15): RGBA16F too, 8 bytes a texel: the pixels counted, no TGA files.
+  const uint32_t texel_bytes = format == plume::RenderFormat::R16G16B16A16_FLOAT ? 8 : 4;
+  if (texel_bytes == 4 && format != plume::RenderFormat::R8G8B8A8_UNORM && format != plume::RenderFormat::B8G8R8A8_UNORM)
     return false;
   const auto now = std::chrono::steady_clock::now();
   if (g_compare.last != std::chrono::steady_clock::time_point{} && now - g_compare.last < std::chrono::seconds(every))
     return false;
   Compare &c = g_compare;
   Smaa &m = g_smaa;
-  if (!c.readback[0] || c.width != width || c.height != height) {
+  if (!c.readback[0] || c.width != width || c.height != height || c.texel_bytes != texel_bytes) {
     c.row_texels = (width + 63) & ~63u;  // D3D12 copies rows of 256-byte multiples
     for (auto &r : c.readback) {
-      r = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(c.row_texels) * height * 4));
+      r = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(c.row_texels) * height * texel_bytes));
       if (!r)
         return false;
     }
     c.width = width;
     c.height = height;
+    c.texel_bytes = texel_bytes;
   }
   if (!m.check.texture) {
     if (!MakeTexture(s, m.check_edges, width, height, kEdgesFormat, "renut SMAA check edges") ||
@@ -593,7 +608,7 @@ void WriteCompare(uint64_t frame) {
     }
   }
   std::vector<uint8_t> pixels(size_t(c.width) * c.height * 3);
-  for (uint32_t which = 0; which < 2; ++which) {
+  for (uint32_t which = 0; which < 2 && c.texel_bytes == 4; ++which) {
     for (uint32_t y = 0; y < c.height; ++y) {
       const uint8_t *row = data[which] + size_t(y) * c.row_texels * 4;
       uint8_t *out = pixels.data() + size_t(y) * c.width * 3;
@@ -615,12 +630,13 @@ void WriteCompare(uint64_t frame) {
   }
   // The masked passes against the full-screen ones: red, green and blue (the target keeps its alpha).
   uint64_t differ = 0, changed = 0;
+  const size_t texel = c.texel_bytes, rgb = texel / 4 * 3;
   for (uint32_t y = 0; y < c.height; ++y) {
-    const size_t at = size_t(y) * c.row_texels * 4;
+    const size_t at = size_t(y) * c.row_texels * texel;
     for (uint32_t x = 0; x < c.width; ++x) {
-      const uint8_t *a = data[1] + at + x * 4, *b = data[2] + at + x * 4, *o = data[0] + at + x * 4;
-      differ += a[0] != b[0] || a[1] != b[1] || a[2] != b[2];
-      changed += a[0] != o[0] || a[1] != o[1] || a[2] != o[2];
+      const uint8_t *a = data[1] + at + x * texel, *b = data[2] + at + x * texel, *o = data[0] + at + x * texel;
+      differ += std::memcmp(a, b, rgb) != 0;
+      changed += std::memcmp(a, o, rgb) != 0;
     }
   }
   for (uint32_t i = 0; i < 3; ++i)

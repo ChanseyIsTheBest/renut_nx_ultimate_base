@@ -253,6 +253,7 @@ namespace plume {
         std::vector<TexBinding> texBindings;
         // Vertex shaders: the original location of each attribute the shader reads, in its attribute order.
         std::vector<uint32_t> vertexInputs;
+        bool rawInputs = false;  // pgr3-nx (2026-12-15): a vertex shader that can take them out of raw words (pass rawvin)
         // banjo-nx (2026-10-18): the user varying locations (below 32) the shader declares: a pixel shader's inputs, a
         // vertex shader's outputs (specialization constant 905, createGraphicsPipeline).
         uint32_t inputMask = 0;
@@ -539,6 +540,8 @@ namespace plume {
         bool cachedList = false;
         uint8_t *cachedChunk = nullptr;
         std::vector<std::pair<uint8_t *, uint8_t *>> cachedWritten;
+        std::vector<std::pair<uint8_t *, uint8_t *>> dumpWritten;  // pgr3-nx (2026-12-14, Deko3DDumpCommands)
+        uint8_t *dumpChunk = nullptr;
         // Transient data (compute push constants): a linear area per list, reset at begin().
         std::vector<std::pair<DkMemBlock, uint32_t>> transient;
         size_t transientBlock = 0;
@@ -1125,6 +1128,11 @@ namespace plume {
         Deko3DPreFrcp, Deko3DPreFmin, Deko3DPreFmax,  // ssasr-nx (2026-12-01): the second set (prx=)
     };
     const std::vector<uint32_t> *Deko3DShaderPreshader(const RenderShader *shader);
+    // pgr3-nx (2026-12-15, pgr3_gpu_raw_vertex_inputs): the original locations a vertex shader reads, when its GLSL can take
+    // them out of raw 32-bit words (tools/deko3d_glsl_opt.py pass rawvin: constants 1430 + location); nullptr otherwise.
+    // Constants 1470-1477 of such a pipeline are its raw attributes (createGraphicsPipeline): bit 31, 32-bit words (bits
+    // 16-18), vertex buffer (8-11), 16-byte part of the vertex (0-7); they follow the shader's own inputs.
+    const std::vector<uint32_t> *Deko3DShaderRawInputs(const RenderShader *shader);
     const std::vector<uint32_t> *Deko3DShaderPreshader2(const RenderShader *shader);
     // ssasr-nx (2026-12-01, the shader work's second set): the GPU's MUFU.RCP of any single, made on the CPU from the
     // GPU's own reciprocals of the 2^23 significands (rcp_mantissa_cs at start, Deko3DSetRcpMantissas: kept as their
@@ -1209,6 +1217,20 @@ namespace plume {
     bool Deko3DBindUniform(RenderCommandList *commandList, uint32_t slot, uint64_t address, uint32_t size);
     // banjo-nx (2026-10-26): whether setVertexBuffers sends only the slots whose range changed (default true).
     void Deko3DSetVertexBufferDedupe(bool on);
+    // pgr3-nx (2026-12-14, diagnostic): the next 'lists' graphics lists' command words appended to 'path' (each: its word count, its words).
+    void Deko3DDumpCommands(int lists, const char *path);
+    // pgr3-nx (2026-12-15, diagnostic): the next 'lists' graphics lists' draws, each with the triangles the clipper took and
+    // gave and the samples that passed, appended to 'path' (csv) some lists later.
+    void Deko3DDrawCensus(int lists, const char *path);
+    // pgr3-nx (2026-12-15, pgr3_diag_view_cull): an indexed draw with this first instance is drawn with 0, between two reports of the
+    // triangles the clipper passed on; how many such draws were counted so far, and how many of them had any.
+    constexpr uint32_t Deko3DCheckedDraw = 0x50475233u;
+    void Deko3DCheckedDraws(uint64_t &checked, uint64_t &wrong);
+    // pgr3-nx (2026-12-15, diagnostic, NOT pixel-identical): commands left out of the lists: bit 0 the renderer's constant
+    // updates, 1 the texture handles, 2 the vertex and index buffer binds, 4 the draws; or made twice: bit 3 the shader binds, 5 the
+    // constant updates, 6 the state groups.
+    extern uint32_t g_deko3dAblate;
+    extern uint64_t g_deko3dAblatePs;  // the pixel shaders' float constants: the only updates bit 0 leaves out (a vertex shader's hold addresses)
     // banjo-nx (2026-10-27, render thread night): whether bindTextures skips a draw whose pipeline, descriptors and
     // texture words are those of its last run (default true); and the 64-byte lines of the CPU copy of the shared
     // constants (Deko3DSetSharedWords) the renderer changed (bit i = line i).
@@ -1237,6 +1259,12 @@ namespace plume {
     inline bool Deko3DPushUniform(RenderCommandList *commandList, uint64_t address, uint32_t uboSize, uint32_t offset,
                                   const void *data, uint32_t size) {
         if (size - 1u < 1024u && address && commandList && offset + size <= uboSize) {
+            if (g_deko3dAblate & 0x21u) [[unlikely]] {
+                if ((g_deko3dAblate & 1u) && address == g_deko3dAblatePs)
+                    return true;
+                if (g_deko3dAblate & 0x20u)
+                    dkCmdBufPushConstants(static_cast<Deko3DCommandList *>(commandList)->cmd, address, uboSize, offset, (size + 3u) & ~3u, data);
+            }
             dkCmdBufPushConstants(static_cast<Deko3DCommandList *>(commandList)->cmd, address, uboSize, offset,
                                   (size + 3u) & ~3u, data);
             return true;
@@ -1463,6 +1491,7 @@ namespace plume {
         // uam's banjo-nx codegen passes (uam_api.h setBanjoFlags): 1 PRMT byte moves, 2 storage buffer offsets in the
         // load, 4 shift distribution, 8 + 16 the input interpolation cache where it pays.
         unsigned uamFlags = 447;
+        unsigned uamFlags2 = 0;  // port 794: uam's second word (uam_api.h setBanjoFlags2): 1 dFdy as Mesa had it
         // banjo-nx (2026-11-20): every variant a draw got the generic one for (not loaded, not in the cache file) logged
         // once, as the compile log's "run-time variant" lines (tools/deko3d_variant_cache.py --runtime-log reads both):
         // the variants a DKSH cache made from pipeline lists still lacks. A diagnostic: off by default.
