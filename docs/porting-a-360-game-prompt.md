@@ -294,6 +294,18 @@ The work, in order
        waits as possible are gone: the guide's "Fitting it to a game's patterns" has the table of patterns, the steps and when to stop.
      - Keep the rules, and each new kind, only if a console A/B, two runs of each build, shows the limiting thread's CPU time over the
        whole scene falling by more than two runs of one build differ. A kind that works goes to the base with its test.
+   - The hot code's compile options (ports 800 and 838; Beautiful Katamari on the console, normal clocks, ABBA, 2026-12-16/17). Keep
+     the base's: the hot units at -O3 with their exact flags (-ffp-contract=off, -fno-strict-aliasing, -mearly-ra=none) and RENUT_HOT_OPT
+     empty. Measured slower, so not for a release: all hot units at -O2 (main +3.3 %: the biggest hand native got 40 % slower; with the
+     natives held at -O3 by RENUT_HOT_NATIVES_O3 main +0.4 %, job threads -1.9 %), -flive-range-shrinkage -fira-loop-pressure
+     -fira-hoist-pressure (main +1.8 %), -fno-schedule-insns (main +1.5 %). What was faster: the roots the WORKER threads run at -O2
+     -fno-tree-pre, one optimize attribute a root in app/src/cpu/hot/banjo_hot_opt.inc (Katamari's 267 job-pool roots: all threads
+     -2.5 % of CPU, main -0.75 %, render -4.3 %; exact, the same floating-point rules). The base's list is Katamari's addresses: delete it
+     in a new port (CMake RENUT_HOT_OPT_ROOTS=OFF does the same) and make the game's own: from a console profile (tools/profile_run_breakdown.py),
+     the hot roots (app/generated/hot/banjo_hot_list.inc) whose samples are mostly a worker thread's, not the main thread's, one line each
+     in banjo_hot_opt.inc's form (tools/tests/hot_opt_list_test.py checks the form and that every option keeps results exact). Keep it only
+     if a console A/B shows the worker threads' CPU falling and the main thread's not rising. The trail's judge wants 1.5 % (port 838:
+     memory_trail_judge_gain 15): a lower bar kept trails worth no more than the noise, and their asks slowed the other threads.
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
      files, each optional: without one its ideas change nothing). Make each from this game's own runs:
      - The counted run: a PC run of the scenes this port measures with `--banjo_hot_count=true`, then

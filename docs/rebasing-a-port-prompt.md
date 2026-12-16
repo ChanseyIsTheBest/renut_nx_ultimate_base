@@ -518,6 +518,9 @@ The work, in order
      and the predictor asks for the data before the game does: Katamari's main thread -28 % with batch 3, most of it from
      this. Each game needs its own rules, found on the PC by a search, and the predictor itself fitted to its code:
      - First delete app/src/cpu/hot/prefetch_ahead.txt and silent_stores.txt: the base's are addresses in Beautiful Katamari's code.
+     - And app/src/cpu/hot/banjo_hot_opt.inc (port 800: Katamari's job-thread roots at -O2; tools/ult_port_sync.py skips it): make the
+       game's own as docs/porting-a-360-game-prompt.md's "hot code's compile options" says, or build with RENUT_HOT_OPT_ROOTS=OFF. The
+       hot units stay at the base's -O3: -O2 for all of them, and the other flag sets tried, were slower on the console.
      - Once the game plays on the PC: record three busy places with a -DRENUT_MISS_CENSUS=ON build, look at the share
        each thread waits (`python tools/miss_left.py` without --rules), run the search on them, then post_codegen and the Switch
        build. The first search takes about an hour, nearly all of it the machine's.

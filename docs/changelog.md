@@ -988,3 +988,7 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   the raw inputs. Beautiful Katamari on the console: the same GPU time in its demos within 0.5 % (its frame is not what these change),
   the same pictures.
 - Port 795: pgr3-nx's three profile tools (tools/profile_run_breakdown.py, profile_insmix.py, profile_load_chains.py), with --syms for a stripped ELF.
+- Port 796: a tiled frame's resolves (Beautiful Katamari: four 320-pixel strips, colour and depth, at 4x MSAA) no longer decompress the whole
+  multisampled depth before every strip: a resolve's clear waits until the strips after it are resolved, and strips side by side are resolved as one
+  (`renut_resolve_clears_held`, `renut_resolve_joins`, A/B 620 and 621). The same pixels. Katamari's depth resolves -21 % of their GPU time with
+  the first alone (the owner's clocks); the joins wait for their console timing.
