@@ -512,7 +512,8 @@ The work, in order
    - The fourth core, when the port has it and a second heavy game thread limits the frame: `switch_thread_cores =
      "<its name>=0xF@3"` (every core, the fourth preferred), never that core alone, and `switch_overlay_own_thread = true` beside it
      (docs/xdk-notes.md, XDK 2.0.2135; port 758, off by default: 25.0 -> 27.7 fps in NFSMW). Console A/B, two runs of each.
-   - This game's memory predictor. Read docs/memory-predictor.md and do its "Making a game's rules", "Fitting it to a
+   - This game's memory predictor: its prefetch rules and the run-ahead helper's rules, both made with the
+     predictor (the user, 2026-12-18). Read docs/memory-predictor.md and do its "Making a game's rules", "Fitting it to a
      game's patterns" and "Checking on the console", step by step; the commands are there. Game code waits for memory
      for a good part of its time on the Switch (the main thread of Katamari 43 %, of PGR4 26 %: the most there is to win),
      and the predictor asks for the data before the game does: Katamari's main thread -28 % with batch 3, most of it from
@@ -537,6 +538,14 @@ The work, in order
        for nothing (0.27 ms of PGR3's 21 a frame); take its loads out.
        And look at the profile's line "look-aheads' reads ... could not be made": a function it names by the hundred has a rule that follows
        garbage. Take that rule out: the Switch steps over it at a price, Ryujinx ends the game with "Invalid memory access" (port 791).
+     - The run-ahead helper's rules (T14, port 908; on by default, the user 2026-12-18): make them with the predictor, as the
+       prefetch rules above. `python tools/runahead_rules.py --gen app/generated --waits miss_left.txt > run_rules.txt` (miss_left.txt:
+       `tools/miss_left.py`'s output on this game's miss recordings) finds every load that walks an array of pointers in a loop and ranks
+       them by the waits behind them; append its lines (64 at most) to app/src/cpu/hot/prefetch_ahead.txt. A game without `run` rules has
+       no helper. On the console the log's "[runahead] rule N ...: X % found an object" lines say which pay; the helper leaves a rule under
+       10 % alone by itself (memory_runahead_auto_drop): take those out of the file, the posts still cost. Time the whole with the in-run
+       A/B 660 in one build with CMake RENUT_RUNAHEAD_AB_POSTS (posts and asks against nothing): Beautiful Katamari, 39 rules, main
+       -2.6 %, the helper 3.4 % of core 3. Make the rules before the PGO training build: they change the code.
      - Look at the pictures of every emulator run before it counts as a test: Katamari's sat in the save menu for a day, and a crash 150 s into
        the first demo went unseen (port 791). Let an attract loop play by itself, without scripted presses, if the game has one.
      - Where a thread's time goes (port 795, pgr3-nx's tools): `python tools/profile_run_breakdown.py RUN ELF OUT.md` (CPU by core, thread, kind of

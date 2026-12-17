@@ -1297,3 +1297,25 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   `tools/localize_native.py`: a copy header's `Calls_` structs are declared before any of them (a struct named one written after it). PC guard: 52 natives
   compared 1.76 M times, no difference. Console A/B 661, three runs: all threads about -0.93 ms a frame (-4.4 %), main about -3.5 % (-0.7, -5.1, -4.6 %). Switches: CMake
   `RENUT_KATAMARI_SDK_NATIVES`, toml `katamari_sdk_natives_off` (a bit a group). The natives library has their rows under Beautiful Katamari.
+- Port 908: the run-ahead helper (the redesign table's T14), ON (the user: "I want t14 on by default"): a game's `run` prefetch rules post where their loop is into a ring
+  of the thread's own and a helper on core 3 asks for the entries ahead (`rex/runahead.h`, `sdk/src/core/runahead.cpp`, `tools/prefetch_ahead.py`
+  kind `run`); CMake `RENUT_RUNAHEAD`, toml `memory_runahead`. Made cheap on the console: 22.4 % -> 3.4 % of core 3 (a 50-microsecond period,
+  incremental asks, 12 entries further ahead, rules whose entries are no pointers dropped by the helper itself). Beautiful Katamari's 39
+  rules. In-run A/B 660: the whole of T14 (posts and asks) main -2.6 %, the asks alone about -2.4 %; built apart it moved the layout (+0.45 %).
+  `docs/memory-predictor.md`, "The run-ahead helper".
+- Port 909: the redesign table's T4, OFF: Beautiful Katamari's hand natives can move 16 bytes at a time through a NEON q register
+  instead of an inline memcpy (app/src/cpu/hot/banjo_hand_natives.h: detail::B16T<bool>, WithB16; CMake RENUT_HAND_B16_NEON). Off:
+  the console did not show it faster (two plain builds +2.5 % and +1.4 % on main, the layout moved; the in-run A/B 662 with CMake
+  RENUT_HAND_B16_AB -5.4 % and +0.7 % in two runs of light scenes). Also `tools/runahead_rules.py` (+ `tools/guest_shape.py`): a game's
+  T14 `run` rules from the shape of its code, ranked by tools/miss_left.py's waits; the porting and rebasing prompts make them (and the
+  prefetch rules) with the predictor.
+- Port 906, a fix (pgr3-nx's report, 2026-12-18): idea 310 wrote REX_R1 into the copies but defined it only in the pch's Switch branch,
+  so every PC build of a regenerated tree stopped at "use of undeclared identifier 'REX_R1'"; the PC / Mac branch now defines it as the
+  plain u32 (the same address; the Switch's code unchanged). tools/tests/codegen_batch8_test.py: test_i310_pc_branch; the equivalence
+  check leaves that one line out.
+- Port 906, a second fix (pgr3-nx's report, 2026-12-18; a wrong result): idea 359 rewrote two interleaved vec3 loads into nested scopes
+  of the same names, so the outer one's REX_VEC3_LOAD read the inner one's address (pgr3-nx's guarded PC run: sub_821F1FB0's copy
+  wrote another float; PGR3 10 copies, PGR4 12; Beautiful Katamari 28 of its 98 rewrites, in 13 files, the console-tested build
+  included). A stretch that overlaps one rewritten already, or holds a rewrite of an earlier run, stays as it was: 70 rewrites, none
+  nested, a second run writes nothing. Tests: test_i359_interleaved_not_nested (fails on the old tool); the equivalence check lets only
+  the scripts' nested files differ and finds no nest in the tool's.
