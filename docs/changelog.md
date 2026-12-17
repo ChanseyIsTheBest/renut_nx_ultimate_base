@@ -1255,3 +1255,12 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   pacing; `renut_lsfg_check` byte checks on the console (30) and in Ryujinx (181, handheld and docked) found no
   difference. Docked is not timed. Six smaller cuts measured nothing and were left out at the user's word (A/B 643-648
   unused).
+- Port 903: LSFG's docked copies cut, the same output (the user: "Docked pair", then "just run it in handheld its
+  fine"). Docked (the generator below the display's size), Renut draws its picture by turns into one of two images of
+  the swap images' format and the present thread shows the real frame from there, so the display-sized copy on the
+  game's queue is not made (`renut_lsfg_draw_into_slot`, A/B 652); same-format, same-size copies go through the 2D
+  engine's unfiltered blit, not the copy engine (`renut_lsfg_blit_copies`, A/B 653). Both on; handheld's forms are
+  unchanged. Console, Beautiful Katamari on the handheld screen through the docked code path at 720p
+  (`renut_lsfg_max_height` 540): all of LSFG 4.70 -> 4.01 ms of GPU a real frame (-15 %; 652 -0.43, 653 -0.12), the
+  same pacing; byte checks on the console (17) and in Ryujinx (docked 1080p 32, handheld 58), none different. A
+  docked console at 1080p is not timed. A/B 651 stays unused (a swap-image form libnx cannot do).

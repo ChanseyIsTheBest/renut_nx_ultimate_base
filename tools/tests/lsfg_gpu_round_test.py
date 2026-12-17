@@ -31,7 +31,8 @@ tuning = read('app/src/renut_engine/gpu/banjo_renut_tuning.cpp')
 
 # The keys: the three changes on (the same texels), the diagnostics off.
 # The later two (A/B 649 and 650). 643-648 were six small changes that measured nothing on the console and were taken out.
-SECOND = (('renut_lsfg_scale_at_present', 649, 'kAbScaleAtPresent'), ('renut_lsfg_draw_into_history', 650, 'kAbDrawIntoHistory'))
+SECOND = (('renut_lsfg_scale_at_present', 649, 'kAbScaleAtPresent'), ('renut_lsfg_draw_into_history', 650, 'kAbDrawIntoHistory'),
+          ('renut_lsfg_draw_into_slot', 652, 'kAbDrawIntoSlot'), ('renut_lsfg_blit_copies', 653, 'kAbBlitCopies'))
 GONE = ('renut_lsfg_skip_l2_flush', 'renut_lsfg_one_closing_barrier', 'renut_lsfg_one_flush', 'renut_lsfg_present_light_barrier',
         'renut_lsfg_sampler_base_level', 'renut_lsfg_skip_unshown')
 for key in ('renut_lsfg_waves', 'renut_lsfg_direct_out', 'renut_lsfg_real_from_history') + tuple(k for k, _, _ in SECOND):
@@ -52,7 +53,7 @@ for key, n, const in SECOND:
     check(re.search(r'case %d: return "[^"]*\(%s\)";' % (n, key), tuning), f'A/B {n} named for {key}')
     check(re.search(r'\b%s = %d\b' % (const, n), lsfg), f'{const} is {n}')
     check('"%s"' % key in lsfg[lsfg.find('kNames[kProfBins]'):], f'{key} in the profile\'s A/B lines')
-    check(len(re.findall(r'ab [!=]= %s\b' % const, lsfg)) == 1, f'{key}: its A/B half read once')
+    check(len(re.findall(r'[!=]= %s\b' % const, lsfg)) == 1, f'{key}: its A/B half read once')
 for key in GONE:
     check(key not in lsfg and key not in tuning, f'{key}: taken out')
 check(not re.search(r'case 64[3-8]:', tuning), 'A/B 643-648: unused')
@@ -101,7 +102,7 @@ check('const bool out = direct >= 0 && st.image == graph::history_image_count;' 
       'only the generated image is redirected')
 check('const DkImageFormat gen_format = direct_key && plain_swap ? DkImageFormat_RGBA8_Unorm : format;' in lsfg,
       'the display image is RGBA8 only with the key and a plain swap format')
-check('job.gen_blit = gen_format != format;' in lsfg, 'the present thread converts when the formats differ')
+check('job.gen_blit = gen_format != format || blit_copies;' in lsfg, 'the present thread converts when the formats differ')
 
 # Real from history: the history image is not written while a job still shows from it; a generator is not destroyed
 # under the present thread.
@@ -111,12 +112,15 @@ check(re.search(r'if \(st\.real_from\[j\] == int\(input\)\) \{\s*std::unique_loc
       'a job showing from the history image this frame writes is waited for')
 check(re.search(r'WaitPresentIdle\(\);  // a job may show its real frame from this generator\'s history image\s*'
                 r'dkQueueWaitIdle\(queue\);\s*st\.gen\.reset\(\);', lsfg), 'the present thread idle before a generator goes')
-check('job.real = drawn ? &real : from_history ? &st.gen->History(input) : &st.disp_real[k]->image;' in lsfg,
+check('job.real = drawn || kept ? &real : from_history ? &st.gen->History(input) : &st.disp_real[k]->image;' in lsfg,
       'the job\'s real image')
-check('job.real_blit = from_history && format != DkImageFormat_RGBA8_Unorm;' in lsfg, 'converted into BGRA8 swap images')
-check(re.search(r'if \(!from_history\) \{\s*if \(!st\.disp_real\[k\]\)\s*st\.disp_real\[k\] = '
-                r'std::make_unique<OwnImage>\(dev, ow, oh, format\);\s*Copy\(st\.cmd, real, st\.disp_real\[k\]->image, ow, oh\);',
-                lsfg), 'the copy stays when the history image is not shown')
+check('const bool real_blit = blit_copies || (from_history && format != DkImageFormat_RGBA8_Unorm);' in lsfg and
+      'job.real_blit = real_blit;' in lsfg, 'converted into BGRA8 swap images (or blitted with blit_copies)')
+check(re.search(r'if \(!from_history && !kept\) \{\s*if \(!st\.disp_real\[k\]\)\s*st\.disp_real\[k\] = '
+                r'std::make_unique<OwnImage>\(dev, ow, oh, format\);\s*if \(blit_copies\)\s*'
+                r'Blit\(st\.cmd, real, ow, oh, st\.disp_real\[k\]->image, ow, oh\);\s*else\s*'
+                r'Copy\(st\.cmd, real, st\.disp_real\[k\]->image, ow, oh\);', lsfg),
+      'the copy stays when neither a history image nor a kept target is shown; the copy engine without blit_copies')
 
 # Draw into history: Renut's two RGBA8 targets as the generator's history images.
 present = read('app/src/renut_engine/gpu/backend/present.cpp')
@@ -148,13 +152,32 @@ check('plume::RenderTextureDesc::Texture2D(out_w, out_h, 1, plume::RenderFormat:
       'const bool draw_history = history_ready && lsfg_present::DrawIntoHistoryNow();' in present,
       'present: two RGBA8 history targets, used when lsfg_present says so')
 check(re.search(r'if \(detail::StageSubmitPlanned\(s\)\)\s*\(void\)banjo::renut_gpu::record::StageCall\('
-                r'&StageLsfgBeforeDrawCall, &turn, sizeof\(turn\)\);\s*else\s*lsfg_present::BeforeDraw\(turn\);', present),
+                r'&StageLsfgBeforeDrawCall, &wait_for, sizeof\(wait_for\)\);\s*else\s*lsfg_present::BeforeDraw\(wait_for\);', present),
       'present: the wait before the draws, in the stage\'s stream when the stage submits')
-check(present.find('lsfg_present::BeforeDraw(turn);') < present.find('cmd->setFramebuffer(target_fb);'),
+check(0 < present.find('lsfg_present::BeforeDraw(wait_for);') < present.find('cmd->setFramebuffer(target_fb);'),
       'present: the wait comes before the target is bound')
 check('images.drawn = draw_history ? int(turn) : -1;' in present and '++g_lsfg_frame;' in present and
-      'if (!draw_history && (!t.texture ||' in present, 'present: the turn, and the old target only for a frame that needs it')
+      re.search(r'if \(!draw_history && !keep\)\s*\(void\)ensure\(t\);', present),
+      'present: the turn, and the old target only for a frame that needs it')
 check('bool StageSubmitPlanned(VideoState &s) { return StageSubmitOn(s); }' in video, 'video: StageSubmitOn for present.cpp')
+
+# The docked pair: a kept target shown from, and the 2D blit for same-format copies.
+check('const uint32_t wait_for = draw_history ? turn : 2u + turn;' in present and 'images.kept = keep ? int(2u + turn) : -1;' in present,
+      'present: the kept target\'s number, for the wait and for lsfg_present')
+check(re.search(r'const bool keep = !draw_history && !history && lsfg_present::DrawIntoSlotNow\(\) && ensure\(g_lsfg_kept\[0\]\) &&'
+                r'\s*ensure\(g_lsfg_kept\[1\]\);', present),
+      'present: kept targets only where no history image could take the picture, and only when both were made')
+check('return on && banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed) != kAbDrawIntoSlot;' in lsfg,
+      'draw into slot: the key and the half')
+check('const bool kept = !from_history && images.kept >= int(kKeptFirst) && images.kept < int(kKeptFirst + 2);' in lsfg and
+      'constexpr uint32_t kKeptFirst = 2;' in lsfg, 'a kept target: its number in range, and not when a history image is shown')
+check(re.search(r'else if \(kept\)\s*st\.real_from\[k\] = images\.kept;', lsfg), 'the job\'s kept target noted for BeforeDraw')
+check('if (st.real_from[j] != int(index))' in lsfg, 'BeforeDraw waits by that number')
+check('const bool blit_copies = blit_key && ab != kAbBlitCopies;' in lsfg, 'blit copies: the key and the half')
+check('const bool check_real = (from_history && !drawn) || kept;' in lsfg and
+      'const DkImage &shown = kept ? real : st.gen->History(phase_now);' in lsfg and
+      re.search(r'if \(real_blit\)\s*Blit\(st\.cmd, shown, ow, oh, st\.disp_real\[k\]->image, ow, oh\);', lsfg),
+      'the check puts the shown image through the present thread\'s own copy')
 
 # The profile records nothing when off; the check compares the two forms.
 check('if (!p.block || !p.live[p.slice] || p.count[p.slice] >= kProfMarks || label >= kProfLabels)' in lsfg,

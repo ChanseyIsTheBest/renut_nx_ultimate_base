@@ -1664,6 +1664,8 @@ const char *AbName(int target) {
   case 642: return "LSFG's real frame shown from the history image (renut_lsfg_real_from_history)";
   case 649: return "LSFG's generated frame scaled by the present thread's blit (renut_lsfg_scale_at_present)";
   case 650: return "LSFG's picture drawn straight into the history image (renut_lsfg_draw_into_history)";
+  case 652: return "LSFG's picture drawn into a kept target the real frame is shown from (renut_lsfg_draw_into_slot)";
+  case 653: return "LSFG's same-format copies through the 2D engine's blit (renut_lsfg_blit_copies)";
   case 630: case 631: case 632: case 633: case 634: case 635: case 636: case 637: case 638: case 639:
     return "a group of the prefetch rules (app/src/cpu/hot/prefetch_ab.txt, a RENUT_PREFETCH_AB build; port 798)";
   default: {

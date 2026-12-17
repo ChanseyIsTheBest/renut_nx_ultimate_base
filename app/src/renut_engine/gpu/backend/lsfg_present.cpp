@@ -131,10 +131,24 @@ REXCVAR_DEFINE_BOOL(renut_lsfg_draw_into_history, true, "Renut",
                     "game's queue. The same texels (A/B 650; needs renut_lsfg_real_from_history). false: drawn into "
                     "an image of the swap images' format and blitted into the history image")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// The user (2026-12-17): "Docked pair" (the two docked cuts: the picture drawn straight into the image the present
+// thread shows, and the 2D blit in place of the copy engine).
+REXCVAR_DEFINE_BOOL(renut_lsfg_draw_into_slot, true, "Renut",
+                    "LSFG: where the generator works below the display's size (docked), Renut draws its picture into "
+                    "one of two images of its own that each stay untouched for two frames, and the present thread "
+                    "shows the real frame from there: the display-sized copy of the picture on the game's queue is "
+                    "left out. The same texels (A/B 652). false: one image, copied for the present thread")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_lsfg_blit_copies, true, "Renut",
+                    "LSFG: its copies between images of one format and size (the real frame into its swap image, the "
+                    "picture into a display image) go through the 2D engine's blit, unfiltered, not the copy engine: "
+                    "0.40 against 0.57 ms for 1280x720 on the console. The same bytes (A/B 653). false: the copy "
+                    "engine, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_DOUBLE(renut_lsfg_profile, 0.0, "Renut",
                       "LSFG: every this many seconds, log its GPU time a real frame by part (\"[lsfg gpu]\": the "
                       "picture's copies, the chain, the generated frame's copy, the present thread's copies), and by "
-                      "A/B half for targets 640-642, 649 and 650. 0: off, nothing recorded")
+                      "A/B half for targets 640-642, 649, 650, 652 and 653. 0: off, nothing recorded")
     .range(0.0, 600.0)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(renut_lsfg_profile_passes, false, "Renut",
@@ -728,6 +742,7 @@ struct Job {
   uint8_t bin = 0;  // the profile's A/B bin
 };
 constexpr uint32_t kMaxGens = 1;  // x2 only (r101-r102's x3 removed 2026-12-08)
+constexpr uint32_t kKeptFirst = 2;  // FrameImages::kept and BeforeDraw: Renut's two kept targets, after the history images
 
 // LSFG GPU round (2026-12-17, renut_lsfg_profile): GPU timestamps around the parts of a frame's work on the game's
 // queue (one set a command slice, read when the slice's fence has passed) and around the present thread's two copies.
@@ -737,7 +752,10 @@ enum : uint8_t { kProfStart, kProfRealCopy, kProfIn, kProfChain, kProfOut, kProf
 constexpr uint32_t kProfLabels = kProfPass0 + 32;
 // The round's A/B targets (643-648 were six small changes that measured nothing on the console and were taken out).
 constexpr int kAbWaves = 640, kAbDirectOut = 641, kAbRealFromHistory = 642, kAbScaleAtPresent = 649, kAbDrawIntoHistory = 650;
-constexpr int kAbTargets[] = {kAbWaves, kAbDirectOut, kAbRealFromHistory, kAbScaleAtPresent, kAbDrawIntoHistory};
+// (651 was a change that could not work: libnx gives out one swap image at a time.)
+constexpr int kAbDrawIntoSlot = 652, kAbBlitCopies = 653;
+constexpr int kAbTargets[] = {kAbWaves,          kAbDirectOut,    kAbRealFromHistory, kAbScaleAtPresent,
+                              kAbDrawIntoHistory, kAbDrawIntoSlot, kAbBlitCopies};
 constexpr uint32_t kProfBins = 1 + uint32_t(std::size(kAbTargets));  // 0: everything on; then each target's off half
 struct Prof {
   std::unique_ptr<Block> block;  // kSlices * kProfMarks reports of 16 bytes, then 2 slots x 4 for the present thread
@@ -783,7 +801,9 @@ struct State {
   // LSFG GPU round (2026-12-17).
   DkImageFormat disp_gen_format = DkImageFormat_None;  // RGBA8 with renut_lsfg_direct_out, else the swap images'
   uint32_t disp_w = 0, disp_h = 0;
-  int real_from[2] = {-1, -1};  // the history image the slot's job shows its real frame from; -1: its display image
+  // The image of Renut's the slot's job shows its real frame from: 0 / 1 a history image, 2 / 3 a kept target
+  // (renut_lsfg_draw_into_slot); -1: the slot's own display image. BeforeDraw waits by this number.
+  int real_from[2] = {-1, -1};
   bool history_refused = false;  // this generator would not take Renut's history images (not asked again)
   Prof prof;
   std::unique_ptr<Block> check;  // renut_lsfg_check's read-backs
@@ -913,9 +933,14 @@ void ProfReportLines(uint64_t now) {
                   "the rest {:.3f}", passes, double(p.ns[kProfChain]) / f);
   }
   // By A/B half, the whole run so far: the frames with nothing of LSFG's off against each target's off frames.
-  static const char *const kNames[kProfBins] = {"", "renut_lsfg_waves", "renut_lsfg_direct_out",
-                                                "renut_lsfg_real_from_history", "renut_lsfg_scale_at_present",
-                                                "renut_lsfg_draw_into_history"};
+  static const char *const kNames[kProfBins] = {"",
+                                                "renut_lsfg_waves",
+                                                "renut_lsfg_direct_out",
+                                                "renut_lsfg_real_from_history",
+                                                "renut_lsfg_scale_at_present",
+                                                "renut_lsfg_draw_into_history",
+                                                "renut_lsfg_draw_into_slot",
+                                                "renut_lsfg_blit_copies"};
   const auto per = [](uint64_t ns, uint64_t n) { return n ? double(ns) / (1e6 * double(n)) : 0.0; };
   for (uint32_t b = 1; b < kProfBins; ++b) {
     if (!p.bin_frames[b] || !p.bin_frames[0])
@@ -1198,6 +1223,10 @@ bool DrawIntoHistoryNow() {
   const int ab = banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed);
   return ab != kAbDrawIntoHistory && ab != kAbRealFromHistory;
 }
+bool DrawIntoSlotNow() {
+  static const bool on = REXCVAR_GET(renut_lsfg_draw_into_slot);
+  return on && banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed) != kAbDrawIntoSlot;
+}
 void BeforeDraw(uint32_t index) {
   State &st = g_state;
   for (uint32_t j = 0; j < 2; ++j) {
@@ -1221,6 +1250,7 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   // LSFG GPU round (2026-12-17): the three changes' keys (read once), and the in-run A/B's off half for this frame.
   static const bool waves_key = REXCVAR_GET(renut_lsfg_waves), direct_key = REXCVAR_GET(renut_lsfg_direct_out),
                     history_key = REXCVAR_GET(renut_lsfg_real_from_history);
+  static const bool blit_key = REXCVAR_GET(renut_lsfg_blit_copies);
   static const bool scale_key = REXCVAR_GET(renut_lsfg_scale_at_present);
   static const double profile_s = REXCVAR_GET(renut_lsfg_profile), check_s = REXCVAR_GET(renut_lsfg_check);
   static const bool profile_passes = profile_s > 0.0 && REXCVAR_GET(renut_lsfg_profile_passes);
@@ -1361,6 +1391,14 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   // renut_lsfg_real_from_history: the history image takes this frame's picture anyway (unfiltered at the same size); the
   // present thread shows the real frame from it, and the copy into the slot's own display image is left out.
   const bool from_history = drawn || (history_key && ab != kAbRealFromHistory && same_size && plain_swap);
+  // renut_lsfg_draw_into_slot: 'real' is one of Renut's two kept targets (BeforeDraw index images.kept), which stays
+  // as it is until its turn comes again: the present thread shows the real frame from it, and it is not copied.
+  const bool kept = !from_history && images.kept >= int(kKeptFirst) && images.kept < int(kKeptFirst + 2);
+  // renut_lsfg_blit_copies: copies between images of one format and size through the 2D engine's blit.
+  const bool blit_copies = blit_key && ab != kAbBlitCopies;
+  // How the present thread puts the real frame into its swap image: the blit where the formats differ (an RGBA8
+  // history image into BGRA8 swap images), or with blit_copies; else the copy engine.
+  const bool real_blit = blit_copies || (from_history && format != DkImageFormat_RGBA8_Unorm);
   static int dumps_left = -1;
   static uint64_t next_dump_ns = 0;
   if (dumps_left < 0) {
@@ -1372,6 +1410,9 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   // generator's own image, so its frame keeps the copy).
   const bool direct = direct_key && ab != kAbDirectOut && st.gen && st.gen->DirectOutputs() && !want_dump && !full_size;
   const bool want_check = check_s > 0.0 && st.gen && !want_dump && (st.next_check_ns == 0 || now >= st.next_check_ns);
+  // The check's second part: the image the real frame is shown from, through the present thread's own copy, against
+  // the picture (where the two are different images, or the copy is not the plain one).
+  const bool check_real = (from_history && !drawn) || kept;
 
   // The images this frame writes must be done with on the present queue: the slot's (its last job's copies), and the
   // history image, which with real_from_history a job shows its real frame from. That job is this slot's last one as
@@ -1391,10 +1432,13 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
   ProfBegin(i, ProfBin(ab));
   ProfMark(st.cmd, kProfStart);
-  if (!from_history) {
+  if (!from_history && !kept) {
     if (!st.disp_real[k])
       st.disp_real[k] = std::make_unique<OwnImage>(dev, ow, oh, format);
-    Copy(st.cmd, real, st.disp_real[k]->image, ow, oh);
+    if (blit_copies)
+      Blit(st.cmd, real, ow, oh, st.disp_real[k]->image, ow, oh);
+    else
+      Copy(st.cmd, real, st.disp_real[k]->image, ow, oh);
     if (st.prof.block) {
       dkCmdBufBarrier(st.cmd, DkBarrier_Primitives, 0);
       ProfMark(st.cmd, kProfRealCopy);
@@ -1465,13 +1509,14 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
       st.gen->Dispatches(st.cmd, phase_now, FrameGen::Options{});
       st.gen->End(st.cmd);
       read_back(st.gen->Generated(0), gw, gh, gen_bytes);
-      if (from_history && !drawn) {  // (a drawn frame's picture exists in the history image alone)
+      if (check_real) {  // (a drawn frame's picture exists in the history image alone: nothing to compare)
         if (!st.disp_real[k])
           st.disp_real[k] = std::make_unique<OwnImage>(dev, ow, oh, format);
-        if (format != DkImageFormat_RGBA8_Unorm)
-          Blit(st.cmd, st.gen->History(phase_now), ow, oh, st.disp_real[k]->image, ow, oh);
+        const DkImage &shown = kept ? real : st.gen->History(phase_now);
+        if (real_blit)
+          Blit(st.cmd, shown, ow, oh, st.disp_real[k]->image, ow, oh);
         else
-          Copy(st.cmd, st.gen->History(phase_now), st.disp_real[k]->image, ow, oh);
+          Copy(st.cmd, shown, st.disp_real[k]->image, ow, oh);
         dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
         read_back(real, ow, oh, 2 * gen_bytes);
         read_back(st.disp_real[k]->image, ow, oh, 2 * gen_bytes + out_bytes);
@@ -1522,7 +1567,7 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
     const size_t gen_texels = size_t(gw) * gh, out_texels = size_t(ow) * oh;
     const CheckDiff gen_diff = CompareTexels(bytes, bytes + gen_texels * 4, gen_texels);
     CheckDiff real_diff;
-    if (from_history && !drawn)
+    if (check_real)
       real_diff = CompareTexels(bytes + gen_texels * 8, bytes + gen_texels * 8 + out_texels * 4, out_texels);
     // A picture of one value says nothing: the generated frame's bytes are summed for the line too.
     uint64_t sum = 0;
@@ -1531,19 +1576,20 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
     const bool same = !gen_diff.colour && !gen_diff.alpha && !real_diff.colour && !real_diff.alpha;
     ++st.checks;
     st.check_failures += !same;
-    const std::string forms = fmt::format("waves {}, direct out {}, real from history {}, drawn into history {}",
-                                          options.waves && st.gen->HasWaves(), direct, from_history, no_blit_in);
+    const std::string forms = fmt::format("waves {}, direct out {}, real from history {}, drawn into history {}, kept "
+                                          "target {}, blit copies {}", options.waves && st.gen->HasWaves(), direct,
+                                          from_history, no_blit_in, kept, blit_copies);
     if (same)
       REXLOG_INFO("[lsfg check] {}: the generated frame is the same bytes as the graph's order gives ({}x{}, mean level "
                   "{:.1f}){}; {} checks, {} different",
                   forms, gw, gh, double(sum) / double(gen_texels * 3),
-                  from_history && !drawn ? ", and the history image shown is the real picture" : "", st.checks,
-                  st.check_failures);
+                  check_real ? ", and the image shown, through the present thread's own copy, is the real picture" : "",
+                  st.checks, st.check_failures);
     else
       REXLOG_WARN("[lsfg check] DIFFERENT ({}): the generated frame {} texels by colour, {} by alpha of {}; the history "
                   "image shown against the real picture {} by colour, {} by alpha of {}; {} checks, {} different",
                   forms, gen_diff.colour, gen_diff.alpha, gen_texels, real_diff.colour, real_diff.alpha,
-                  from_history && !drawn ? out_texels : size_t(0), st.checks, st.check_failures);
+                  check_real ? out_texels : size_t(0), st.checks, st.check_failures);
   }
 
   // The job: colosia's intervals on a 60 Hz display.
@@ -1562,15 +1608,17 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   job.hold = held && !low_latency;
   job.step_ns = std::max(st.real_ema_ns, hold_ns) / double(job.gens + 1);
   // LSFG GPU round: what the present thread shows the real frame from, and which of its copies convert.
-  job.real = drawn ? &real : from_history ? &st.gen->History(input) : &st.disp_real[k]->image;
-  job.real_blit = from_history && format != DkImageFormat_RGBA8_Unorm;
-  job.gen_blit = gen_format != format;
+  job.real = drawn || kept ? &real : from_history ? &st.gen->History(input) : &st.disp_real[k]->image;
+  job.real_blit = real_blit;
+  job.gen_blit = gen_format != format || blit_copies;
   job.gen = full_size ? &st.disp_full[k]->image : &st.disp_gen[k][0]->image;
   job.gen_w = full_size ? ow : dgw;
   job.gen_h = full_size ? oh : dgh;
   job.bin = ProfBin(ab);
   if (from_history)
     st.real_from[k] = drawn ? images.drawn : int(input);
+  else if (kept)
+    st.real_from[k] = images.kept;
   job.interval_gen = std::clamp(int(job.step_ns / kRefreshNs), 1, 4);  // down: the wait below does the rest
   {
     std::lock_guard lock(st.mutex);
