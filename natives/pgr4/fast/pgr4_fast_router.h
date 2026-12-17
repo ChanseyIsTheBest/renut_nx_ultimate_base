@@ -1,7 +1,7 @@
 // pgr4-nx (2026-12-16): the speed rewrite of XAudio's router (the ramped mix of a voice into the output channels).
-//   n_82912A88_v2   replaces n_82912A88 (sdk/pgr4_sdk_audio_g1_natives.h, a transcription of the generated statements)
+//   n_82912A88_v2   the native of sub_82912A88 (the mixer's block routine)
 // and, because 82912960 (the kernel, pgr4_hand_audio2.h) has no other caller than 82912A88's two paths, it does the kernel's
-// work itself (no C::sub_82912960 call; the old native stays for the A/B and is called when the bit is off).
+// work itself (no C::sub_82912960 call; with the bit off, or where it declines, the recompiled code runs).
 //
 // Included like the tree's own natives: inside `namespace banjo::hand`, after sdk/pgr4_sdk_audio_g1_natives.h (it uses its
 // helpers, macros and the old native); no #include lines. NEON only (__aarch64__, or PGR4_FAST_NEON_TEST on the PC through
@@ -537,14 +537,14 @@ inline bool Entries(PPCContext& ctx, u8* base, S& s, u32 self, u32 count, u32 in
 // ---------------------------------------------------------------------------------------------------------------------
 // sub_82912A88 - XAudio's router: r3 = the router (+16 entries (byte), +20 the entry list (12 bytes: source channel,
 // destination channel, start gain, end gain), +25 / +26 the format-change channel count and the mode byte), r4 / r5 =
-// the source and destination buffer objects + 8 (0: none). See the old native (sdk/pgr4_sdk_audio_g1_natives.h) for the
-// statement-by-statement port this follows, and the header comment above for what differs.
+// the source and destination buffer objects + 8 (0: none). The header comment above says what
+// differs from the original.
 // ---------------------------------------------------------------------------------------------------------------------
 namespace n_82912A88_v2 {
 
 template <class C, class S>
 inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  if (!PGR4_FAST_ON(1)) return ::banjo::hand::n_82912A88::Native<C>(ctx, base, s);
+  if (!PGR4_FAST_ON(1)) return false;  // the recompiled code runs
 #if PGR4_FR_NEON
   using namespace ::banjo::hand::pgr4_sdk_audio_g1;
   namespace R = ::banjo::hand::pgr4_fast_router;
@@ -557,7 +557,7 @@ inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
   const u32 out_smp = LdW(base, oout + 28u);
   if ((in_ch && !R::Straight(in_smp & ~15u, (u64(in_ch) << 10) + 16)) || (out_ch && !R::Straight(out_smp & ~15u, (u64(out_ch) << 10) + 16))) [[unlikely]] {
     PGR4_FAST_STAT(R::kStOldBuffers);
-    return ::banjo::hand::n_82912A88::Native<C>(ctx, base, s);
+    return false;  // the recompiled code runs
   }
   PGR4_FAST_STAT(R::kStCalls);
   G1_ENTER(288);
@@ -653,7 +653,7 @@ inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
   G1_LEAVE();
   return true;
 #else
-  return ::banjo::hand::n_82912A88::Native<C>(ctx, base, s);
+  return false;  // the recompiled code runs
 #endif
 }
 

@@ -1541,6 +1541,28 @@
 "sha256": "44469d072487005640272c7f72d81eabe9aeb36c559ebb0acb75d88dd09b01bb"
 },
 {
+"name": "pgr3/823C9DB0",
+"what": "SetVertexShaderConstantF (the float constants' writer)",
+"source": "pgr3-nx",
+"address": "823C9DB0",
+"words": 82,
+"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+"anchor": 0,
+"anchor_crc32": "F5834439",
+"sha256": "7a4bbe71d2db5ac3427a25ca924ef35c5b9e60cdd7e6d6eee86689a1f3de933c"
+},
+{
+"name": "pgr3/823C9EF8",
+"what": "",
+"source": "pgr3-nx",
+"address": "823C9EF8",
+"words": 82,
+"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+"anchor": 0,
+"anchor_crc32": "688CA54F",
+"sha256": "4004b90182c43468eaaa5e7ee00d5ecc97ecbf97a2b41c5bef9d9eeb1e0b3e28"
+},
+{
 "name": "pgr3/823E1870",
 "what": "Vec3Normalize",
 "source": "pgr3-nx",
@@ -1861,7 +1883,7 @@
 },
 {
 "name": "pgr3/8240FEE8",
-"what": "XAudio engine performance query",
+"what": "a read-out of the reverb object",
 "source": "pgr3-nx",
 "address": "8240FEE8",
 "words": 138,
@@ -2807,7 +2829,7 @@
 },
 {
 "name": "pgr3/82414DA0",
-"what": "reverb",
+"what": "the design of one of the reverb's shelving filters",
 "source": "pgr3-nx",
 "address": "82414DA0",
 "words": 90,
@@ -2895,7 +2917,7 @@
 },
 {
 "name": "pgr3/82415200",
-"what": "reverb setup from a parameter block",
+"what": "the reverb's parameter set-up",
 "source": "pgr3-nx",
 "address": "82415200",
 "words": 934,
@@ -2906,7 +2928,7 @@
 },
 {
 "name": "pgr3/82416098",
-"what": "reverb default state",
+"what": "the reverb effect's default state",
 "source": "pgr3-nx",
 "address": "82416098",
 "words": 777,
@@ -2917,7 +2939,7 @@
 },
 {
 "name": "pgr3/82416CC0",
-"what": "reverb parameter conversion",
+"what": "the reverb's parameters from the caller's form",
 "source": "pgr3-nx",
 "address": "82416CC0",
 "words": 179,
@@ -6173,7 +6195,7 @@
 },
 {
 "name": "pgr3/82430B10",
-"what": "vector block copy",
+"what": "the block copy the texture tiling routines use",
 "source": "pgr3-nx",
 "address": "82430B10",
 "words": 189,
@@ -6206,7 +6228,7 @@
 },
 {
 "name": "pgr3/82432408",
-"what": "the same in place",
+"what": "the byte-order conversion of a buffer in place",
 "source": "pgr3-nx",
 "address": "82432408",
 "words": 187,
@@ -6217,7 +6239,7 @@
 },
 {
 "name": "pgr3/824384E0",
-"what": "XAudio timing estimator",
+"what": "the engine's timing estimator",
 "source": "pgr3-nx",
 "address": "824384E0",
 "words": 141,
@@ -6236,6 +6258,17 @@
 "anchor": 0,
 "anchor_crc32": "11E351E1",
 "sha256": "82f51ed99f3e859145bdfae4fdcc3652d84fa92b5f8d6eb413cc3fa3489610d5"
+},
+{
+"name": "pgr3/82478CF0",
+"what": "small memcpy",
+"source": "pgr3-nx",
+"address": "82478CF0",
+"words": 42,
+"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003",
+"anchor": 4,
+"anchor_crc32": "2469F55C",
+"sha256": "c74da2dcee6ee66f3f88b0429364484deca7cc0507b57b30a612af70e5fe7b28"
 },
 {
 "name": "pgr3/82478FF0",
@@ -6799,6 +6832,17 @@
 "sha256": "9c860bdea14e04e79102b3cf3be4f19f25680a189a8f75b0b5364cfcc9415c82"
 },
 {
+"name": "pgr3/8247E910",
+"what": "memmove",
+"source": "pgr3-nx",
+"address": "8247E910",
+"words": 47,
+"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003",
+"anchor": 4,
+"anchor_crc32": "4FD56646",
+"sha256": "28b1cb2f7050256e3a42bb53ccb22628bbd550a10e8698a129a214d7a71fba70"
+},
+{
 "name": "pgr3/8247E9D0",
 "what": "C runtime strtod",
 "source": "pgr3-nx",
@@ -7295,7 +7339,7 @@
 },
 {
 "name": "pgr4/826A4430",
-"what": "StatusToError",
+"what": "",
 "source": "pgr4-nx",
 "address": "826A4430",
 "words": 52,
@@ -7306,7 +7350,7 @@
 },
 {
 "name": "pgr4/826A4970",
-"what": "BlockFill128",
+"what": "",
 "source": "pgr4-nx",
 "address": "826A4970",
 "words": 63,
@@ -7317,7 +7361,7 @@
 },
 {
 "name": "pgr4/826A4A70",
-"what": "BlockCopy128",
+"what": "",
 "source": "pgr4-nx",
 "address": "826A4A70",
 "words": 69,
@@ -7339,7 +7383,7 @@
 },
 {
 "name": "pgr4/826A4EA0",
-"what": "XMemCpy block copy (short path)",
+"what": "memcpy",
 "source": "pgr4-nx",
 "address": "826A4EA0",
 "words": 43,
@@ -7361,7 +7405,7 @@
 },
 {
 "name": "pgr4/826B2310",
-"what": "ChunkCopyAligned",
+"what": "",
 "source": "pgr4-nx",
 "address": "826B2310",
 "words": 201,
@@ -7372,7 +7416,7 @@
 },
 {
 "name": "pgr4/826B2634",
-"what": "ChunkCopyAnySrc",
+"what": "",
 "source": "pgr4-nx",
 "address": "826B2634",
 "words": 307,
@@ -7383,7 +7427,7 @@
 },
 {
 "name": "pgr4/826B2B00",
-"what": "ChunkCopyAlignedZ",
+"what": "",
 "source": "pgr4-nx",
 "address": "826B2B00",
 "words": 228,
@@ -7394,7 +7438,7 @@
 },
 {
 "name": "pgr4/826B2E90",
-"what": "ChunkCopyAnySrcZ",
+"what": "",
 "source": "pgr4-nx",
 "address": "826B2E90",
 "words": 328,
@@ -7405,7 +7449,7 @@
 },
 {
 "name": "pgr4/826B33B0",
-"what": "SetLastError",
+"what": "",
 "source": "pgr4-nx",
 "address": "826B33B0",
 "words": 6,
@@ -7416,7 +7460,7 @@
 },
 {
 "name": "pgr4/826BDCA8",
-"what": "LZX decoder consume bits / refill",
+"what": "",
 "source": "pgr4-nx",
 "address": "826BDCA8",
 "words": 51,
@@ -7427,7 +7471,7 @@
 },
 {
 "name": "pgr4/826BDD78",
-"what": "LZX decoder getbits",
+"what": "",
 "source": "pgr4-nx",
 "address": "826BDD78",
 "words": 14,
@@ -7438,7 +7482,7 @@
 },
 {
 "name": "pgr4/826BECD8",
-"what": "BitWriter",
+"what": "",
 "source": "pgr4-nx",
 "address": "826BECD8",
 "words": 40,
@@ -7449,7 +7493,7 @@
 },
 {
 "name": "pgr4/826BFDE0",
-"what": "LZX decoder symbol loop of block type 1, first 257 bytes",
+"what": "",
 "source": "pgr4-nx",
 "address": "826BFDE0",
 "words": 178,
@@ -7460,7 +7504,7 @@
 },
 {
 "name": "pgr4/826C00A8",
-"what": "LZX decoder symbol loop of block type 1, positions from 257 on",
+"what": "",
 "source": "pgr4-nx",
 "address": "826C00A8",
 "words": 225,
@@ -7471,7 +7515,7 @@
 },
 {
 "name": "pgr4/826C04A0",
-"what": "LZX decoder symbol loop, first 257 bytes (mirrored)",
+"what": "",
 "source": "pgr4-nx",
 "address": "826C04A0",
 "words": 221,
@@ -7482,7 +7526,7 @@
 },
 {
 "name": "pgr4/826C0818",
-"what": "LZX decoder symbol loop, positions from 257 on",
+"what": "",
 "source": "pgr4-nx",
 "address": "826C0818",
 "words": 272,
@@ -7493,7 +7537,7 @@
 },
 {
 "name": "pgr4/826C0D78",
-"what": "LZX decoder code-length reader (pre-tree, lengths)",
+"what": "memset",
 "source": "pgr4-nx",
 "address": "826C0D78",
 "words": 335,
@@ -7504,7 +7548,7 @@
 },
 {
 "name": "pgr4/826C2F40",
-"what": "LZX decoder Huffman table builder",
+"what": "memset",
 "source": "pgr4-nx",
 "address": "826C2F40",
 "words": 177,
@@ -7515,7 +7559,7 @@
 },
 {
 "name": "pgr4/826C3208",
-"what": "LZX decoder aligned-offset table builder",
+"what": "memset",
 "source": "pgr4-nx",
 "address": "826C3208",
 "words": 110,
@@ -7548,7 +7592,7 @@
 },
 {
 "name": "pgr4/826DFD48",
-"what": "FlushRange",
+"what": "",
 "source": "pgr4-nx",
 "address": "826DFD48",
 "words": 40,
@@ -7559,7 +7603,7 @@
 },
 {
 "name": "pgr4/826E17F0",
-"what": "Half16To32Strided",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E17F0",
 "words": 24,
@@ -7570,7 +7614,7 @@
 },
 {
 "name": "pgr4/826E1850",
-"what": "Float32To16Strided",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1850",
 "words": 24,
@@ -7581,7 +7625,7 @@
 },
 {
 "name": "pgr4/826E18B0",
-"what": "Float32To16",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E18B0",
 "words": 23,
@@ -7592,7 +7636,7 @@
 },
 {
 "name": "pgr4/826E1910",
-"what": "Half16To32",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1910",
 "words": 23,
@@ -7603,7 +7647,7 @@
 },
 {
 "name": "pgr4/826E1970",
-"what": "Vec2Normalize",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1970",
 "words": 36,
@@ -7614,7 +7658,7 @@
 },
 {
 "name": "pgr4/826E1A00",
-"what": "Vec3Normalize",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1A00",
 "words": 39,
@@ -7625,7 +7669,7 @@
 },
 {
 "name": "pgr4/826E1AA0",
-"what": "Vec3TransformCoord",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1AA0",
 "words": 47,
@@ -7636,7 +7680,7 @@
 },
 {
 "name": "pgr4/826E1B60",
-"what": "Vec3TransformNormal",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1B60",
 "words": 31,
@@ -7647,7 +7691,7 @@
 },
 {
 "name": "pgr4/826E1CC8",
-"what": "Vec3Transform",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1CC8",
 "words": 35,
@@ -7658,7 +7702,7 @@
 },
 {
 "name": "pgr4/826E1E18",
-"what": "Vec4Normalize",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E1E18",
 "words": 40,
@@ -7691,7 +7735,7 @@
 },
 {
 "name": "pgr4/826E2140",
-"what": "MatrixMultiplyTranspose",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E2140",
 "words": 100,
@@ -7702,7 +7746,7 @@
 },
 {
 "name": "pgr4/826E2590",
-"what": "MatrixScaling",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E2590",
 "words": 70,
@@ -7713,7 +7757,7 @@
 },
 {
 "name": "pgr4/826E26A8",
-"what": "MatrixTranslation",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E26A8",
 "words": 55,
@@ -7724,7 +7768,7 @@
 },
 {
 "name": "pgr4/826E38D0",
-"what": "Vec4Norm3",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E38D0",
 "words": 40,
@@ -7735,7 +7779,7 @@
 },
 {
 "name": "pgr4/826E3970",
-"what": "PlaneFromPointNormal",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E3970",
 "words": 24,
@@ -7746,7 +7790,7 @@
 },
 {
 "name": "pgr4/826E39D0",
-"what": "Vec4Transform",
+"what": "",
 "source": "pgr4-nx",
 "address": "826E39D0",
 "words": 44,
@@ -7757,7 +7801,7 @@
 },
 {
 "name": "pgr4/826EF1D8",
-"what": "ColorKeyClear",
+"what": "",
 "source": "pgr4-nx",
 "address": "826EF1D8",
 "words": 36,
@@ -7988,7 +8032,7 @@
 },
 {
 "name": "pgr4/828D84C8",
-"what": "C runtime sin",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D84C8",
 "words": 52,
@@ -7999,7 +8043,7 @@
 },
 {
 "name": "pgr4/828D8598",
-"what": "C runtime cos",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D8598",
 "words": 426,
@@ -8010,7 +8054,7 @@
 },
 {
 "name": "pgr4/828D8C40",
-"what": "C runtime _copysign",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D8C40",
 "words": 13,
@@ -8043,7 +8087,7 @@
 },
 {
 "name": "pgr4/828D8D40",
-"what": "C runtime strncpy",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D8D40",
 "words": 23,
@@ -8054,7 +8098,7 @@
 },
 {
 "name": "pgr4/828D8DA0",
-"what": "C runtime asin / acos kernel",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D8DA0",
 "words": 62,
@@ -8065,7 +8109,7 @@
 },
 {
 "name": "pgr4/828D8E98",
-"what": "C runtime asin",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D8E98",
 "words": 50,
@@ -8076,7 +8120,7 @@
 },
 {
 "name": "pgr4/828D90B8",
-"what": "C runtime floor",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D90B8",
 "words": 15,
@@ -8087,7 +8131,7 @@
 },
 {
 "name": "pgr4/828D90F8",
-"what": "C runtime integer classifier used by pow",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D90F8",
 "words": 27,
@@ -8097,19 +8141,8 @@
 "sha256": "6c9c2aaa3df35af04792014d4d0f0fbf07c46c9d703d1caefbafbd284b9daf23"
 },
 {
-"name": "pgr4/828D9168",
-"what": "C runtime pow's special-value helper",
-"source": "pgr4-nx",
-"address": "828D9168",
-"words": 98,
-"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFF0000FC000003FFFFFFFFFFFFFFFFFFFF0000FFFF0000FC000003FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFF0000FC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FC000003FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
-"anchor": 0,
-"anchor_crc32": "87AFFEAF",
-"sha256": "174d0529092bef99ffdaec2e0490956be84d2c064f54ca0d804e2303a59ecef2"
-},
-{
 "name": "pgr4/828D92F0",
-"what": "C runtime pow",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D92F0",
 "words": 319,
@@ -8120,7 +8153,7 @@
 },
 {
 "name": "pgr4/828D97F0",
-"what": "C runtime atan",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D97F0",
 "words": 57,
@@ -8131,7 +8164,7 @@
 },
 {
 "name": "pgr4/828D98D8",
-"what": "C runtime atan2",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D98D8",
 "words": 76,
@@ -8142,7 +8175,7 @@
 },
 {
 "name": "pgr4/828D9A80",
-"what": "C runtime tan",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D9A80",
 "words": 53,
@@ -8153,7 +8186,7 @@
 },
 {
 "name": "pgr4/828D9B58",
-"what": "C runtime exp",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D9B58",
 "words": 56,
@@ -8164,7 +8197,7 @@
 },
 {
 "name": "pgr4/828D9D10",
-"what": "strcpy_s",
+"what": "strcpy",
 "source": "pgr4-nx",
 "address": "828D9D10",
 "words": 57,
@@ -8175,7 +8208,7 @@
 },
 {
 "name": "pgr4/828D9F18",
-"what": "C runtime _vsprintf_s_l",
+"what": "",
 "source": "pgr4-nx",
 "address": "828D9F18",
 "words": 44,
@@ -8186,7 +8219,7 @@
 },
 {
 "name": "pgr4/828DA2C0",
-"what": "C runtime _vswprintf_s_l",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DA2C0",
 "words": 44,
@@ -8197,7 +8230,7 @@
 },
 {
 "name": "pgr4/828DA748",
-"what": "C runtime sprintf",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DA748",
 "words": 59,
@@ -8208,7 +8241,7 @@
 },
 {
 "name": "pgr4/828DA838",
-"what": "C runtime sprintf_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DA838",
 "words": 18,
@@ -8219,7 +8252,7 @@
 },
 {
 "name": "pgr4/828DAB10",
-"what": "C runtime memchr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DAB10",
 "words": 15,
@@ -8230,7 +8263,7 @@
 },
 {
 "name": "pgr4/828DAC10",
-"what": "C runtime fmod",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DAC10",
 "words": 97,
@@ -8241,7 +8274,7 @@
 },
 {
 "name": "pgr4/828DAD98",
-"what": "C runtime wcscmp",
+"what": "wcscmp",
 "source": "pgr4-nx",
 "address": "828DAD98",
 "words": 17,
@@ -8252,7 +8285,7 @@
 },
 {
 "name": "pgr4/828DADE0",
-"what": "C runtime _snprintf",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DADE0",
 "words": 69,
@@ -8263,7 +8296,7 @@
 },
 {
 "name": "pgr4/828DAF00",
-"what": "C runtime strncmp",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DAF00",
 "words": 19,
@@ -8274,7 +8307,7 @@
 },
 {
 "name": "pgr4/828DAF50",
-"what": "C runtime strchr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DAF50",
 "words": 15,
@@ -8285,7 +8318,7 @@
 },
 {
 "name": "pgr4/828DAF90",
-"what": "C runtime strstr",
+"what": "strstr",
 "source": "pgr4-nx",
 "address": "828DAF90",
 "words": 31,
@@ -8296,7 +8329,7 @@
 },
 {
 "name": "pgr4/828DB010",
-"what": "C runtime strrchr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB010",
 "words": 22,
@@ -8307,7 +8340,7 @@
 },
 {
 "name": "pgr4/828DB068",
-"what": "C runtime atof core",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB068",
 "words": 64,
@@ -8318,7 +8351,7 @@
 },
 {
 "name": "pgr4/828DB308",
-"what": "C runtime strncpy_s, success and _TRUNCATE paths; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB308",
 "words": 92,
@@ -8329,7 +8362,7 @@
 },
 {
 "name": "pgr4/828DB478",
-"what": "C runtime _vsprintf_l",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB478",
 "words": 48,
@@ -8340,7 +8373,7 @@
 },
 {
 "name": "pgr4/828DB550",
-"what": "C runtime _stricmp",
+"what": "_stricmp",
 "source": "pgr4-nx",
 "address": "828DB550",
 "words": 21,
@@ -8351,7 +8384,7 @@
 },
 {
 "name": "pgr4/828DB5A8",
-"what": "C runtime ceil",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB5A8",
 "words": 15,
@@ -8373,7 +8406,7 @@
 },
 {
 "name": "pgr4/828DB6B0",
-"what": "C runtime strcat_s, success path; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB6B0",
 "words": 69,
@@ -8384,7 +8417,7 @@
 },
 {
 "name": "pgr4/828DB7C8",
-"what": "C runtime natural log",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DB7C8",
 "words": 95,
@@ -8394,19 +8427,8 @@
 "sha256": "bc96e39b0534c71879a87f0b8d240cfc1371669424db22e99e3d07705d861d12"
 },
 {
-"name": "pgr4/828DB948",
-"what": "C runtime log10",
-"source": "pgr4-nx",
-"address": "828DB948",
-"words": 11,
-"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
-"anchor": 6,
-"anchor_crc32": "D8D6591E",
-"sha256": "b6cdcd0f8a65f74bde2d103d0898d4d4a04835ee37535eaaf271f1f44eda5780"
-},
-{
 "name": "pgr4/828DBA58",
-"what": "C runtime strcspn",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DBA58",
 "words": 37,
@@ -8417,7 +8439,7 @@
 },
 {
 "name": "pgr4/828DBF18",
-"what": "C runtime wcslen",
+"what": "wcslen",
 "source": "pgr4-nx",
 "address": "828DBF18",
 "words": 9,
@@ -8428,7 +8450,7 @@
 },
 {
 "name": "pgr4/828DBF40",
-"what": "C runtime wcscpy",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DBF40",
 "words": 8,
@@ -8439,7 +8461,7 @@
 },
 {
 "name": "pgr4/828DBF60",
-"what": "C runtime _snwprintf",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DBF60",
 "words": 82,
@@ -8450,7 +8472,7 @@
 },
 {
 "name": "pgr4/828DC0A8",
-"what": "C runtime wcscpy_s, success path; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DC0A8",
 "words": 57,
@@ -8461,7 +8483,7 @@
 },
 {
 "name": "pgr4/828DC190",
-"what": "C runtime strncat_s, success and _TRUNCATE paths; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DC190",
 "words": 101,
@@ -8472,7 +8494,7 @@
 },
 {
 "name": "pgr4/828DC358",
-"what": "C runtime swprintf",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DC358",
 "words": 74,
@@ -8483,7 +8505,7 @@
 },
 {
 "name": "pgr4/828DC480",
-"what": "C runtime swprintf_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DC480",
 "words": 18,
@@ -8494,7 +8516,7 @@
 },
 {
 "name": "pgr4/828DCCC8",
-"what": "C runtime tolower",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DCCC8",
 "words": 5,
@@ -8505,7 +8527,7 @@
 },
 {
 "name": "pgr4/828DD228",
-"what": "operating-system error to errno map",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DD228",
 "words": 26,
@@ -8516,7 +8538,7 @@
 },
 {
 "name": "pgr4/828DDCE0",
-"what": "C runtime _strtoxl core of strtol 828DDFD8 / strtoul 828DDFF8",
+"what": "",
 "source": "pgr4-nx",
 "address": "828DDCE0",
 "words": 189,
@@ -8526,52 +8548,8 @@
 "sha256": "7e5f5607d6bee5a8c7690e0827b0eae99e9a5937783fc39bf6ab50ed080f85a1"
 },
 {
-"name": "pgr4/828E0168",
-"what": "C runtime sinh wrapper",
-"source": "pgr4-nx",
-"address": "828E0168",
-"words": 153,
-"mask": "FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FC000003FFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FFFF0000FFFFFFFFFFFF0000FFFFFFFFFC000003FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FC000003FFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFC000003FFFF0000FFFFFFFFFFFF0000FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFC000003",
-"anchor": 12,
-"anchor_crc32": "EFE9F0C9",
-"sha256": "5939d41126c5b759f447912fe49cf7ccf5647787ce7a9d78e09535757ccc72eb"
-},
-{
-"name": "pgr4/828E03D0",
-"what": "C runtime cosh wrapper",
-"source": "pgr4-nx",
-"address": "828E03D0",
-"words": 113,
-"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FC000003FFFFFFFFFFFFFFFFFC000003FFFF0000FFFF0000FC000003FFFF0000FFFFFFFFFFFF0000FFFFFFFFFC000003FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFF0000FFFF0000FC000003FFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FC000003FFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFC000003FFFF0000FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
-"anchor": 0,
-"anchor_crc32": "87AFFEAF",
-"sha256": "a21ee23ea5b3988568b1d82bcf899f8b46665f6567d94a4706f84d6131511b39"
-},
-{
-"name": "pgr4/828E0598",
-"what": "C runtime tanh",
-"source": "pgr4-nx",
-"address": "828E0598",
-"words": 64,
-"mask": "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFF0000FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFF0000FC000003FFFF0000FFFF0000FFFFFFFFFC000003FFFF0000FFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFF0000FFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
-"anchor": 0,
-"anchor_crc32": "DEEB33C7",
-"sha256": "3d6a8bbb8faaa0c69966ce6f4e56d7ce17f7608d4facb014981bee42fc529473"
-},
-{
-"name": "pgr4/828E0698",
-"what": "C runtime modf",
-"source": "pgr4-nx",
-"address": "828E0698",
-"words": 75,
-"mask": "FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFF0000FFFFFFFFFFFF0000FFFF0000FFFFFFFFFFFF0000FC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFF0000FFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FC000003FFFF0000FFFFFFFFFFFFFFFFFFFF0000FC000003FFFFFFFFFC000003FFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFC000003FC000003FC000003FFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFF0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC000003FFFFFFFFFFFFFFFFFFFFFFFFFC000003",
-"anchor": 2,
-"anchor_crc32": "DD15BDCB",
-"sha256": "30af1855acae4c58e60eeaa99fd1de379cfed751aa3e0c6ca5120aa96e888374"
-},
-{
 "name": "pgr4/828E0AE0",
-"what": "C runtime strtod",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0AE0",
 "words": 104,
@@ -8582,7 +8560,7 @@
 },
 {
 "name": "pgr4/828E0C88",
-"what": "C runtime strncat",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0C88",
 "words": 19,
@@ -8593,7 +8571,7 @@
 },
 {
 "name": "pgr4/828E0CD8",
-"what": "C runtime toupper",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0CD8",
 "words": 5,
@@ -8604,7 +8582,7 @@
 },
 {
 "name": "pgr4/828E0CF0",
-"what": "strpbrk",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0CF0",
 "words": 35,
@@ -8615,7 +8593,7 @@
 },
 {
 "name": "pgr4/828E0D80",
-"what": "byte compare with null checks",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0D80",
 "words": 35,
@@ -8626,7 +8604,7 @@
 },
 {
 "name": "pgr4/828E0E18",
-"what": "C runtime wcsncat_s, success and _TRUNCATE paths; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0E18",
 "words": 102,
@@ -8637,7 +8615,7 @@
 },
 {
 "name": "pgr4/828E0FB0",
-"what": "C runtime wcscat_s, success path; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E0FB0",
 "words": 69,
@@ -8648,7 +8626,7 @@
 },
 {
 "name": "pgr4/828E10C8",
-"what": "C runtime wcsncpy_s, success and _TRUNCATE paths; frame stores",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E10C8",
 "words": 93,
@@ -8659,7 +8637,7 @@
 },
 {
 "name": "pgr4/828E1240",
-"what": "strnlen",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E1240",
 "words": 12,
@@ -8670,7 +8648,7 @@
 },
 {
 "name": "pgr4/828E1270",
-"what": "u64 to double",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E1270",
 "words": 10,
@@ -8681,7 +8659,7 @@
 },
 {
 "name": "pgr4/828E17E8",
-"what": "C runtime _strnicmp",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E17E8",
 "words": 24,
@@ -8692,7 +8670,7 @@
 },
 {
 "name": "pgr4/828E1848",
-"what": "_strnicmp with null checks",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E1848",
 "words": 43,
@@ -8703,7 +8681,7 @@
 },
 {
 "name": "pgr4/828E18F8",
-"what": "C runtime _vsnprintf_l",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E18F8",
 "words": 61,
@@ -8714,7 +8692,7 @@
 },
 {
 "name": "pgr4/828E1A00",
-"what": "control word translation",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E1A00",
 "words": 31,
@@ -8725,7 +8703,7 @@
 },
 {
 "name": "pgr4/828E2438",
-"what": "\"C\" locale name check",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E2438",
 "words": 15,
@@ -8736,7 +8714,7 @@
 },
 {
 "name": "pgr4/828E25B0",
-"what": "C runtime strlen",
+"what": "strlen",
 "source": "pgr4-nx",
 "address": "828E25B0",
 "words": 31,
@@ -8747,7 +8725,7 @@
 },
 {
 "name": "pgr4/828E2BC0",
-"what": "strcmp, result -1/0/1",
+"what": "strcmp",
 "source": "pgr4-nx",
 "address": "828E2BC0",
 "words": 15,
@@ -8769,7 +8747,7 @@
 },
 {
 "name": "pgr4/828E2C90",
-"what": "_strlwr_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E2C90",
 "words": 48,
@@ -8780,7 +8758,7 @@
 },
 {
 "name": "pgr4/828E2D60",
-"what": "_strlwr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E2D60",
 "words": 36,
@@ -8791,7 +8769,7 @@
 },
 {
 "name": "pgr4/828E2DF0",
-"what": "wcschr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E2DF0",
 "words": 16,
@@ -8802,7 +8780,7 @@
 },
 {
 "name": "pgr4/828E2E30",
-"what": "C runtime _wcstoxl core of wcstol 828E30D8 / _wtol 828E47E0",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E2E30",
 "words": 169,
@@ -8813,7 +8791,7 @@
 },
 {
 "name": "pgr4/828E3118",
-"what": "_wcslwr_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E3118",
 "words": 47,
@@ -8824,7 +8802,7 @@
 },
 {
 "name": "pgr4/828E3320",
-"what": "C runtime lead-byte test",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E3320",
 "words": 7,
@@ -8835,7 +8813,7 @@
 },
 {
 "name": "pgr4/828E3B68",
-"what": "wcscspn",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E3B68",
 "words": 23,
@@ -8846,7 +8824,7 @@
 },
 {
 "name": "pgr4/828E3BC8",
-"what": "_itoa core",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E3BC8",
 "words": 35,
@@ -8857,7 +8835,7 @@
 },
 {
 "name": "pgr4/828E4460",
-"what": "C runtime strspn",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E4460",
 "words": 44,
@@ -8868,7 +8846,7 @@
 },
 {
 "name": "pgr4/828E4510",
-"what": "C runtime _vswprintf_l",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E4510",
 "words": 63,
@@ -8879,7 +8857,7 @@
 },
 {
 "name": "pgr4/828E47F0",
-"what": "C runtime wcsncpy",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E47F0",
 "words": 23,
@@ -8890,7 +8868,7 @@
 },
 {
 "name": "pgr4/828E4850",
-"what": "C runtime wcsstr",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E4850",
 "words": 30,
@@ -8901,7 +8879,7 @@
 },
 {
 "name": "pgr4/828E48C8",
-"what": "_wcsnicmp with null checks",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E48C8",
 "words": 55,
@@ -8912,7 +8890,7 @@
 },
 {
 "name": "pgr4/828E49A8",
-"what": "_wcsicmp with null checks",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E49A8",
 "words": 50,
@@ -8923,7 +8901,7 @@
 },
 {
 "name": "pgr4/828E4BC8",
-"what": "ge_zero",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E4BC8",
 "words": 8,
@@ -8934,7 +8912,7 @@
 },
 {
 "name": "pgr4/828E5988",
-"what": "ldexp helper",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E5988",
 "words": 10,
@@ -8945,7 +8923,7 @@
 },
 {
 "name": "pgr4/828E59B0",
-"what": "C runtime frexp exponent",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E59B0",
 "words": 6,
@@ -8956,7 +8934,7 @@
 },
 {
 "name": "pgr4/828E59C8",
-"what": "ldexp helper",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E59C8",
 "words": 13,
@@ -8967,7 +8945,7 @@
 },
 {
 "name": "pgr4/828E5A00",
-"what": "float classifier",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E5A00",
 "words": 33,
@@ -8978,7 +8956,7 @@
 },
 {
 "name": "pgr4/828E5A88",
-"what": "C runtime frexp",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E5A88",
 "words": 57,
@@ -8989,7 +8967,7 @@
 },
 {
 "name": "pgr4/828E6218",
-"what": "status word to code",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E6218",
 "words": 18,
@@ -9000,7 +8978,7 @@
 },
 {
 "name": "pgr4/828E6958",
-"what": "C runtime _output",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E6958",
 "words": 735,
@@ -9011,7 +8989,7 @@
 },
 {
 "name": "pgr4/828E75C0",
-"what": "rint",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E75C0",
 "words": 17,
@@ -9022,7 +9000,7 @@
 },
 {
 "name": "pgr4/828E77E0",
-"what": "C runtime _output_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E77E0",
 "words": 741,
@@ -9033,7 +9011,7 @@
 },
 {
 "name": "pgr4/828E83E0",
-"what": "C runtime _woutput",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E83E0",
 "words": 722,
@@ -9044,7 +9022,7 @@
 },
 {
 "name": "pgr4/828E8F28",
-"what": "C runtime _woutput_s",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E8F28",
 "words": 727,
@@ -9055,7 +9033,7 @@
 },
 {
 "name": "pgr4/828E9AE0",
-"what": "C runtime _fltin2",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E9AE0",
 "words": 45,
@@ -9066,7 +9044,7 @@
 },
 {
 "name": "pgr4/828E9B98",
-"what": "C runtime _chvalidator",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E9B98",
 "words": 12,
@@ -9077,7 +9055,7 @@
 },
 {
 "name": "pgr4/828E9BC8",
-"what": "C runtime __strgtold12",
+"what": "",
 "source": "pgr4-nx",
 "address": "828E9BC8",
 "words": 608,
@@ -9088,7 +9066,7 @@
 },
 {
 "name": "pgr4/828F2EA8",
-"what": "wide digit value",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F2EA8",
 "words": 112,
@@ -9099,7 +9077,7 @@
 },
 {
 "name": "pgr4/828F3068",
-"what": "wide ctype lookup",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F3068",
 "words": 17,
@@ -9110,7 +9088,7 @@
 },
 {
 "name": "pgr4/828F30B0",
-"what": "wide ctype lookup",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F30B0",
 "words": 14,
@@ -9121,7 +9099,7 @@
 },
 {
 "name": "pgr4/828F30E8",
-"what": "wcsnlen",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F30E8",
 "words": 14,
@@ -9132,7 +9110,7 @@
 },
 {
 "name": "pgr4/828F4150",
-"what": "wide case map through the locale table",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F4150",
 "words": 36,
@@ -9143,7 +9121,7 @@
 },
 {
 "name": "pgr4/828F4E30",
-"what": "C runtime mbtowc of the C locale",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F4E30",
 "words": 18,
@@ -9154,7 +9132,7 @@
 },
 {
 "name": "pgr4/828F4F68",
-"what": "C runtime __ld12tod",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F4F68",
 "words": 453,
@@ -9165,7 +9143,7 @@
 },
 {
 "name": "pgr4/828F5680",
-"what": "C runtime __ld12tof",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F5680",
 "words": 453,
@@ -9176,7 +9154,7 @@
 },
 {
 "name": "pgr4/828F5D98",
-"what": "C runtime __mtold12",
+"what": "",
 "source": "pgr4-nx",
 "address": "828F5D98",
 "words": 164,
@@ -9187,7 +9165,7 @@
 },
 {
 "name": "pgr4/8290E2C0",
-"what": "descriptor fill",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E2C0",
 "words": 6,
@@ -9198,7 +9176,7 @@
 },
 {
 "name": "pgr4/8290E2D8",
-"what": "Release",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E2D8",
 "words": 21,
@@ -9209,7 +9187,7 @@
 },
 {
 "name": "pgr4/8290E330",
-"what": "delete object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E330",
 "words": 7,
@@ -9220,7 +9198,7 @@
 },
 {
 "name": "pgr4/8290E350",
-"what": "GetField8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E350",
 "words": 4,
@@ -9231,7 +9209,7 @@
 },
 {
 "name": "pgr4/8290E360",
-"what": "reverb room parameter query under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E360",
 "words": 138,
@@ -9242,7 +9220,7 @@
 },
 {
 "name": "pgr4/8290E588",
-"what": "reverb room parameter set under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290E588",
 "words": 235,
@@ -9253,7 +9231,7 @@
 },
 {
 "name": "pgr4/8290FF38",
-"what": "vtable 0x82245350 then free through sub_82915B00 when bit 0 of r4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8290FF38",
 "words": 22,
@@ -9275,7 +9253,7 @@
 },
 {
 "name": "pgr4/82911648",
-"what": "Process",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911648",
 "words": 80,
@@ -9286,7 +9264,7 @@
 },
 {
 "name": "pgr4/82911788",
-"what": "deleting destructor of the object at this-192",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911788",
 "words": 29,
@@ -9297,7 +9275,7 @@
 },
 {
 "name": "pgr4/82911808",
-"what": "Prepare",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911808",
 "words": 90,
@@ -9308,7 +9286,7 @@
 },
 {
 "name": "pgr4/82911970",
-"what": "deleting destructor of the object at this-52",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911970",
 "words": 29,
@@ -9319,7 +9297,7 @@
 },
 {
 "name": "pgr4/829119E8",
-"what": "render client object constructor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829119E8",
 "words": 44,
@@ -9330,7 +9308,7 @@
 },
 {
 "name": "pgr4/82911A98",
-"what": "resets the vtable words of an object with an embedded object at +16",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911A98",
 "words": 21,
@@ -9341,7 +9319,7 @@
 },
 {
 "name": "pgr4/82911AF0",
-"what": "CreateClient",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911AF0",
 "words": 46,
@@ -9352,7 +9330,7 @@
 },
 {
 "name": "pgr4/82911BA8",
-"what": "clears 0x82CAE404, tail through vtable slot 7 with *",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911BA8",
 "words": 8,
@@ -9363,7 +9341,7 @@
 },
 {
 "name": "pgr4/82911BC8",
-"what": "SetRenderClient",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911BC8",
 "words": 26,
@@ -9374,7 +9352,7 @@
 },
 {
 "name": "pgr4/82911CF0",
-"what": "render client destructor part",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911CF0",
 "words": 46,
@@ -9385,7 +9363,7 @@
 },
 {
 "name": "pgr4/82911DB0",
-"what": "descriptor fill",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911DB0",
 "words": 6,
@@ -9396,7 +9374,7 @@
 },
 {
 "name": "pgr4/82911DD8",
-"what": "SubmitFrame",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911DD8",
 "words": 24,
@@ -9407,7 +9385,7 @@
 },
 {
 "name": "pgr4/82911E38",
-"what": "*out = 28",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911E38",
 "words": 4,
@@ -9418,7 +9396,7 @@
 },
 {
 "name": "pgr4/82911E48",
-"what": "calls sub_82911CF0 and returns this",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911E48",
 "words": 12,
@@ -9429,7 +9407,7 @@
 },
 {
 "name": "pgr4/82911E78",
-"what": "base class constructor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911E78",
 "words": 17,
@@ -9440,7 +9418,7 @@
 },
 {
 "name": "pgr4/82911EC0",
-"what": "CreateObject",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911EC0",
 "words": 56,
@@ -9451,7 +9429,7 @@
 },
 {
 "name": "pgr4/82911FA0",
-"what": "SetProperty by kinds",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82911FA0",
 "words": 64,
@@ -9462,7 +9440,7 @@
 },
 {
 "name": "pgr4/829120A0",
-"what": "SetProperty by kinds",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829120A0",
 "words": 35,
@@ -9473,7 +9451,7 @@
 },
 {
 "name": "pgr4/82912138",
-"what": "Release of the interface at +4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912138",
 "words": 18,
@@ -9484,7 +9462,7 @@
 },
 {
 "name": "pgr4/82912180",
-"what": "descriptor fill",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912180",
 "words": 6,
@@ -9495,7 +9473,7 @@
 },
 {
 "name": "pgr4/82912198",
-"what": "GetWord12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912198",
 "words": 4,
@@ -9506,7 +9484,7 @@
 },
 {
 "name": "pgr4/829121A8",
-"what": "GetByte26",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829121A8",
 "words": 4,
@@ -9517,7 +9495,7 @@
 },
 {
 "name": "pgr4/829121B8",
-"what": "SetByte26",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829121B8",
 "words": 4,
@@ -9528,7 +9506,7 @@
 },
 {
 "name": "pgr4/829121C8",
-"what": "tail through vtable slot 14 with r5 = 0",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829121C8",
 "words": 5,
@@ -9539,7 +9517,7 @@
 },
 {
 "name": "pgr4/829121E8",
-"what": "SetFormat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829121E8",
 "words": 50,
@@ -9550,7 +9528,7 @@
 },
 {
 "name": "pgr4/829122B0",
-"what": "GetChannels",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829122B0",
 "words": 85,
@@ -9561,7 +9539,7 @@
 },
 {
 "name": "pgr4/82912408",
-"what": "SetChannels",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912408",
 "words": 150,
@@ -9572,7 +9550,7 @@
 },
 {
 "name": "pgr4/82912660",
-"what": "GetGains under the lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912660",
 "words": 75,
@@ -9583,7 +9561,7 @@
 },
 {
 "name": "pgr4/82912790",
-"what": "SetGains under the lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912790",
 "words": 115,
@@ -9605,7 +9583,7 @@
 },
 {
 "name": "pgr4/82912A60",
-"what": "vtable words",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912A60",
 "words": 10,
@@ -9616,7 +9594,7 @@
 },
 {
 "name": "pgr4/82912A88",
-"what": "XAudio router: ramped mix of a voice into the output channels (with its kernel 82912960)",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912A88",
 "words": 244,
@@ -9627,7 +9605,7 @@
 },
 {
 "name": "pgr4/82912E58",
-"what": "size 12 * max",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912E58",
 "words": 18,
@@ -9638,7 +9616,7 @@
 },
 {
 "name": "pgr4/82912EA0",
-"what": "CreateObject",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912EA0",
 "words": 53,
@@ -9649,7 +9627,7 @@
 },
 {
 "name": "pgr4/82912F78",
-"what": "copies two words, tail call sub_82917F50",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912F78",
 "words": 12,
@@ -9660,7 +9638,7 @@
 },
 {
 "name": "pgr4/82912FA8",
-"what": "property dispatch through the sub-object at +12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82912FA8",
 "words": 61,
@@ -9671,7 +9649,7 @@
 },
 {
 "name": "pgr4/829130A0",
-"what": "property dispatch with floats through the sub-object at +12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829130A0",
 "words": 62,
@@ -9682,7 +9660,7 @@
 },
 {
 "name": "pgr4/829131E8",
-"what": "constructor with an embedded part at +12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829131E8",
 "words": 26,
@@ -9693,7 +9671,7 @@
 },
 {
 "name": "pgr4/82913258",
-"what": "GetByte156",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913258",
 "words": 4,
@@ -9704,7 +9682,7 @@
 },
 {
 "name": "pgr4/82913270",
-"what": "GetField16 through vtable[22]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913270",
 "words": 20,
@@ -9715,7 +9693,7 @@
 },
 {
 "name": "pgr4/829132C0",
-"what": "SetField16 through vtable[22]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829132C0",
 "words": 19,
@@ -9726,7 +9704,7 @@
 },
 {
 "name": "pgr4/82913310",
-"what": "GetField36 through vtable[22]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913310",
 "words": 20,
@@ -9737,7 +9715,7 @@
 },
 {
 "name": "pgr4/82913360",
-"what": "GetInfo",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913360",
 "words": 24,
@@ -9748,7 +9726,7 @@
 },
 {
 "name": "pgr4/829133C0",
-"what": "GetFloat96",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829133C0",
 "words": 4,
@@ -9759,7 +9737,7 @@
 },
 {
 "name": "pgr4/829133D0",
-"what": "SetFloat96",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829133D0",
 "words": 4,
@@ -9770,7 +9748,7 @@
 },
 {
 "name": "pgr4/829133E0",
-"what": "GetFloat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829133E0",
 "words": 18,
@@ -9781,7 +9759,7 @@
 },
 {
 "name": "pgr4/82913428",
-"what": "SetFloat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913428",
 "words": 17,
@@ -9792,7 +9770,7 @@
 },
 {
 "name": "pgr4/82913470",
-"what": "GetFloat100",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913470",
 "words": 4,
@@ -9803,7 +9781,7 @@
 },
 {
 "name": "pgr4/82913480",
-"what": "SetFloat100",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913480",
 "words": 4,
@@ -9814,7 +9792,7 @@
 },
 {
 "name": "pgr4/82913490",
-"what": "list node byte distance from its anchor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913490",
 "words": 18,
@@ -9825,7 +9803,7 @@
 },
 {
 "name": "pgr4/829134D8",
-"what": "destructor of the object with an embedded part at +12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829134D8",
 "words": 21,
@@ -9836,7 +9814,7 @@
 },
 {
 "name": "pgr4/82913530",
-"what": "Dequeue under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913530",
 "words": 78,
@@ -9847,7 +9825,7 @@
 },
 {
 "name": "pgr4/82913668",
-"what": "SetFlags",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913668",
 "words": 50,
@@ -9858,7 +9836,7 @@
 },
 {
 "name": "pgr4/82913730",
-"what": "Update under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913730",
 "words": 60,
@@ -9869,7 +9847,7 @@
 },
 {
 "name": "pgr4/82913820",
-"what": "Command under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913820",
 "words": 75,
@@ -9880,7 +9858,7 @@
 },
 {
 "name": "pgr4/82913950",
-"what": "Flush under the spin lock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913950",
 "words": 59,
@@ -9891,7 +9869,7 @@
 },
 {
 "name": "pgr4/82913A40",
-"what": "deleting destructor with the embedded part at +12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913A40",
 "words": 33,
@@ -9902,7 +9880,7 @@
 },
 {
 "name": "pgr4/82913AC8",
-"what": "Notify",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913AC8",
 "words": 23,
@@ -9913,7 +9891,7 @@
 },
 {
 "name": "pgr4/82913B28",
-"what": "sub_82914398 then sub_8291E150",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913B28",
 "words": 19,
@@ -9924,7 +9902,7 @@
 },
 {
 "name": "pgr4/82913B78",
-"what": "critical section + vtable[1] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913B78",
 "words": 25,
@@ -9935,7 +9913,7 @@
 },
 {
 "name": "pgr4/82913BE0",
-"what": "critical section + vtable[2] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913BE0",
 "words": 25,
@@ -9946,7 +9924,7 @@
 },
 {
 "name": "pgr4/82913C48",
-"what": "critical section + vtable[8]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913C48",
 "words": 27,
@@ -9957,7 +9935,7 @@
 },
 {
 "name": "pgr4/82913CB8",
-"what": "critical section + vtable[9] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913CB8",
 "words": 21,
@@ -9968,7 +9946,7 @@
 },
 {
 "name": "pgr4/82913D10",
-"what": "critical section + vtable[10] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913D10",
 "words": 21,
@@ -9979,7 +9957,7 @@
 },
 {
 "name": "pgr4/82913D68",
-"what": "critical section + vtable[12] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913D68",
 "words": 21,
@@ -9990,7 +9968,7 @@
 },
 {
 "name": "pgr4/82913DC0",
-"what": "critical section + vtable[7] of the object at +76 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913DC0",
 "words": 23,
@@ -10001,7 +9979,7 @@
 },
 {
 "name": "pgr4/82913E20",
-"what": "critical section + sub_8291E960 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913E20",
 "words": 22,
@@ -10012,7 +9990,7 @@
 },
 {
 "name": "pgr4/82913EC0",
-"what": "critical section + vtable[15] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913EC0",
 "words": 21,
@@ -10023,7 +10001,7 @@
 },
 {
 "name": "pgr4/82913F18",
-"what": "critical section + vtable[14] of the object at +76 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913F18",
 "words": 25,
@@ -10034,7 +10012,7 @@
 },
 {
 "name": "pgr4/82913F80",
-"what": "critical section + vtable[15] of the object at +76 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913F80",
 "words": 21,
@@ -10045,7 +10023,7 @@
 },
 {
 "name": "pgr4/82913FD8",
-"what": "critical section + vtable[16] of the object at +76 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82913FD8",
 "words": 21,
@@ -10056,7 +10034,7 @@
 },
 {
 "name": "pgr4/82914030",
-"what": "critical section + vtable[18] of the object at +76 + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914030",
 "words": 21,
@@ -10067,7 +10045,7 @@
 },
 {
 "name": "pgr4/82914088",
-"what": "critical section, float at +140 = f1, vtable[23] + leave",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914088",
 "words": 29,
@@ -10078,7 +10056,7 @@
 },
 {
 "name": "pgr4/82914100",
-"what": "critical section, vtable[24]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914100",
 "words": 29,
@@ -10089,7 +10067,7 @@
 },
 {
 "name": "pgr4/82914178",
-"what": "critical section",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914178",
 "words": 53,
@@ -10100,7 +10078,7 @@
 },
 {
 "name": "pgr4/82914250",
-"what": "critical section",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914250",
 "words": 31,
@@ -10111,7 +10089,7 @@
 },
 {
 "name": "pgr4/829142D8",
-"what": "critical section + sub_8291F6B0 with an out word",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829142D8",
 "words": 23,
@@ -10122,7 +10100,7 @@
 },
 {
 "name": "pgr4/82914338",
-"what": "critical section + sub_8291FC80 with an out word",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914338",
 "words": 23,
@@ -10133,7 +10111,7 @@
 },
 {
 "name": "pgr4/829143B0",
-"what": "CreateContextTable",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829143B0",
 "words": 127,
@@ -10144,7 +10122,7 @@
 },
 {
 "name": "pgr4/829145B0",
-"what": "DestroyContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829145B0",
 "words": 22,
@@ -10155,7 +10133,7 @@
 },
 {
 "name": "pgr4/82914608",
-"what": "context array size",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914608",
 "words": 22,
@@ -10166,7 +10144,7 @@
 },
 {
 "name": "pgr4/82914660",
-"what": "ReleaseContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914660",
 "words": 30,
@@ -10177,7 +10155,7 @@
 },
 {
 "name": "pgr4/829146E8",
-"what": "SetBuffer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829146E8",
 "words": 53,
@@ -10188,7 +10166,7 @@
 },
 {
 "name": "pgr4/829147C0",
-"what": "does entry r4 use key r5",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829147C0",
 "words": 31,
@@ -10199,7 +10177,7 @@
 },
 {
 "name": "pgr4/82914840",
-"what": "descriptor test",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914840",
 "words": 19,
@@ -10210,7 +10188,7 @@
 },
 {
 "name": "pgr4/82914890",
-"what": "descriptor test",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914890",
 "words": 22,
@@ -10221,7 +10199,7 @@
 },
 {
 "name": "pgr4/829148E8",
-"what": "readable samples of the ring",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829148E8",
 "words": 36,
@@ -10232,7 +10210,7 @@
 },
 {
 "name": "pgr4/82914978",
-"what": "XAudio ring write (positions, block halfword, byte count)",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914978",
 "words": 108,
@@ -10243,7 +10221,7 @@
 },
 {
 "name": "pgr4/82914B28",
-"what": "GetWritePosition",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914B28",
 "words": 41,
@@ -10254,7 +10232,7 @@
 },
 {
 "name": "pgr4/82914BD0",
-"what": "Advance the read position",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914BD0",
 "words": 33,
@@ -10265,7 +10243,7 @@
 },
 {
 "name": "pgr4/82914C58",
-"what": "ResetContext",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914C58",
 "words": 54,
@@ -10276,7 +10254,7 @@
 },
 {
 "name": "pgr4/82914D30",
-"what": "descriptor field >> 26",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914D30",
 "words": 13,
@@ -10287,7 +10265,7 @@
 },
 {
 "name": "pgr4/82914D68",
-"what": "descriptor field >> 26",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914D68",
 "words": 13,
@@ -10298,7 +10276,7 @@
 },
 {
 "name": "pgr4/82914DA0",
-"what": "SetDescriptor from a record",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914DA0",
 "words": 29,
@@ -10309,7 +10287,7 @@
 },
 {
 "name": "pgr4/82914E18",
-"what": "descriptor byte",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914E18",
 "words": 16,
@@ -10320,7 +10298,7 @@
 },
 {
 "name": "pgr4/82914E58",
-"what": "entry word +76",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914E58",
 "words": 7,
@@ -10331,7 +10309,7 @@
 },
 {
 "name": "pgr4/82914E78",
-"what": "GetFormat of an entry",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914E78",
 "words": 34,
@@ -10342,7 +10320,7 @@
 },
 {
 "name": "pgr4/82914F00",
-"what": "SetFields of an entry",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914F00",
 "words": 13,
@@ -10353,7 +10331,7 @@
 },
 {
 "name": "pgr4/82914F38",
-"what": "position to count",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914F38",
 "words": 7,
@@ -10364,7 +10342,7 @@
 },
 {
 "name": "pgr4/82914F58",
-"what": "CreateContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82914F58",
 "words": 51,
@@ -10375,7 +10353,7 @@
 },
 {
 "name": "pgr4/82915028",
-"what": "kick every context",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915028",
 "words": 32,
@@ -10386,7 +10364,7 @@
 },
 {
 "name": "pgr4/829150A8",
-"what": "WaitContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829150A8",
 "words": 49,
@@ -10397,7 +10375,7 @@
 },
 {
 "name": "pgr4/82915170",
-"what": "AcquireContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915170",
 "words": 84,
@@ -10408,7 +10386,7 @@
 },
 {
 "name": "pgr4/829152C0",
-"what": "ReleaseContexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829152C0",
 "words": 72,
@@ -10419,7 +10397,7 @@
 },
 {
 "name": "pgr4/829153E0",
-"what": "vtable[1] of the object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829153E0",
 "words": 8,
@@ -10430,7 +10408,7 @@
 },
 {
 "name": "pgr4/82915400",
-"what": "GetFormat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915400",
 "words": 10,
@@ -10441,7 +10419,7 @@
 },
 {
 "name": "pgr4/82915428",
-"what": "GetFormat from an interface pointer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915428",
 "words": 13,
@@ -10452,7 +10430,7 @@
 },
 {
 "name": "pgr4/82915460",
-"what": "ring client constructor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915460",
 "words": 67,
@@ -10463,7 +10441,7 @@
 },
 {
 "name": "pgr4/82915570",
-"what": "interface pointer from an object pointer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915570",
 "words": 6,
@@ -10474,7 +10452,7 @@
 },
 {
 "name": "pgr4/82915588",
-"what": "SubmitBuffer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915588",
 "words": 73,
@@ -10485,7 +10463,7 @@
 },
 {
 "name": "pgr4/829156B0",
-"what": "interface to object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829156B0",
 "words": 5,
@@ -10496,7 +10474,7 @@
 },
 {
 "name": "pgr4/829156C8",
-"what": "frame size 36 + 4 *",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829156C8",
 "words": 21,
@@ -10507,7 +10485,7 @@
 },
 {
 "name": "pgr4/82915720",
-"what": "CreateRingClient",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915720",
 "words": 32,
@@ -10518,7 +10496,7 @@
 },
 {
 "name": "pgr4/829157B0",
-"what": "channel layout table lookup",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829157B0",
 "words": 71,
@@ -10529,7 +10507,7 @@
 },
 {
 "name": "pgr4/829158D0",
-"what": "library lock command entry",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829158D0",
 "words": 113,
@@ -10540,7 +10518,7 @@
 },
 {
 "name": "pgr4/82915A98",
-"what": "vtable 0x82245614 then free",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915A98",
 "words": 22,
@@ -10551,7 +10529,7 @@
 },
 {
 "name": "pgr4/82915B10",
-"what": "default effect parameters",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915B10",
 "words": 32,
@@ -10562,7 +10540,7 @@
 },
 {
 "name": "pgr4/82915B90",
-"what": "reverb time / damping derivation",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915B90",
 "words": 90,
@@ -10573,7 +10551,7 @@
 },
 {
 "name": "pgr4/82915CF8",
-"what": "delay line preload 2048 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915CF8",
 "words": 25,
@@ -10584,7 +10562,7 @@
 },
 {
 "name": "pgr4/82915D60",
-"what": "delay line preload 64 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915D60",
 "words": 25,
@@ -10595,7 +10573,7 @@
 },
 {
 "name": "pgr4/82915DC8",
-"what": "delay line preload 16 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915DC8",
 "words": 25,
@@ -10606,7 +10584,7 @@
 },
 {
 "name": "pgr4/82915E30",
-"what": "delay line preload 256 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915E30",
 "words": 25,
@@ -10617,7 +10595,7 @@
 },
 {
 "name": "pgr4/82915E98",
-"what": "delay line preload 32 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915E98",
 "words": 25,
@@ -10628,7 +10606,7 @@
 },
 {
 "name": "pgr4/82915F00",
-"what": "delay line preload 128 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915F00",
 "words": 25,
@@ -10639,7 +10617,7 @@
 },
 {
 "name": "pgr4/82915F68",
-"what": "delay line preload 512 groups",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915F68",
 "words": 25,
@@ -10650,7 +10628,7 @@
 },
 {
 "name": "pgr4/82915FF0",
-"what": "the reverb effect parameter setup",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82915FF0",
 "words": 908,
@@ -10661,7 +10639,7 @@
 },
 {
 "name": "pgr4/82916E20",
-"what": "effect",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82916E20",
 "words": 755,
@@ -10672,7 +10650,7 @@
 },
 {
 "name": "pgr4/829179F0",
-"what": "effect parameter setup",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829179F0",
 "words": 181,
@@ -10683,7 +10661,7 @@
 },
 {
 "name": "pgr4/82917CC8",
-"what": "SetParam",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82917CC8",
 "words": 86,
@@ -10694,7 +10672,7 @@
 },
 {
 "name": "pgr4/82917E20",
-"what": "constructor body of the effect parameter object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82917E20",
 "words": 54,
@@ -10705,7 +10683,7 @@
 },
 {
 "name": "pgr4/82917EF8",
-"what": "constructor body",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82917EF8",
 "words": 16,
@@ -10716,7 +10694,7 @@
 },
 {
 "name": "pgr4/82917F50",
-"what": "constructor body",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82917F50",
 "words": 26,
@@ -10727,7 +10705,7 @@
 },
 {
 "name": "pgr4/82917FB8",
-"what": "Reset",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82917FB8",
 "words": 41,
@@ -10738,7 +10716,7 @@
 },
 {
 "name": "pgr4/82918060",
-"what": "deleting destructor of the same object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918060",
 "words": 27,
@@ -10749,7 +10727,7 @@
 },
 {
 "name": "pgr4/829180D0",
-"what": "the lock-release part of a submit",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829180D0",
 "words": 216,
@@ -10760,7 +10738,7 @@
 },
 {
 "name": "pgr4/82918430",
-"what": "SetDescriptor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918430",
 "words": 39,
@@ -10771,7 +10749,7 @@
 },
 {
 "name": "pgr4/829184D0",
-"what": "SubmitBuffer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829184D0",
 "words": 177,
@@ -10782,7 +10760,7 @@
 },
 {
 "name": "pgr4/82918798",
-"what": "SubmitBuffer variant",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918798",
 "words": 156,
@@ -10793,7 +10771,7 @@
 },
 {
 "name": "pgr4/82918A08",
-"what": "ReleaseBuffer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918A08",
 "words": 113,
@@ -10804,7 +10782,7 @@
 },
 {
 "name": "pgr4/82918BD0",
-"what": "Seek",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918BD0",
 "words": 51,
@@ -10815,7 +10793,7 @@
 },
 {
 "name": "pgr4/82918CA0",
-"what": "SeekBlock",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918CA0",
 "words": 48,
@@ -10826,7 +10804,7 @@
 },
 {
 "name": "pgr4/82918D60",
-"what": "destructor body of the voice object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918D60",
 "words": 30,
@@ -10837,7 +10815,7 @@
 },
 {
 "name": "pgr4/82918DD8",
-"what": "Start",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918DD8",
 "words": 36,
@@ -10848,7 +10826,7 @@
 },
 {
 "name": "pgr4/82918E68",
-"what": "Stop",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918E68",
 "words": 48,
@@ -10859,7 +10837,7 @@
 },
 {
 "name": "pgr4/82918F28",
-"what": "SetStatus",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918F28",
 "words": 42,
@@ -10870,7 +10848,7 @@
 },
 {
 "name": "pgr4/82918FF0",
-"what": "AddRef of the interface at +8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82918FF0",
 "words": 5,
@@ -10881,7 +10859,7 @@
 },
 {
 "name": "pgr4/82919028",
-"what": "GetField16",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919028",
 "words": 21,
@@ -10892,7 +10870,7 @@
 },
 {
 "name": "pgr4/82919080",
-"what": "SetField16",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919080",
 "words": 30,
@@ -10903,7 +10881,7 @@
 },
 {
 "name": "pgr4/829190F8",
-"what": "the same for the word at +36.",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829190F8",
 "words": 21,
@@ -10914,7 +10892,7 @@
 },
 {
 "name": "pgr4/82919150",
-"what": "GetWord168",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919150",
 "words": 4,
@@ -10925,7 +10903,7 @@
 },
 {
 "name": "pgr4/82919160",
-"what": "GetInfo",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919160",
 "words": 25,
@@ -10936,7 +10914,7 @@
 },
 {
 "name": "pgr4/829191D8",
-"what": "destructor wrapper",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829191D8",
 "words": 12,
@@ -10947,7 +10925,7 @@
 },
 {
 "name": "pgr4/82919208",
-"what": "after sub_82918430",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919208",
 "words": 17,
@@ -10958,7 +10936,7 @@
 },
 {
 "name": "pgr4/82919250",
-"what": "SetFloat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919250",
 "words": 61,
@@ -10969,7 +10947,7 @@
 },
 {
 "name": "pgr4/82919348",
-"what": "SetValue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919348",
 "words": 87,
@@ -10980,7 +10958,7 @@
 },
 {
 "name": "pgr4/829194A8",
-"what": "SetValue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829194A8",
 "words": 82,
@@ -10991,7 +10969,7 @@
 },
 {
 "name": "pgr4/829195F0",
-"what": "per-voice context setup",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829195F0",
 "words": 124,
@@ -11002,7 +10980,7 @@
 },
 {
 "name": "pgr4/829197E0",
-"what": "Stop",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829197E0",
 "words": 64,
@@ -11013,7 +10991,7 @@
 },
 {
 "name": "pgr4/829198E0",
-"what": "GetPositions",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829198E0",
 "words": 84,
@@ -11024,7 +11002,7 @@
 },
 {
 "name": "pgr4/82919A30",
-"what": "SetParams",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919A30",
 "words": 54,
@@ -11035,7 +11013,7 @@
 },
 {
 "name": "pgr4/82919B60",
-"what": "Flush",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919B60",
 "words": 59,
@@ -11046,7 +11024,7 @@
 },
 {
 "name": "pgr4/82919C50",
-"what": "state size = 120 *",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919C50",
 "words": 10,
@@ -11057,7 +11035,7 @@
 },
 {
 "name": "pgr4/82919C78",
-"what": "buffer-queue update of the voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82919C78",
 "words": 569,
@@ -11068,7 +11046,7 @@
 },
 {
 "name": "pgr4/8291A560",
-"what": "Prepare",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291A560",
 "words": 161,
@@ -11079,7 +11057,7 @@
 },
 {
 "name": "pgr4/8291A7E8",
-"what": "Start",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291A7E8",
 "words": 109,
@@ -11090,7 +11068,7 @@
 },
 {
 "name": "pgr4/8291A9A0",
-"what": "Stop",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291A9A0",
 "words": 119,
@@ -11101,7 +11079,7 @@
 },
 {
 "name": "pgr4/8291ABA0",
-"what": "constructor of the 312-byte voice object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291ABA0",
 "words": 92,
@@ -11112,7 +11090,7 @@
 },
 {
 "name": "pgr4/8291AD10",
-"what": "voice process pass",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291AD10",
 "words": 672,
@@ -11123,7 +11101,7 @@
 },
 {
 "name": "pgr4/8291B790",
-"what": "factory",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B790",
 "words": 43,
@@ -11134,7 +11112,7 @@
 },
 {
 "name": "pgr4/8291B868",
-"what": "GetByte172",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B868",
 "words": 4,
@@ -11145,7 +11123,7 @@
 },
 {
 "name": "pgr4/8291B878",
-"what": "GetFloat112 / GetFloat116",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B878",
 "words": 4,
@@ -11156,7 +11134,7 @@
 },
 {
 "name": "pgr4/8291B888",
-"what": "GetValue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B888",
 "words": 18,
@@ -11167,7 +11145,7 @@
 },
 {
 "name": "pgr4/8291B8D0",
-"what": "GetFloat116",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B8D0",
 "words": 4,
@@ -11178,7 +11156,7 @@
 },
 {
 "name": "pgr4/8291B8E0",
-"what": "*out =",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B8E0",
 "words": 7,
@@ -11189,7 +11167,7 @@
 },
 {
 "name": "pgr4/8291B900",
-"what": "SetField16",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B900",
 "words": 20,
@@ -11200,7 +11178,7 @@
 },
 {
 "name": "pgr4/8291B960",
-"what": "constructor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B960",
 "words": 22,
@@ -11211,7 +11189,7 @@
 },
 {
 "name": "pgr4/8291B9B8",
-"what": "after sub_82918430",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291B9B8",
 "words": 24,
@@ -11222,7 +11200,7 @@
 },
 {
 "name": "pgr4/8291BA18",
-"what": "SetFloat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BA18",
 "words": 48,
@@ -11233,7 +11211,7 @@
 },
 {
 "name": "pgr4/8291BAD8",
-"what": "SetValue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BAD8",
 "words": 69,
@@ -11244,7 +11222,7 @@
 },
 {
 "name": "pgr4/8291BBF0",
-"what": "SetValue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BBF0",
 "words": 64,
@@ -11255,7 +11233,7 @@
 },
 {
 "name": "pgr4/8291BD78",
-"what": "SetSamples",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BD78",
 "words": 51,
@@ -11266,7 +11244,7 @@
 },
 {
 "name": "pgr4/8291BE48",
-"what": "Update",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BE48",
 "words": 60,
@@ -11277,7 +11255,7 @@
 },
 {
 "name": "pgr4/8291BF38",
-"what": "Command",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291BF38",
 "words": 75,
@@ -11288,7 +11266,7 @@
 },
 {
 "name": "pgr4/8291C068",
-"what": "state size = 120 *",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291C068",
 "words": 6,
@@ -11299,7 +11277,7 @@
 },
 {
 "name": "pgr4/8291C090",
-"what": "constructor of the voice object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291C090",
 "words": 68,
@@ -11310,7 +11288,7 @@
 },
 {
 "name": "pgr4/8291C1A0",
-"what": "submit / update pass of the voice class without XMA contexts",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291C1A0",
 "words": 455,
@@ -11321,7 +11299,7 @@
 },
 {
 "name": "pgr4/8291C8C0",
-"what": "factory",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291C8C0",
 "words": 28,
@@ -11332,7 +11310,7 @@
 },
 {
 "name": "pgr4/8291C930",
-"what": "ChannelMask",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291C930",
 "words": 69,
@@ -11343,7 +11321,7 @@
 },
 {
 "name": "pgr4/8291CA48",
-"what": "Barrier",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CA48",
 "words": 65,
@@ -11354,7 +11332,7 @@
 },
 {
 "name": "pgr4/8291CB50",
-"what": "under the critical section 0x82A7FF10",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CB50",
 "words": 27,
@@ -11365,7 +11343,7 @@
 },
 {
 "name": "pgr4/8291CBC0",
-"what": "deleting destructor of a wrapper",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CBC0",
 "words": 33,
@@ -11376,7 +11354,7 @@
 },
 {
 "name": "pgr4/8291CC48",
-"what": "RunSlot",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CC48",
 "words": 95,
@@ -11387,7 +11365,7 @@
 },
 {
 "name": "pgr4/8291CDC8",
-"what": "WaitNotBusy",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CDC8",
 "words": 80,
@@ -11398,7 +11376,7 @@
 },
 {
 "name": "pgr4/8291CF08",
-"what": "when r3 is the notification word 0x82CAD230",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CF08",
 "words": 17,
@@ -11409,7 +11387,7 @@
 },
 {
 "name": "pgr4/8291CF50",
-"what": "destructor of the wrapper",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CF50",
 "words": 37,
@@ -11420,7 +11398,7 @@
 },
 {
 "name": "pgr4/8291CFE8",
-"what": "under the lock the words at this+36 and this+40 are swapped. r3 is not",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291CFE8",
 "words": 46,
@@ -11431,7 +11409,7 @@
 },
 {
 "name": "pgr4/8291D0A0",
-"what": "GetSize",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291D0A0",
 "words": 56,
@@ -11442,7 +11420,7 @@
 },
 {
 "name": "pgr4/8291D180",
-"what": "PumpQueue",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291D180",
 "words": 109,
@@ -11453,7 +11431,7 @@
 },
 {
 "name": "pgr4/8291D338",
-"what": "under the global lock sub_8291CFE8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291D338",
 "words": 57,
@@ -11464,7 +11442,7 @@
 },
 {
 "name": "pgr4/8291D420",
-"what": "voice category volume entry",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291D420",
 "words": 78,
@@ -11475,7 +11453,7 @@
 },
 {
 "name": "pgr4/8291D558",
-"what": "render engine destructor body",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291D558",
 "words": 306,
@@ -11486,7 +11464,7 @@
 },
 {
 "name": "pgr4/8291DB98",
-"what": "one worker pass",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291DB98",
 "words": 70,
@@ -11497,7 +11475,7 @@
 },
 {
 "name": "pgr4/8291DCB0",
-"what": "constructor of the render object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291DCB0",
 "words": 52,
@@ -11508,7 +11486,7 @@
 },
 {
 "name": "pgr4/8291DD80",
-"what": "wrapper",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291DD80",
 "words": 12,
@@ -11519,7 +11497,7 @@
 },
 {
 "name": "pgr4/8291DDB0",
-"what": "CreateRenderEngine",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291DDB0",
 "words": 232,
@@ -11530,7 +11508,7 @@
 },
 {
 "name": "pgr4/8291E150",
-"what": "CreateVoice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E150",
 "words": 63,
@@ -11541,7 +11519,7 @@
 },
 {
 "name": "pgr4/8291E250",
-"what": "from an interface pointer to its object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E250",
 "words": 8,
@@ -11552,7 +11530,7 @@
 },
 {
 "name": "pgr4/8291E270",
-"what": "from an interface pointer to its object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E270",
 "words": 8,
@@ -11563,7 +11541,7 @@
 },
 {
 "name": "pgr4/8291E290",
-"what": "from an interface pointer to its object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E290",
 "words": 8,
@@ -11574,7 +11552,7 @@
 },
 {
 "name": "pgr4/8291E2B0",
-"what": "AddRef",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E2B0",
 "words": 5,
@@ -11585,7 +11563,7 @@
 },
 {
 "name": "pgr4/8291E2C8",
-"what": "dispatch through a two-part table of 8-byte entries {fn0, fn1}",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E2C8",
 "words": 33,
@@ -11596,7 +11574,7 @@
 },
 {
 "name": "pgr4/8291E350",
-"what": "dispatch through a two-part table of 8-byte entries {fn0, fn1}",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E350",
 "words": 34,
@@ -11607,7 +11585,7 @@
 },
 {
 "name": "pgr4/8291E3D8",
-"what": "AddEntries",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E3D8",
 "words": 129,
@@ -11618,7 +11596,7 @@
 },
 {
 "name": "pgr4/8291E5E0",
-"what": "for the byte list {count at r4[0]; bytes at *",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E5E0",
 "words": 30,
@@ -11629,7 +11607,7 @@
 },
 {
 "name": "pgr4/8291E658",
-"what": "size of a format description",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E658",
 "words": 24,
@@ -11640,7 +11618,7 @@
 },
 {
 "name": "pgr4/8291E6B8",
-"what": "constructor of the lookup table object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E6B8",
 "words": 70,
@@ -11651,7 +11629,7 @@
 },
 {
 "name": "pgr4/8291E7D0",
-"what": "destructor part",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E7D0",
 "words": 27,
@@ -11662,7 +11640,7 @@
 },
 {
 "name": "pgr4/8291E840",
-"what": "*out",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E840",
 "words": 15,
@@ -11673,7 +11651,7 @@
 },
 {
 "name": "pgr4/8291E880",
-"what": "CreateLookup",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E880",
 "words": 29,
@@ -11684,7 +11662,7 @@
 },
 {
 "name": "pgr4/8291E8F8",
-"what": "fills a 8-byte format record at r4 from the description r3",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E8F8",
 "words": 26,
@@ -11695,7 +11673,7 @@
 },
 {
 "name": "pgr4/8291E960",
-"what": "r = this->vtable[15]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E960",
 "words": 25,
@@ -11706,7 +11684,7 @@
 },
 {
 "name": "pgr4/8291E9C8",
-"what": "GetFlags",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291E9C8",
 "words": 57,
@@ -11717,7 +11695,7 @@
 },
 {
 "name": "pgr4/8291EAD0",
-"what": "Start",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EAD0",
 "words": 60,
@@ -11728,7 +11706,7 @@
 },
 {
 "name": "pgr4/8291EBC0",
-"what": "SetGain",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EBC0",
 "words": 19,
@@ -11739,7 +11717,7 @@
 },
 {
 "name": "pgr4/8291EC10",
-"what": "fills the 32-byte record at r4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EC10",
 "words": 50,
@@ -11750,7 +11728,7 @@
 },
 {
 "name": "pgr4/8291ECD8",
-"what": "SizeOf voice record",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291ECD8",
 "words": 55,
@@ -11761,7 +11739,7 @@
 },
 {
 "name": "pgr4/8291EDB8",
-"what": "destructor of the voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EDB8",
 "words": 84,
@@ -11772,7 +11750,7 @@
 },
 {
 "name": "pgr4/8291EF08",
-"what": "GetWord48 / GetByte12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EF08",
 "words": 4,
@@ -11783,7 +11761,7 @@
 },
 {
 "name": "pgr4/8291EF18",
-"what": "GetWord48 / GetByte12",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EF18",
 "words": 4,
@@ -11794,7 +11772,7 @@
 },
 {
 "name": "pgr4/8291EF28",
-"what": "*out = the two words at this+52, this+56",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EF28",
 "words": 7,
@@ -11805,7 +11783,7 @@
 },
 {
 "name": "pgr4/8291EF58",
-"what": "init of the voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291EF58",
 "words": 55,
@@ -11816,7 +11794,7 @@
 },
 {
 "name": "pgr4/8291F038",
-"what": "Stop-flag",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F038",
 "words": 159,
@@ -11827,7 +11805,7 @@
 },
 {
 "name": "pgr4/8291F2B8",
-"what": "constructor of the voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F2B8",
 "words": 61,
@@ -11838,7 +11816,7 @@
 },
 {
 "name": "pgr4/8291F3B0",
-"what": "A method that calls one callee with this",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F3B0",
 "words": 12,
@@ -11849,7 +11827,7 @@
 },
 {
 "name": "pgr4/8291F3E0",
-"what": "Start-flag",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F3E0",
 "words": 136,
@@ -11860,7 +11838,7 @@
 },
 {
 "name": "pgr4/8291F600",
-"what": "r = sub_8291F038",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F600",
 "words": 43,
@@ -11871,7 +11849,7 @@
 },
 {
 "name": "pgr4/8291F6B0",
-"what": "the same factory for the 148-byte object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F6B0",
 "words": 64,
@@ -11882,7 +11860,7 @@
 },
 {
 "name": "pgr4/8291F7B0",
-"what": "Stop",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F7B0",
 "words": 40,
@@ -11893,7 +11871,7 @@
 },
 {
 "name": "pgr4/8291F850",
-"what": "r = sub_82931B00",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F850",
 "words": 28,
@@ -11904,7 +11882,7 @@
 },
 {
 "name": "pgr4/8291F8C0",
-"what": "describes a source in the 32-byte format record at r4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F8C0",
 "words": 32,
@@ -11915,7 +11893,7 @@
 },
 {
 "name": "pgr4/8291F940",
-"what": "Open",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F940",
 "words": 29,
@@ -11926,7 +11904,7 @@
 },
 {
 "name": "pgr4/8291F9B8",
-"what": "destructor of the effect voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291F9B8",
 "words": 68,
@@ -11937,7 +11915,7 @@
 },
 {
 "name": "pgr4/8291FAC8",
-"what": "GetByte61",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FAC8",
 "words": 4,
@@ -11948,7 +11926,7 @@
 },
 {
 "name": "pgr4/8291FAE0",
-"what": "Open2",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FAE0",
 "words": 26,
@@ -11959,7 +11937,7 @@
 },
 {
 "name": "pgr4/8291FB48",
-"what": "constructor of the effect voice",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FB48",
 "words": 66,
@@ -11970,7 +11948,7 @@
 },
 {
 "name": "pgr4/8291FC50",
-"what": "A method that calls one callee with this",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FC50",
 "words": 12,
@@ -11981,7 +11959,7 @@
 },
 {
 "name": "pgr4/8291FC80",
-"what": "the factory for the 80-byte object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FC80",
 "words": 67,
@@ -11992,7 +11970,7 @@
 },
 {
 "name": "pgr4/8291FD90",
-"what": "trace-counter callback",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FD90",
 "words": 41,
@@ -12003,7 +11981,7 @@
 },
 {
 "name": "pgr4/8291FE38",
-"what": "calls the callback object's slot 6",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FE38",
 "words": 23,
@@ -12014,7 +11992,7 @@
 },
 {
 "name": "pgr4/8291FE98",
-"what": "calls the callback object's slot 6",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FE98",
 "words": 22,
@@ -12025,7 +12003,7 @@
 },
 {
 "name": "pgr4/8291FF28",
-"what": "for the seven counters at 0x82CAD288",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FF28",
 "words": 13,
@@ -12036,7 +12014,7 @@
 },
 {
 "name": "pgr4/8291FF60",
-"what": "the nearest entry of the sorted table at 0x822466D8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FF60",
 "words": 29,
@@ -12047,7 +12025,7 @@
 },
 {
 "name": "pgr4/8291FFD8",
-"what": "drains a circular list",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "8291FFD8",
 "words": 33,
@@ -12058,7 +12036,7 @@
 },
 {
 "name": "pgr4/82920060",
-"what": "calls sub_8291FFD8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82920060",
 "words": 14,
@@ -12069,7 +12047,7 @@
 },
 {
 "name": "pgr4/82920098",
-"what": "the entries array",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82920098",
 "words": 48,
@@ -12080,7 +12058,7 @@
 },
 {
 "name": "pgr4/82920158",
-"what": "initialises two empty circular lists",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82920158",
 "words": 9,
@@ -12091,7 +12069,7 @@
 },
 {
 "name": "pgr4/82920F50",
-"what": "source voice step",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82920F50",
 "words": 111,
@@ -12102,7 +12080,7 @@
 },
 {
 "name": "pgr4/82923DD0",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82923DD0",
 "words": 227,
@@ -12113,7 +12091,7 @@
 },
 {
 "name": "pgr4/82924160",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82924160",
 "words": 188,
@@ -12124,7 +12102,7 @@
 },
 {
 "name": "pgr4/82924450",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82924450",
 "words": 207,
@@ -12135,7 +12113,7 @@
 },
 {
 "name": "pgr4/82924790",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82924790",
 "words": 261,
@@ -12146,7 +12124,7 @@
 },
 {
 "name": "pgr4/82924BA8",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82924BA8",
 "words": 321,
@@ -12157,7 +12135,7 @@
 },
 {
 "name": "pgr4/829250B0",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "829250B0",
 "words": 241,
@@ -12168,7 +12146,7 @@
 },
 {
 "name": "pgr4/82925478",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82925478",
 "words": 202,
@@ -12179,7 +12157,7 @@
 },
 {
 "name": "pgr4/829257A0",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "829257A0",
 "words": 234,
@@ -12190,7 +12168,7 @@
 },
 {
 "name": "pgr4/82925B48",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82925B48",
 "words": 311,
@@ -12201,7 +12179,7 @@
 },
 {
 "name": "pgr4/82926028",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82926028",
 "words": 395,
@@ -12212,7 +12190,7 @@
 },
 {
 "name": "pgr4/82926658",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82926658",
 "words": 238,
@@ -12223,7 +12201,7 @@
 },
 {
 "name": "pgr4/82926A10",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82926A10",
 "words": 210,
@@ -12234,7 +12212,7 @@
 },
 {
 "name": "pgr4/82926D58",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82926D58",
 "words": 253,
@@ -12245,7 +12223,7 @@
 },
 {
 "name": "pgr4/82927150",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82927150",
 "words": 333,
@@ -12256,7 +12234,7 @@
 },
 {
 "name": "pgr4/82927688",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82927688",
 "words": 421,
@@ -12267,7 +12245,7 @@
 },
 {
 "name": "pgr4/82927D20",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82927D20",
 "words": 248,
@@ -12278,7 +12256,7 @@
 },
 {
 "name": "pgr4/82928100",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82928100",
 "words": 210,
@@ -12289,7 +12267,7 @@
 },
 {
 "name": "pgr4/82928448",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82928448",
 "words": 249,
@@ -12300,7 +12278,7 @@
 },
 {
 "name": "pgr4/82928830",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82928830",
 "words": 336,
@@ -12311,7 +12289,7 @@
 },
 {
 "name": "pgr4/82928D70",
-"what": "XAudio general sample-rate converter kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82928D70",
 "words": 428,
@@ -12322,7 +12300,7 @@
 },
 {
 "name": "pgr4/82929420",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929420",
 "words": 69,
@@ -12333,7 +12311,7 @@
 },
 {
 "name": "pgr4/82929538",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929538",
 "words": 68,
@@ -12344,7 +12322,7 @@
 },
 {
 "name": "pgr4/82929648",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929648",
 "words": 71,
@@ -12366,7 +12344,7 @@
 },
 {
 "name": "pgr4/829298A0",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "829298A0",
 "words": 84,
@@ -12377,7 +12355,7 @@
 },
 {
 "name": "pgr4/829299F0",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "829299F0",
 "words": 79,
@@ -12388,7 +12366,7 @@
 },
 {
 "name": "pgr4/82929B30",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929B30",
 "words": 76,
@@ -12399,7 +12377,7 @@
 },
 {
 "name": "pgr4/82929C60",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929C60",
 "words": 85,
@@ -12410,7 +12388,7 @@
 },
 {
 "name": "pgr4/82929DB8",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929DB8",
 "words": 103,
@@ -12421,7 +12399,7 @@
 },
 {
 "name": "pgr4/82929F58",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82929F58",
 "words": 123,
@@ -12432,7 +12410,7 @@
 },
 {
 "name": "pgr4/8292A148",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A148",
 "words": 73,
@@ -12443,7 +12421,7 @@
 },
 {
 "name": "pgr4/8292A270",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A270",
 "words": 75,
@@ -12454,7 +12432,7 @@
 },
 {
 "name": "pgr4/8292A3A0",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A3A0",
 "words": 85,
@@ -12465,7 +12443,7 @@
 },
 {
 "name": "pgr4/8292A4F8",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A4F8",
 "words": 103,
@@ -12476,7 +12454,7 @@
 },
 {
 "name": "pgr4/8292A698",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A698",
 "words": 123,
@@ -12487,7 +12465,7 @@
 },
 {
 "name": "pgr4/8292A888",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A888",
 "words": 83,
@@ -12498,7 +12476,7 @@
 },
 {
 "name": "pgr4/8292A9D8",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292A9D8",
 "words": 78,
@@ -12509,7 +12487,7 @@
 },
 {
 "name": "pgr4/8292AB10",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292AB10",
 "words": 88,
@@ -12520,7 +12498,7 @@
 },
 {
 "name": "pgr4/8292AC70",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292AC70",
 "words": 110,
@@ -12531,7 +12509,7 @@
 },
 {
 "name": "pgr4/8292AE28",
-"what": "XAudio unity-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292AE28",
 "words": 134,
@@ -12542,7 +12520,7 @@
 },
 {
 "name": "pgr4/8292B040",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B040",
 "words": 105,
@@ -12553,7 +12531,7 @@
 },
 {
 "name": "pgr4/8292B1E8",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B1E8",
 "words": 82,
@@ -12564,7 +12542,7 @@
 },
 {
 "name": "pgr4/8292B330",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B330",
 "words": 102,
@@ -12575,7 +12553,7 @@
 },
 {
 "name": "pgr4/8292B4C8",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B4C8",
 "words": 120,
@@ -12586,7 +12564,7 @@
 },
 {
 "name": "pgr4/8292B6A8",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B6A8",
 "words": 140,
@@ -12597,7 +12575,7 @@
 },
 {
 "name": "pgr4/8292B8D8",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292B8D8",
 "words": 138,
@@ -12608,7 +12586,7 @@
 },
 {
 "name": "pgr4/8292BB00",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292BB00",
 "words": 115,
@@ -12619,7 +12597,7 @@
 },
 {
 "name": "pgr4/8292BCD0",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292BCD0",
 "words": 145,
@@ -12630,7 +12608,7 @@
 },
 {
 "name": "pgr4/8292BF18",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292BF18",
 "words": 173,
@@ -12641,7 +12619,7 @@
 },
 {
 "name": "pgr4/8292C1D0",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292C1D0",
 "words": 205,
@@ -12652,7 +12630,7 @@
 },
 {
 "name": "pgr4/8292C508",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292C508",
 "words": 138,
@@ -12663,7 +12641,7 @@
 },
 {
 "name": "pgr4/8292C730",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292C730",
 "words": 115,
@@ -12674,7 +12652,7 @@
 },
 {
 "name": "pgr4/8292C900",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292C900",
 "words": 148,
@@ -12685,7 +12663,7 @@
 },
 {
 "name": "pgr4/8292CB50",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292CB50",
 "words": 176,
@@ -12696,7 +12674,7 @@
 },
 {
 "name": "pgr4/8292CE10",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292CE10",
 "words": 208,
@@ -12707,7 +12685,7 @@
 },
 {
 "name": "pgr4/8292D150",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292D150",
 "words": 146,
@@ -12718,7 +12696,7 @@
 },
 {
 "name": "pgr4/8292D398",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292D398",
 "words": 125,
@@ -12729,7 +12707,7 @@
 },
 {
 "name": "pgr4/8292D590",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292D590",
 "words": 153,
@@ -12740,7 +12718,7 @@
 },
 {
 "name": "pgr4/8292D7F8",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292D7F8",
 "words": 189,
@@ -12751,7 +12729,7 @@
 },
 {
 "name": "pgr4/8292DAF0",
-"what": "XAudio 2x-rate source kernel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292DAF0",
 "words": 225,
@@ -12762,7 +12740,7 @@
 },
 {
 "name": "pgr4/8292DE78",
-"what": "XAudio SRC aligned dispatcher float 1 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292DE78",
 "words": 54,
@@ -12773,7 +12751,7 @@
 },
 {
 "name": "pgr4/8292DF50",
-"what": "XAudio SRC aligned dispatcher float 2 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292DF50",
 "words": 54,
@@ -12784,7 +12762,7 @@
 },
 {
 "name": "pgr4/8292E028",
-"what": "XAudio SRC aligned dispatcher float 4 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E028",
 "words": 54,
@@ -12795,7 +12773,7 @@
 },
 {
 "name": "pgr4/8292E100",
-"what": "XAudio SRC aligned dispatcher float 6 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E100",
 "words": 54,
@@ -12806,7 +12784,7 @@
 },
 {
 "name": "pgr4/8292E1D8",
-"what": "XAudio SRC aligned dispatcher int16 big-endian 1 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E1D8",
 "words": 54,
@@ -12817,7 +12795,7 @@
 },
 {
 "name": "pgr4/8292E2B0",
-"what": "XAudio SRC aligned dispatcher int16 big-endian 2 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E2B0",
 "words": 54,
@@ -12828,7 +12806,7 @@
 },
 {
 "name": "pgr4/8292E388",
-"what": "XAudio SRC aligned dispatcher int16 big-endian 4 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E388",
 "words": 54,
@@ -12839,7 +12817,7 @@
 },
 {
 "name": "pgr4/8292E460",
-"what": "XAudio SRC aligned dispatcher int16 big-endian 6 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E460",
 "words": 54,
@@ -12850,7 +12828,7 @@
 },
 {
 "name": "pgr4/8292E538",
-"what": "XAudio SRC aligned dispatcher uint8 1 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E538",
 "words": 55,
@@ -12861,7 +12839,7 @@
 },
 {
 "name": "pgr4/8292E618",
-"what": "XAudio SRC aligned dispatcher uint8 2 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E618",
 "words": 55,
@@ -12872,7 +12850,7 @@
 },
 {
 "name": "pgr4/8292E6F8",
-"what": "XAudio SRC aligned dispatcher uint8 4 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E6F8",
 "words": 55,
@@ -12883,7 +12861,7 @@
 },
 {
 "name": "pgr4/8292E7D8",
-"what": "XAudio SRC aligned dispatcher uint8 6 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E7D8",
 "words": 55,
@@ -12894,7 +12872,7 @@
 },
 {
 "name": "pgr4/8292E8B8",
-"what": "XAudio SRC aligned dispatcher int16 little-endian 1 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E8B8",
 "words": 54,
@@ -12905,7 +12883,7 @@
 },
 {
 "name": "pgr4/8292E990",
-"what": "XAudio SRC aligned dispatcher int16 little-endian 2 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292E990",
 "words": 54,
@@ -12916,7 +12894,7 @@
 },
 {
 "name": "pgr4/8292EA68",
-"what": "XAudio SRC aligned dispatcher int16 little-endian 4 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292EA68",
 "words": 54,
@@ -12927,7 +12905,7 @@
 },
 {
 "name": "pgr4/8292EB40",
-"what": "XAudio SRC aligned dispatcher int16 little-endian 6 channel",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292EB40",
 "words": 54,
@@ -12938,7 +12916,7 @@
 },
 {
 "name": "pgr4/8292EC18",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292EC18",
 "words": 113,
@@ -12949,7 +12927,7 @@
 },
 {
 "name": "pgr4/8292EDE0",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292EDE0",
 "words": 135,
@@ -12960,7 +12938,7 @@
 },
 {
 "name": "pgr4/8292F000",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292F000",
 "words": 210,
@@ -12971,7 +12949,7 @@
 },
 {
 "name": "pgr4/8292F348",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292F348",
 "words": 133,
@@ -12982,7 +12960,7 @@
 },
 {
 "name": "pgr4/8292F560",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292F560",
 "words": 133,
@@ -12993,7 +12971,7 @@
 },
 {
 "name": "pgr4/8292F778",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292F778",
 "words": 213,
@@ -13004,7 +12982,7 @@
 },
 {
 "name": "pgr4/8292FAD0",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292FAD0",
 "words": 172,
@@ -13015,7 +12993,7 @@
 },
 {
 "name": "pgr4/8292FD80",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292FD80",
 "words": 155,
@@ -13026,7 +13004,7 @@
 },
 {
 "name": "pgr4/8292FFF0",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "8292FFF0",
 "words": 163,
@@ -13037,7 +13015,7 @@
 },
 {
 "name": "pgr4/82930280",
-"what": "XAudio vector dispatcher of the sample source",
+"what": "xaudio sample loops",
 "source": "pgr4-nx",
 "address": "82930280",
 "words": 206,
@@ -13048,7 +13026,7 @@
 },
 {
 "name": "pgr4/829305B8",
-"what": "destructor of the buffer-owning object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829305B8",
 "words": 28,
@@ -13059,7 +13037,7 @@
 },
 {
 "name": "pgr4/82930628",
-"what": "r = sub_829328B8",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930628",
 "words": 23,
@@ -13070,7 +13048,7 @@
 },
 {
 "name": "pgr4/82930698",
-"what": "the voice table of an object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930698",
 "words": 32,
@@ -13081,7 +13059,7 @@
 },
 {
 "name": "pgr4/82930718",
-"what": "A method that calls one callee with this",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930718",
 "words": 12,
@@ -13092,7 +13070,7 @@
 },
 {
 "name": "pgr4/82930748",
-"what": "init of the 72-byte object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930748",
 "words": 74,
@@ -13103,7 +13081,7 @@
 },
 {
 "name": "pgr4/82930870",
-"what": "r = sub_82931B00",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930870",
 "words": 21,
@@ -13114,7 +13092,7 @@
 },
 {
 "name": "pgr4/829308C8",
-"what": "nothing",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829308C8",
 "words": 26,
@@ -13125,7 +13103,7 @@
 },
 {
 "name": "pgr4/82930930",
-"what": "under the lock the node at this+24 is unlinked; returns 0.",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930930",
 "words": 55,
@@ -13136,7 +13114,7 @@
 },
 {
 "name": "pgr4/82930A10",
-"what": "SizeOf",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930A10",
 "words": 37,
@@ -13147,7 +13125,7 @@
 },
 {
 "name": "pgr4/82930AA8",
-"what": "r = sub_82930698",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930AA8",
 "words": 59,
@@ -13158,7 +13136,7 @@
 },
 {
 "name": "pgr4/82930B98",
-"what": "the factory for the 72-byte object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930B98",
 "words": 66,
@@ -13169,7 +13147,7 @@
 },
 {
 "name": "pgr4/82930CA0",
-"what": "advances the cursor at this+16 by r4 rounded up to a multiple of 4.",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930CA0",
 "words": 6,
@@ -13180,7 +13158,7 @@
 },
 {
 "name": "pgr4/82930CB8",
-"what": "SetSize",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930CB8",
 "words": 29,
@@ -13191,7 +13169,7 @@
 },
 {
 "name": "pgr4/82930D30",
-"what": "a bump allocation",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930D30",
 "words": 27,
@@ -13202,7 +13180,7 @@
 },
 {
 "name": "pgr4/82930DA0",
-"what": "destructor part of the buffer object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930DA0",
 "words": 28,
@@ -13213,7 +13191,7 @@
 },
 {
 "name": "pgr4/82930E18",
-"what": "this[16]",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930E18",
 "words": 4,
@@ -13224,7 +13202,7 @@
 },
 {
 "name": "pgr4/82930E38",
-"what": "deleting destructor through an interface pointer",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930E38",
 "words": 25,
@@ -13235,7 +13213,7 @@
 },
 {
 "name": "pgr4/82930EA0",
-"what": "The three destructor wrappers of the buffer object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930EA0",
 "words": 23,
@@ -13246,7 +13224,7 @@
 },
 {
 "name": "pgr4/82930F00",
-"what": "The three destructor wrappers of the buffer object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930F00",
 "words": 29,
@@ -13257,7 +13235,7 @@
 },
 {
 "name": "pgr4/82930F78",
-"what": "The three destructor wrappers of the buffer object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930F78",
 "words": 20,
@@ -13268,7 +13246,7 @@
 },
 {
 "name": "pgr4/82930FC8",
-"what": "creates the 28-byte buffer object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82930FC8",
 "words": 43,
@@ -13279,7 +13257,7 @@
 },
 {
 "name": "pgr4/82931078",
-"what": "creates the 28-byte header + r4 byte object with a payload at +28",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931078",
 "words": 39,
@@ -13290,7 +13268,7 @@
 },
 {
 "name": "pgr4/82931118",
-"what": "obtains an object into *r5",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931118",
 "words": 43,
@@ -13301,7 +13279,7 @@
 },
 {
 "name": "pgr4/829311C8",
-"what": "A method that calls one callee with this",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829311C8",
 "words": 15,
@@ -13312,7 +13290,7 @@
 },
 {
 "name": "pgr4/82931208",
-"what": "SetSomething",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931208",
 "words": 20,
@@ -13323,7 +13301,7 @@
 },
 {
 "name": "pgr4/82931258",
-"what": "SizeOf",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931258",
 "words": 45,
@@ -13334,7 +13312,7 @@
 },
 {
 "name": "pgr4/82931310",
-"what": "init of an object with an array of 12-byte slots",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931310",
 "words": 69,
@@ -13345,7 +13323,7 @@
 },
 {
 "name": "pgr4/82931428",
-"what": "ResolveSlot",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931428",
 "words": 48,
@@ -13356,7 +13334,7 @@
 },
 {
 "name": "pgr4/829314E8",
-"what": "Reset",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829314E8",
 "words": 24,
@@ -13367,7 +13345,7 @@
 },
 {
 "name": "pgr4/82931548",
-"what": "for the list r4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931548",
 "words": 38,
@@ -13378,7 +13356,7 @@
 },
 {
 "name": "pgr4/829315E0",
-"what": "destructor of the slot owner",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829315E0",
 "words": 39,
@@ -13389,7 +13367,7 @@
 },
 {
 "name": "pgr4/82931680",
-"what": "SetSlots",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931680",
 "words": 50,
@@ -13400,7 +13378,7 @@
 },
 {
 "name": "pgr4/82931748",
-"what": "for each of the byte count",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931748",
 "words": 37,
@@ -13411,7 +13389,7 @@
 },
 {
 "name": "pgr4/829317E0",
-"what": "under the lock the node at this+24 is unlinked; then for each of the c",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829317E0",
 "words": 80,
@@ -13422,7 +13400,7 @@
 },
 {
 "name": "pgr4/82931920",
-"what": "The destructor wrappers with a deleting flag that free through the poo",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931920",
 "words": 23,
@@ -13433,7 +13411,7 @@
 },
 {
 "name": "pgr4/82931980",
-"what": "for each of the count",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931980",
 "words": 96,
@@ -13444,7 +13422,7 @@
 },
 {
 "name": "pgr4/82931B00",
-"what": "Tick",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931B00",
 "words": 52,
@@ -13455,7 +13433,7 @@
 },
 {
 "name": "pgr4/82931BD0",
-"what": "this+52",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931BD0",
 "words": 6,
@@ -13466,7 +13444,7 @@
 },
 {
 "name": "pgr4/82931BE8",
-"what": "SizeOfFormat",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931BE8",
 "words": 57,
@@ -13477,7 +13455,7 @@
 },
 {
 "name": "pgr4/82931CD0",
-"what": "destructor body of the slot array object",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931CD0",
 "words": 50,
@@ -13488,7 +13466,7 @@
 },
 {
 "name": "pgr4/82931D98",
-"what": "SetupSlot",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931D98",
 "words": 38,
@@ -13499,7 +13477,7 @@
 },
 {
 "name": "pgr4/82931E30",
-"what": "forwards to the object in slot [byte r4] of the table at this+36",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931E30",
 "words": 18,
@@ -13510,7 +13488,7 @@
 },
 {
 "name": "pgr4/82931E78",
-"what": "forwards to the object in slot [byte r4] of the table at this+36",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931E78",
 "words": 18,
@@ -13521,7 +13499,7 @@
 },
 {
 "name": "pgr4/82931EC0",
-"what": "GetByte5 / SetByte5 of the 8-byte slot [byte r4] of the table at this+",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931EC0",
 "words": 14,
@@ -13532,7 +13510,7 @@
 },
 {
 "name": "pgr4/82931EF8",
-"what": "GetByte5 / SetByte5 of the 8-byte slot [byte r4] of the table at this+",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931EF8",
 "words": 13,
@@ -13543,7 +13521,7 @@
 },
 {
 "name": "pgr4/82931F30",
-"what": "constructor",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931F30",
 "words": 39,
@@ -13554,7 +13532,7 @@
 },
 {
 "name": "pgr4/82931FD0",
-"what": "The destructor wrappers with a deleting flag that free through the poo",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82931FD0",
 "words": 23,
@@ -13565,7 +13543,7 @@
 },
 {
 "name": "pgr4/82932030",
-"what": "for each of the count",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82932030",
 "words": 29,
@@ -13576,7 +13554,7 @@
 },
 {
 "name": "pgr4/829320A8",
-"what": "BindRecord",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829320A8",
 "words": 72,
@@ -13587,7 +13565,7 @@
 },
 {
 "name": "pgr4/829321C8",
-"what": "StopSource",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829321C8",
 "words": 133,
@@ -13598,7 +13576,7 @@
 },
 {
 "name": "pgr4/829323E0",
-"what": "SetState",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829323E0",
 "words": 232,
@@ -13609,7 +13587,7 @@
 },
 {
 "name": "pgr4/82932780",
-"what": "init of the slot owner from the description r4",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "82932780",
 "words": 78,
@@ -13620,7 +13598,7 @@
 },
 {
 "name": "pgr4/829328B8",
-"what": "for each of the count",
+"what": "xaudio glue",
 "source": "pgr4-nx",
 "address": "829328B8",
 "words": 27,

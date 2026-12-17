@@ -402,10 +402,9 @@ template <class S>
 
 template <class S>
 inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  if (!PGR4_FAST_ON(24)) [[unlikely]] return n_828D92F0::Native(ctx, base, s);
+  if (!PGR4_FAST_ON(24)) [[unlikely]] return false;  // off: the recompiled code runs
   if (Fast(ctx, base, s)) [[likely]] return true;
-  const bool ok = n_828D92F0::Native(ctx, base, s);
-  if (!ok) PGR4_FAST_STAT(2420);
-  return ok;
+  PGR4_FAST_STAT(2420);
+  return false;
 }
 }  // namespace n_828D92F0_v2

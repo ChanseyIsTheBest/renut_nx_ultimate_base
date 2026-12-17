@@ -88,6 +88,7 @@ template <class S> [[gnu::always_inline]] inline bool StDs(S& s, u8* base, u32 a
 
 #define G1_ST(call) do { if (!(call)) [[unlikely]] return true; } while (0)
 
+
 // rlwinm-style helpers (IBM bit numbering: bit 0 is the most significant of 32)
 [[gnu::always_inline]] constexpr u32 Rotl(u32 x, unsigned n) { n &= 31u; return n ? (x << n) | (x >> (32u - n)) : x; }
 [[gnu::always_inline]] constexpr u32 MaskBits(unsigned mb, unsigned me) {  // mb <= me (no wrap)
@@ -4149,19 +4150,113 @@ template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* b
 }
 }
 // ---------------------------------------------------------------------------------------------------------------------
-// Functions with float / vector math ported statement by statement from the recompiled code (the generated statements with the frame,
-// link register and card-run bookkeeping dropped, stores through the guard, calls through C::).
+// The longer functions of this slice: the gain accessors that go through the C runtime, the reverb's shelving-filter design and
+// parameter set-up, the reverb object's parameter get and set, and the mixer's block routine. Each is written from what the function
+// does (2026-12-17): the fields it reads, the calls it makes and the order of its loads and stores. A load is repeated where the
+// original reads a word again after a store or a call. Arithmetic uses the tree's own single-precision forms (REX_FMULS and the
+// like) at each step, as the recompiled code does, so the results are the same bits in every build.
 // ---------------------------------------------------------------------------------------------------------------------
-#define G1_STORE_D_F32ANYC(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32ANY(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G1_STORE_D_F32ANYN(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32ANY(a_, 0, v); } while (0)
-#define G1_STORE_D_F32BEC(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G1_STORE_F32ANYC(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32ANY(a_, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G1_STORE_F32ANYN(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32ANY(a_, v); } while (0)
-#define G1_STORE_F32BEC(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32BE(a_, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G1_STORE_F32BEN(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32BE(a_, v); } while (0)
-#define G1_STORE_D_F32BEN(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); } while (0)
+constexpr u32 kEngine = 0x82CAD284u;    // the word that holds the engine object
+// stfs of a computed single to a heap object: recorded, stored big-endian, the card marked (the generated code's REX_STORE_D_F32BE_C);
+// G1_STFA is the form for a value rounded in any rounding mode (REX_STORE_D_F32ANY_C)
+#define G1_STF(a, v) do { const u32 a_ = u32(a); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
+#define G1_STFA(a, v) do { const u32 a_ = u32(a); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32ANY(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
+// the same store to the stack frame (no card)
+#define G1_STFS(a, v) do { const u32 a_ = u32(a); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); } while (0)
+// a single's bits as the double the generated code computes with
+[[gnu::always_inline]] inline double SingleValue(u32 bits) { return double(std::bit_cast<float>(bits)); }
+[[gnu::always_inline]] inline double DoubleValue(u64 bits) { return std::bit_cast<double>(bits); }
 
-// sub_829133E0: GetFloat(this, out): *out = f(float at this+100) * 0x82245510 (sub_828DB7C8 is a C runtime function of one float); returns 0. Ported from the recompiled statements.
+// The library's spin locks (the global one at kLock and one in each voice object): +4 the nesting depth, +8 the owning thread (r13), +12
+// the IRQL to go back to. `lock` is the register value the original passes to the kernel (its low word is the address).
+// SpinEnterAt: KeRaiseIrqlToDpcLevel; unless this thread owns the lock already: KeAcquireSpinLockAtRaisedIrql, the owner and the IRQL byte
+// stored, the depth read again; then depth + 1 stored. `depth` is the stored depth. `irql` is the level a release that follows at once
+// lowers to without reading the byte again: the raise's result when the lock was taken here, else the stored byte.
+// These helpers return false when the guard's logged run has ended (the native then returns true at once).
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinEnterAt(PPCContext& __restrict ctx, u8* base, S& s, u64 lock, u32& depth, u64& irql) {
+  const u32 at = u32(lock);
+  G1_CALL_B(C::__imp__KeRaiseIrqlToDpcLevel(ctx, base, s));
+  const u64 raised = ctx.r3.u64;
+  const u32 me = ctx.r13.u32;
+  u32 d = LdW(base, at + 4u);
+  if (d != 0 && me == LdW(base, at + 8u)) {
+    irql = LdB(base, at + 12u);
+  } else {
+    ctx.r3.u64 = lock;
+    G1_CALL_B(C::__imp__KeAcquireSpinLockAtRaisedIrql(ctx, base, s));
+    if (!StW(s, base, at + 8u, me)) return false;
+    if (!StB(s, base, at + 12u, u32(raised))) return false;
+    d = LdW(base, at + 4u);
+    irql = raised;
+  }
+  d += 1u;
+  if (!StW(s, base, at + 4u, d)) return false;
+  depth = d;
+  return true;
+}
+// The release at depth zero: the IRQL byte and the owner cleared, KeReleaseSpinLockFromRaisedIrql, KfLowerIrql(irql).
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinReleaseAt(PPCContext& __restrict ctx, u8* base, S& s, u64 lock, u64 irql) {
+  const u32 at = u32(lock);
+  ctx.r3.u64 = lock;
+  if (!StB(s, base, at + 12u, 0)) return false;
+  if (!StW(s, base, at + 8u, 0)) return false;
+  G1_CALL_B(C::__imp__KeReleaseSpinLockFromRaisedIrql(ctx, base, s));
+  ctx.r3.u64 = irql;
+  G1_CALL_B(C::__imp__KfLowerIrql(ctx, base, s));
+  return true;
+}
+// Leave with the depth and the owner the original has in hand at that point (`depth` becomes what its register holds afterwards): nothing
+// at depth zero or when another thread owns the lock; else depth - 1 stored and, at zero, the release with the IRQL byte read now.
+// `reread`: the original reads the depth word again after a release.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveWithAt(PPCContext& __restrict ctx, u8* base, S& s, u64 lock, u32& depth, u32 owner, bool reread) {
+  const u32 at = u32(lock);
+  if (depth == 0 || ctx.r13.u32 != owner) return true;
+  depth -= 1u;
+  if (!StW(s, base, at + 4u, depth)) return false;
+  if (depth != 0) return true;
+  const u64 irql = LdB(base, at + 12u);
+  if (!SpinReleaseAt<C>(ctx, base, s, lock, irql)) return false;
+  if (reread) depth = LdW(base, at + 4u);
+  return true;
+}
+// The usual leave: the depth and the owner are read now.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveNowAt(PPCContext& __restrict ctx, u8* base, S& s, u64 lock) {
+  u32 depth = LdW(base, u32(lock) + 4u);
+  return SpinLeaveWithAt<C>(ctx, base, s, lock, depth, LdW(base, u32(lock) + 8u), false);
+}
+// The leave right after an enter, nothing in between: the depth, the owner (this thread) and the IRQL are still in registers.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveHeldAt(PPCContext& __restrict ctx, u8* base, S& s, u64 lock, u32 depth, u64 irql) {
+  if (depth == 0) return true;
+  depth -= 1u;
+  if (!StW(s, base, u32(lock) + 4u, depth)) return false;
+  if (depth != 0) return true;
+  return SpinReleaseAt<C>(ctx, base, s, lock, irql);
+}
+// The same for the global lock.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinEnter(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, u64& irql) {
+  return SpinEnterAt<C>(ctx, base, s, SX(kLock), depth, irql);
+}
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveWith(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, u32 owner, bool reread) {
+  return SpinLeaveWithAt<C>(ctx, base, s, SX(kLock), depth, owner, reread);
+}
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeave(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, bool reread) {
+  return SpinLeaveWithAt<C>(ctx, base, s, SX(kLock), depth, LdW(base, kLock + 8u), reread);
+}
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveHeld(PPCContext& __restrict ctx, u8* base, S& s, u32 depth, u64 irql) {
+  return SpinLeaveHeldAt<C>(ctx, base, s, SX(kLock), depth, irql);
+}
+
+// sub_829133E0: GetFloat(this, out r4): *out = log(the float at this+100) / ln 2 (the C runtime's log, sub_828DB7C8, times the
+// constant 1.442695 at 0x82245510): the stored linear value as a power of two. Returns 0.
 namespace n_829133E0 {
 
 #if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_829133E0)
@@ -4171,52 +4266,22 @@ inline constexpr bool kOff = false;
 #endif
 template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
   if (kOff) return false;
-  PPCRegister& r1l = ctx.r1;
-  PPCRegister r11{};
-  PPCRegister r12{};
-  PPCRegister r31{};
-  PPCRegister f0{};
-  PPCRegister temp{};
-  uint32_t ea{};
-  // mflr r12
-  // stw r12,-8(r1)
-  // std r31,-16(r1)
-  // stwu r1,-96(r1)
-  ea = -96 + r1l.u32;
-  REX_CHAIN_STORE(if (!StWs(s, base, ea, r1l.u32)) return true;);
-  r1l.u64 = ea;
-  // lfs f1,100(r3)
+  const u32 self = ctx.r3.u32, out = ctx.r4.u32;
+  G1_ENTER(96);
   ctx.fpscr.disableFlushMode();
-  ctx.f1.f64 = double(REX_LOAD_D_F32(ctx.r3.u32, 100));
-  // mr r31,r4
-  r31.u64 = ctx.r4.u64;
-  // bl 0x828db7c8
+  ctx.f1.f64 = double(REX_LOAD_D_F32(self, 100));
   G1_CALL(C::sub_828DB7C8(ctx, base, s));
-  // frsp f13,f1
   ctx.fpscr.disableFlushMode();
-  ctx.f13.f64 = double(float(ctx.f1.f64));
-  // lis r11,-32220
-  r11.s64 = -2111569920;
-  // li r3,0
+  const double natural = double(float(ctx.f1.f64));
   ctx.r3.s64 = 0;
-  // lfs f0,21776(r11)
-  temp.u32 = REX_RO_U32(0x82245510, 0x3FB8AA3B);
-  f0.f64 = double(temp.f32);
-  // fmuls f0,f13,f0
-  f0.f64 = REX_FMULS(ctx.f13.f64, f0.f64);
-  // stfs f0,0(r31)
-  G1_STORE_D_F32BEC(r31.u32, 0, f0.f64);
-  // addi r1,r1,96
-  r1l.s64 = r1l.s64 + 96;
-  // lwz r12,-8(r1)
-  // mtlr r12
-  // ld r31,-16(r1)
-  // blr
+  G1_STF(out, REX_FMULS(natural, SingleValue(REX_RO_U32(0x82245510, 0x3FB8AA3B))));
+  G1_LEAVE();
   return true;
 }
 }
 
-// sub_82913428: SetFloat(this, f1): the float at this+100 = pow(2.0, f1) (sub_828D92F0); returns 0. Ported from the recompiled statements.
+// sub_82913428: SetFloat(this, f1): the float at this+100 = 2 to the power f1 (the C runtime's pow, sub_828D92F0, with the constant 2.0
+// at 0x820012B0), rounded to single. Returns 0.
 namespace n_82913428 {
 
 #if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_82913428)
@@ -4226,55 +4291,639 @@ inline constexpr bool kOff = false;
 #endif
 template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
   if (kOff) return false;
-  PPCRegister& r1l = ctx.r1;
-  PPCRegister r11{};
-  PPCRegister r12{};
-  PPCRegister r31{};
-  PPCRegister f0{};
-  PPCRegister temp{};
-  uint32_t ea{};
-  // mflr r12
-  // stw r12,-8(r1)
-  // std r31,-16(r1)
-  // stwu r1,-96(r1)
-  ea = -96 + r1l.u32;
-  REX_CHAIN_STORE(if (!StWs(s, base, ea, r1l.u32)) return true;);
-  r1l.u64 = ea;
-  // lis r11,-32256
-  r11.s64 = -2113929216;
-  // fmr f2,f1
+  const u32 self = ctx.r3.u32;
+  G1_ENTER(96);
   ctx.f2.f64 = ctx.f1.f64;
-  // mr r31,r3
-  r31.u64 = ctx.r3.u64;
-  // lfd f1,4784(r11)
   ctx.f1.u64 = REX_RO_U64(0x820012B0, 0x4000000000000000ull);
-  // bl 0x828d92f0
   G1_CALL(C::sub_828D92F0(ctx, base, s));
-  // frsp f0,f1
-  f0.f64 = rex::ppc::RoundToSingleAnyMode(ctx.f1.f64);
-  // li r3,0
+  const double power = rex::ppc::RoundToSingleAnyMode(ctx.f1.f64);
   ctx.r3.s64 = 0;
-  // stfs f0,100(r31)
-  G1_STORE_D_F32ANYC(r31.u32, 100, f0.f64);
-  // addi r1,r1,96
-  r1l.s64 = r1l.s64 + 96;
-  // lwz r12,-8(r1)
-  // mtlr r12
-  // ld r31,-16(r1)
-  // blr
+  G1_STFA(self + 100u, power);
+  G1_LEAVE();
   return true;
 }
 }
 
-// n_82915B90: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_82915B90: the design of one of the reverb's shelving filters (r3: a record of floats; 0 the sample rate, 4 the corner frequency,
+// 8 and 12 two gains in dB; the results go to 24 and 28). With total = gain8 + gain12 and share = gain8 / total for a negative total
+// (else 1):
+//   g      = sqrt(10 ^ ((1 - share) * total / 10))          (the gain the filter itself applies, as an amplitude)
+//   [24]   = sqrt(10 ^ (share * total / 20))                (the level that goes with it; the original stores the power first)
+//   [28]   = 0 for g >= 0.995, else with c = cos(2 pi * corner / rate) (sub_828D8598):
+//            (1 - c g - sqrt(2 g (1 - c) - g^2 (1 - c^2))) / (1 - g)      (the one-pole coefficient)
+// pow and sqrt-by-pow are the C runtime's pow (sub_828D92F0), called as the original calls it; each step is rounded to single where
+// the original rounds it.
+namespace n_82915B90 {
 
-// n_82915FF0: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_82915B90)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u32 self = ctx.r3.u32;
+  G1_ENTER(144);
+  ctx.fpscr.disableFlushMode();
+  const double gain12 = double(REX_LOAD_D_F32(self, 12));
+  const double gain8 = double(REX_LOAD_D_F32(self, 8));
+  const double total = REX_FADDS(gain12, gain8);
+  const double zero = SingleValue(REX_RO_U32(0x82245630, 0x00000000));
+  const double one = SingleValue(REX_RO_U32(0x82245634, 0x3F800000));
+  const double share = total < zero ? REX_FDIVS(gain8, total) : one;
+  const double rest = REX_FSUBS(one, share);
+  const double turns = double(REX_LOAD_D_F32(self, 4)) * DoubleValue(REX_RO_U64(0x822462C8, 0x401921FB54524550ull));
+  const double rate = double(REX_LOAD_D_F32(self, 0));
+  const double filter_db = REX_FMULS(rest, total);
+  const u64 ten = REX_RO_U64(0x821E4220, 0x4024000000000000ull);
+  const u64 half = REX_RO_U64(0x820012E0, 0x3FE0000000000000ull);
+  ctx.f1.u64 = ten;
+  ctx.f2.f64 = REX_FMULS(filter_db, SingleValue(REX_RO_U32(0x82258A20, 0x3DCCCCCD)));
+  const double angle = double(float(turns / rate));
+  G1_CALL(C::sub_828D92F0(ctx, base, s));
+  ctx.fpscr.disableFlushMode();
+  ctx.f1.f64 = double(float(ctx.f1.f64));
+  ctx.f2.u64 = half;
+  G1_CALL(C::sub_828D92F0(ctx, base, s));
+  const double root = ctx.f1.f64;
+  ctx.fpscr.disableFlushMode();
+  const double level_db = REX_FMULS_L(share, total);
+  ctx.f1.u64 = ten;
+  const double g = double(float(root));
+  ctx.f2.f64 = REX_FMULS(level_db, SingleValue(REX_RO_U32(0x82001290, 0x3D4CCCCD)));
+  G1_CALL(C::sub_828D92F0(ctx, base, s));
+  ctx.fpscr.disableFlushMode();
+  ctx.f1.f64 = double(float(ctx.f1.f64));
+  G1_STF(self + 24u, ctx.f1.f64);
+  ctx.f2.u64 = half;
+  G1_CALL(C::sub_828D92F0(ctx, base, s));
+  ctx.fpscr.disableFlushMode();
+  const double limit = SingleValue(REX_RO_U32(0x822420E8, 0x3F7EB852));
+  G1_STF(self + 24u, double(float(ctx.f1.f64)));
+  if (g < limit) {
+    ctx.f1.f64 = angle;
+    G1_CALL(C::sub_828D8598(ctx, base, s));
+    ctx.fpscr.disableFlushMode();
+    const double c = double(float(ctx.f1.f64));
+    const double gg = REX_FMULS_L(g, g);
+    const double two = DoubleValue(REX_RO_U64(0x820012B0, 0x4000000000000000ull));
+    const double cc = REX_FMULS(c, c);
+    const double unit = DoubleValue(REX_RO_U64(0x820012C0, 0x3FF0000000000000ull));
+    const double cg = REX_FMULS_L(c, g);
+    const double reach = (unit - c) * g;
+    const double below = REX_FSUBS_L(unit, g);
+    const double spread = (unit - cc) * gg;
+    const double above = unit - cg;
+    const double root_of = sqrt(std::fma(reach, two, -spread));
+    G1_STF(self + 28u, REX_FDIVS(REX_FSUBS_L(above, root_of), below));
+  } else {
+    G1_STF(self + 28u, zero);
+  }
+  G1_LEAVE();
+  return true;
+}
+}
 
-// n_8290E360: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_82915FF0: the reverb's parameter set-up (this: the effect's state; r4: the 84-byte parameter block, kept as a copy at this+4).
+// Everything in the network is derived from the block and the sample rate this[88]:
+//   * the room's size (the float at +80) gives two scales, `size` and `scale` (twice it), held to 0.3 .. 1; the float at +76 (0 .. 100)
+//     opens the network's four sections one after the other (`q1` .. `q4`, each 0 .. 1 over a quarter of its range);
+//   * every delay line's length is a prime near scale x a base length (sub_8291FF60 finds it; some may not be 0), stored at the head
+//     of its record, with length - 1 beside it where the line is read at its end;
+//   * the decay time (the float at +72) over the mean loop length gives the feedback gain: 10 ^ (-3 / (time / (half the sum of the
+//     lengths / rate))), through the C runtime's pow as the original calls it; its square root over two is the cross-feed gain;
+//   * the diffusion, density and filter settings (the words at +8 .. +44) index the library's coefficient tables;
+//   * the four output levels are 10 ^ (dB / 20) of the float at +68 times a table gain, and this[96] that of the float at +64;
+//   * the two shelving filters at this+131240 / +131272 are designed again (sub_82915B90) after each of their three settings;
+//   * the pre-delay (the word at +0) and the rear delay (+48), in milliseconds, become sample counts for two delay lines each; a
+//     line that is at rest (read and write positions equal) starts at the new length with a gain of 1.
+// Every multiply, divide and rounding is the tree's form of the original instruction, in the original's order.
+#define G1_FF60(whole) do { ctx.r3.u64 = (whole); G1_CALL(C::__imp__sub_8291FF60(ctx, base, s)); } while (0)
+#define G1_POW10(exponent) do { ctx.f1.u64 = LdD(base, 0x821E4220u); ctx.f2.f64 = (exponent); G1_CALL(C::sub_828D92F0(ctx, base, s)); } while (0)
+namespace n_82915FF0 {
 
-// n_8290E588: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_82915FF0)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  // the image's constants, by address: singles, doubles and the coefficient tables
+  constexpr u32 kMilli = 0x82258A6Cu, kOne = 0x82245634u, kFifty = 0x820024E4u, kSeventyFive = 0x82001F18u, kTwentyFive = 0x82003BE0u,
+                kHundredth = 0x82258A4Cu, kRoomSlope = 0x82245644u, kRoomBase = 0x821AC658u, kPerRate = 0x822232F4u, kLeast = 0x82001260u,
+                kTwo = 0x821B5D88u, kQuarter = 0x8215BEACu, kZero = 0x82245630u, kHalf = 0x82258A18u, kEighth = 0x821F7984u,
+                kCross = 0x822462D0u, kCrossBase = 0x82002B40u, kFifth = 0x82245640u, kTwoFifths = 0x82245644u, kThreeFifths = 0x82245654u;
+  constexpr u32 kTen = 0x821E4220u, kMinusThree = 0x822462D8u, kHalfD = 0x820012E0u, kTwentieth = 0x82002DE0u;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64), par = ctx.r4.u32;
+  const auto KS = [&](u32 address) { return SingleValue(LdW(base, address)); };
+  const auto KD = [&](u32 address) { return DoubleValue(LdD(base, address)); };
+  const auto At = [&](u32 address) { return double(REX_LOAD_F32(address)); };
+  const auto Whole = [](double v) { return u64(u32(u64(rex::ppc::fctidz(v)))); };
+  const auto Count = [](u32 n) { return double(float(double(i64(u64(n))))); };
+  const auto Neg = [](double v) { PPCRegister a{}, b{}; b.f64 = v; REX_FNEG(a, b); return a.f64; };
+  (void)kTen;
+  G1_ENTER(432);
 
-// n_82912A88: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+  ctx.r5.s64 = 84;
+  ctx.r3.u64 = self64 + 4u;
+  G1_MEMCPY_CONST(84, C::sub_828D7DB0(ctx, base, s));
+
+  // the decay lines' common length, from the word at +4 (milliseconds)
+  const u32 decay_ms = LdW(base, par + 4u);
+  u64 whole = 1;
+  if (decay_ms != 0) {
+    ctx.fpscr.disableFlushMode();
+    const double rate = double(REX_LOAD_D_F32(self, 88));
+    whole = Whole(REX_FMULS(REX_FMULS(rate, Count(decay_ms)), KS(kMilli)));
+  }
+  G1_FF60(whole);
+  const u32 common = ctx.r3.u32 > 4095u ? 4095u : ctx.r3.u32;
+  G1_ST(StW(s, base, self + 171784u, common));
+  G1_ST(StW(s, base, self + 192452u, common));
+  G1_ST(StW(s, base, self + 237664u, common));
+  ctx.fpscr.disableFlushMode();
+  G1_ST(StW(s, base, self + 282880u, common));
+
+  // the room's size and the four sections
+  const double room = double(REX_LOAD_D_F32(par, 80));
+  double sized;
+  if (room < KS(kFifty)) {
+    const double rate = double(REX_LOAD_D_F32(self, 88));
+    sized = REX_FMULS(REX_FMULS(REX_FMADDS_KNOWN(room, KS(kRoomSlope), KS(kRoomBase)), KS(kHundredth)), rate);
+  } else {
+    const double hundredths = REX_FMULS(room, KS(kHundredth));
+    sized = REX_FMULS(hundredths, double(REX_LOAD_D_F32(self, 88)));
+  }
+  const double per_rate = REX_FMULS(sized, KS(kPerRate));
+  const double size = per_rate < KS(kLeast) ? KS(kLeast) : per_rate;
+  const double doubled = REX_FMULS(size, KS(kTwo));
+  const double scale = doubled < KS(kLeast) ? KS(kLeast) : doubled > KS(kOne) ? KS(kOne) : doubled;
+  const double opening = double(REX_LOAD_D_F32(par, 76));
+  double q1 = KS(kOne), q2 = KS(kOne), q3 = KS(kOne), q4 = KS(kZero);
+  if (opening < KS(kSeventyFive)) {
+    if (opening < KS(kFifty)) {
+      if (opening < KS(kTwentyFive)) {
+        q1 = REX_FMULS(opening, KS(kQuarter));
+        q2 = KS(kZero);
+      } else {
+        q2 = REX_FMULS(REX_FSUBS(opening, KS(kTwentyFive)), KS(kQuarter));
+      }
+      q3 = KS(kZero);
+    } else {
+      q3 = REX_FMULS(REX_FSUBS(opening, KS(kFifty)), KS(kQuarter));
+    }
+  } else {
+    q4 = REX_FMULS(REX_FSUBS(opening, KS(kSeventyFive)), KS(kQuarter));
+  }
+
+  // the delay lines' lengths
+  const u64 early_a = Whole(REX_FMULS(scale, KS(0x82246328u)));
+  G1_FF60(early_a);
+  const u32 line1 = ctx.r3.u32;
+  ctx.fpscr.disableFlushMode();
+  const double early_b = REX_FMULS_L(scale, KS(0x82246324u));
+  G1_ST(StW(s, base, self + 131312u, line1));
+  G1_ST(StW(s, base, self + 131324u, line1 - 1u));
+  G1_FF60(Whole(early_b));
+  const u32 line2 = ctx.r3.u32;
+  G1_ST(StW(s, base, self + 133940u, line2));
+  G1_ST(StW(s, base, self + 133952u, line2 - 1u));
+  const double spread = Count(LdW(base, par + 4u) != 0 ? 9u : 1020u);
+  ctx.fpscr.disableFlushMode();
+  const u64 early_c = Whole(REX_FMULS_L(spread, scale));
+  G1_FF60(early_c);
+  G1_ST(StW(s, base, self + 145296u, ctx.r3.u32));
+  G1_FF60(early_a);
+  const u32 line4 = ctx.r3.u32;
+  ctx.fpscr.disableFlushMode();
+  const double early_d = REX_FMULS_L(scale, KS(0x82246320u));
+  G1_ST(StW(s, base, self + 149432u, line4));
+  G1_ST(StW(s, base, self + 149444u, line4 - 1u));
+  G1_FF60(Whole(early_d));
+  const u32 line5 = ctx.r3.u32;
+  G1_ST(StW(s, base, self + 152060u, line5));
+  G1_ST(StW(s, base, self + 152072u, line5 - 1u));
+  G1_FF60(early_c);
+  const u32 line6 = ctx.r3.u32;
+  ctx.fpscr.disableFlushMode();
+  const double fourth = REX_FMULS_L(q4, scale);
+  G1_ST(StW(s, base, self + 163416u, line6));
+  G1_FF60(Whole(REX_FMULS(fourth, KS(0x8224631Cu))));
+  const u32 line7 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len8 = REX_FMULS_L(scale, KS(0x82246318u));
+  G1_ST(StW(s, base, self + 167544u, line7));
+  G1_FF60(Whole(len8));
+  const u32 line8 = ctx.r3.u32;
+  ctx.fpscr.disableFlushMode();
+  const double fourth_size = REX_FMULS_L(q4, size);
+  G1_ST(StW(s, base, self + 169616u, line8));
+  G1_FF60(Whole(REX_FMULS(fourth_size, KS(0x82246314u))));
+  const u32 line9 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len10 = REX_FMULS_L(fourth, KS(0x82246310u));
+  G1_ST(StW(s, base, self + 171772u, line9));
+  G1_FF60(Whole(len10));
+  const u32 line10 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len11 = REX_FMULS_L(scale, KS(0x8224630Cu));
+  G1_ST(StW(s, base, self + 188212u, line10));
+  G1_FF60(Whole(len11));
+  const u32 line11 = ctx.r3.u32;
+  ctx.fpscr.disableFlushMode();
+  const double third_size = REX_FMULS_L(q3, size);
+  G1_ST(StW(s, base, self + 190284u, line11));
+  G1_FF60(Whole(REX_FMULS(third_size, KS(0x82246308u))));
+  const u32 line12 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double second = REX_FMULS_L(q2, scale);
+  G1_ST(StW(s, base, self + 192440u, line12));
+  G1_FF60(Whole(REX_FMULS(second, KS(0x82246304u))));
+  const u32 line13 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double third = REX_FMULS_L(q3, scale);
+  G1_ST(StW(s, base, self + 208880u, line13));
+  G1_FF60(Whole(REX_FMULS(third, KS(0x82246300u))));
+  const u32 line14 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len15 = REX_FMULS_L(scale, KS(0x822462FCu));
+  G1_ST(StW(s, base, self + 217096u, line14 - 1u));
+  G1_FF60(Whole(len15));
+  G1_ST(StW(s, base, self + 225316u, ctx.r3.u32));
+  ctx.fpscr.disableFlushMode();
+  G1_FF60(Whole(REX_FMULS_L(fourth, KS(0x822462F8u))));
+  const u32 line16 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double first_size = REX_FMULS_L(q1, size);
+  G1_ST(StW(s, base, self + 233532u, line16));
+  G1_FF60(Whole(REX_FMULS(first_size, KS(0x822462F4u))));
+  const u32 line17 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len18 = REX_FMULS_L(second, KS(0x822462F0u));
+  G1_ST(StW(s, base, self + 237652u, line17));
+  G1_FF60(Whole(len18));
+  const u32 line18 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len19 = REX_FMULS_L(third, KS(0x822462ECu));
+  G1_ST(StW(s, base, self + 254096u, line18));
+  G1_FF60(Whole(len19));
+  const u32 line19 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len20 = REX_FMULS_L(fourth, KS(0x822462E8u));
+  G1_ST(StW(s, base, self + 262312u, line19));
+  G1_FF60(Whole(len20));
+  const u32 line20 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+  ctx.fpscr.disableFlushMode();
+  const double len21 = REX_FMULS_L(fourth, KS(0x822462E4u));
+  G1_ST(StW(s, base, self + 270532u, line20));
+  G1_FF60(Whole(len21));
+  G1_ST(StW(s, base, self + 278748u, ctx.r3.u32));
+  ctx.fpscr.disableFlushMode();
+  G1_FF60(Whole(REX_FMULS_L(size, KS(0x822462E0u))));
+  const u32 line22 = ctx.r3.u32 != 0 ? ctx.r3.u32 : 1u;
+
+  // the feedback gain from the decay time over the mean loop
+  u32 loop = LdW(base, self + 190284u) + LdW(base, self + 254096u);
+  ctx.fpscr.disableFlushMode();
+  const double rate = double(REX_LOAD_D_F32(self, 88));
+  loop += LdW(base, self + 188212u);
+  loop += LdW(base, self + 278748u);
+  loop += LdW(base, self + 270532u);
+  loop += LdW(base, self + 237652u);
+  loop += LdW(base, self + 171772u);
+  loop += LdW(base, self + 262312u);
+  loop += LdW(base, self + 225316u);
+  loop += LdW(base, self + 217096u);
+  loop += LdW(base, self + 169616u);
+  loop += LdW(base, self + 233532u);
+  loop += LdW(base, self + 167544u);
+  loop += LdW(base, self + 208880u);
+  loop += line22;
+  loop += LdW(base, self + 192440u);
+  G1_ST(StW(s, base, self + 282868u, line22));
+  const double decay_time = double(REX_LOAD_D_F32(par, 72));
+  const double loop_time = REX_FDIVS(Count(loop >> 1), rate);
+  const double loops = decay_time / loop_time;
+  G1_POW10(KD(kMinusThree) / loops);
+
+  // the coefficient tables
+  const u32 set16 = LdW(base, par + 16u), set12 = LdW(base, par + 12u);
+  ctx.fpscr.disableFlushMode();
+  const double power = ctx.f1.f64 * KD(kHalfD);
+  const u32 set8 = LdW(base, par + 8u);
+  const double level_a = At((set16 << 2) + 0x822459B8u);
+  const double damp_a = At((set16 << 2) + 0x82245700u);
+  const double tone_a = At((set16 << 2) + 0x822457B8u);
+  const double in_gain = At((set8 << 2) + 0x82245838u);
+  const double feedback = REX_FSQRTS_L(power);
+  const double cross = REX_FMULS(feedback, KS(kHalf));
+  const double tap_l = At((set12 << 2) + 0x822458B8u);
+  const double tap_r = At((set8 << 2) + 0x82245938u);
+  const double level_a8 = REX_FMULS(level_a, KS(kEighth));
+  const u32 set24 = LdW(base, par + 24u);
+  const double absorb = REX_FNEG_FUSED(REX_FMADDS_KNOWN(feedback, KS(kCross), -KS(kCrossBase)));
+  const u32 set28 = LdW(base, par + 28u), set32 = LdW(base, par + 32u);
+  const double tap_l2 = At((set8 << 2) + 0x822458B8u);
+  const u32 set20 = LdW(base, par + 20u);
+  const double in_gain2 = At((set12 << 2) + 0x82245838u);
+  const double tap_r2 = At((set12 << 2) + 0x82245938u);
+  const u32 set40 = LdW(base, par + 40u), set36 = LdW(base, par + 36u);
+  const double diffuse_a = At((set24 << 2) + 0x82246288u);
+  const u32 set44 = LdW(base, par + 44u);
+  const double diffuse_b = At((set28 << 2) + 0x82246288u);
+  const double damp_a_out = REX_FMULS(damp_a, absorb);
+  const double tone_b = At((set20 << 2) + 0x822457B8u);
+  const double tone_b_out = REX_FMULS(tone_b, absorb);
+  const double tone_a_out = REX_FMULS(tone_a, absorb);
+  const double level_b = At((set20 << 2) + 0x822459B8u);
+  const u32 pre_ms = LdW(base, par);
+  const double damp_b = At((set20 << 2) + 0x82245700u);
+  const double cross_back = Neg(cross);
+  const double damp_b_out = REX_FMULS(damp_b, absorb);
+  const double level_b8 = REX_FMULS(level_b, KS(kEighth));
+  const double tone_b8 = REX_FMULS(tone_b_out, KS(kEighth));
+  const double tone_a8 = REX_FMULS(tone_a_out, KS(kEighth));
+  const u32 by_density = (set32 * 10u + set36) << 2, by_shape = (set40 * 15u + set44) << 2;
+  const double late_a = At(by_density + 0x82245A38u);
+  const double late_b = At((set44 << 2) + 0x8224577Cu);
+  const double late_c = At(by_density + 0x82245C40u);
+  const double late_d = At(by_shape + 0x82245E48u);
+  const double late_e = At(by_shape + 0x82246068u);
+  const double late_f = At((set44 << 2) + 0x822456C4u);
+
+  // the pre-delay: two lines take the new length; one at rest starts at it with a gain of 1
+  u32 pre = 1u;
+  if (pre_ms != 0) {
+    const double rate_now = double(REX_LOAD_D_F32(self, 88));
+    pre = u32(Whole(REX_FMULS(REX_FMULS(Count(pre_ms), rate_now), SingleValue(QuietBits(LdW(base, kMilli))))));
+  }
+  for (const u32 line : {self + 104u, self + 65672u}) {
+    const u32 reading = LdW(base, line + 12u), writing = LdW(base, line + 8u);
+    G1_ST(StW(s, base, line + 16u, pre));
+    if (reading == writing) {
+      G1_ST(StW(s, base, line + 8u, pre));
+      G1_ST(StW(s, base, line + 4u, QuietBits(LdW(base, kOne))));
+    }
+  }
+
+  // the coefficients into their records
+  const double diffuse_a_back = Neg(diffuse_a);
+  G1_ST(StW(s, base, self + 131316u, QuietBits(LdW(base, kFifth))));
+  G1_ST(StW(s, base, self + 131328u, QuietBits(LdW(base, kTwoFifths))));
+  G1_STF(self + 131340u, in_gain);
+  G1_STF(self + 133412u, diffuse_a);
+  G1_STF(self + 133408u, diffuse_a_back);
+  G1_ST(StW(s, base, self + 133944u, QuietBits(LdW(base, kFifth))));
+  G1_ST(StW(s, base, self + 133956u, QuietBits(LdW(base, kThreeFifths))));
+  G1_STF(self + 133968u, level_a8);
+  G1_STF(self + 142184u, diffuse_a);
+  G1_STF(self + 142180u, diffuse_a_back);
+  G1_STF(self + 143232u, diffuse_a);
+  G1_STF(self + 143228u, diffuse_a_back);
+  G1_ST(StW(s, base, self + 149436u, QuietBits(LdW(base, kFifth))));
+  G1_STF(self + 145300u, damp_a_out);
+  G1_STF(self + 145312u, tone_a_out);
+  G1_STF(self + 131304u, tap_l);
+  G1_STF(self + 131308u, tap_r);
+  G1_STF(self + 149448u, KS(kTwoFifths));
+  G1_STF(self + 149460u, in_gain2);
+  G1_STF(self + 151532u, diffuse_a);
+  G1_STF(self + 151528u, diffuse_a_back);
+  G1_STF(self + 152064u, KS(kFifth));
+  const double diffuse_b_back = Neg(diffuse_b);
+  G1_STF(self + 152076u, KS(kThreeFifths));
+  G1_STF(self + 152088u, level_b8);
+  G1_STF(self + 160304u, diffuse_a);
+  G1_STF(self + 160300u, diffuse_a_back);
+  G1_STF(self + 161352u, diffuse_a);
+  G1_STF(self + 161348u, diffuse_a_back);
+  G1_STF(self + 163420u, damp_b_out);
+  G1_STF(self + 163432u, tone_b_out);
+  G1_STF(self + 149424u, tap_l2);
+  G1_STF(self + 149428u, tap_r2);
+  G1_STF(self + 167552u, diffuse_b);
+  G1_STF(self + 167548u, diffuse_b_back);
+  G1_STF(self + 169624u, diffuse_b);
+  G1_STF(self + 169620u, diffuse_b_back);
+  G1_STF(self + 171752u, late_e);
+  G1_STF(self + 171756u, late_f);
+  G1_STF(self + 171692u, late_a);
+  G1_STF(self + 171724u, late_d);
+  G1_STF(self + 171716u, late_b);
+  G1_STF(self + 171720u, late_c);
+  G1_STF(self + 188192u, feedback);
+  G1_STF(self + 188220u, diffuse_b);
+  G1_STF(self + 188216u, diffuse_b_back);
+  G1_STF(self + 190292u, diffuse_b);
+  G1_STF(self + 190288u, diffuse_b_back);
+  G1_STF(self + 192424u, late_f);
+  G1_STF(self + 192360u, late_a);
+  G1_STF(self + 192384u, late_b);
+  G1_STF(self + 192388u, late_c);
+  G1_STF(self + 192392u, late_d);
+  G1_STF(self + 192420u, late_e);
+  G1_STF(self + 208860u, feedback);
+  G1_STF(self + 233540u, diffuse_b);
+  G1_STF(self + 233536u, diffuse_b_back);
+  G1_STF(self + 254076u, cross);
+  G1_STF(self + 254080u, cross);
+  G1_STF(self + 278756u, diffuse_b);
+  G1_STF(self + 278752u, diffuse_b_back);
+  G1_STF(self + 299292u, cross_back);
+  G1_STF(self + 299296u, cross_back);
+
+  // the output levels
+  G1_POW10(double(REX_LOAD_D_F32(par, 68)) * KD(kTwentieth));
+  ctx.fpscr.disableFlushMode();
+  G1_STF(self + 171788u, REX_FMULS_L(double(float(ctx.f1.f64)), level_a));
+  G1_POW10(double(REX_LOAD_D_F32(par, 68)) * KD(kTwentieth));
+  ctx.fpscr.disableFlushMode();
+  G1_STF(self + 192456u, REX_FMULS_L(double(float(ctx.f1.f64)), level_b));
+  G1_POW10(double(REX_LOAD_D_F32(par, 68)) * KD(kTwentieth));
+  ctx.fpscr.disableFlushMode();
+  G1_STF(self + 237668u, REX_FMULS_L(double(float(ctx.f1.f64)), tone_a8));
+  G1_POW10(double(REX_LOAD_D_F32(par, 68)) * KD(kTwentieth));
+  ctx.fpscr.disableFlushMode();
+  G1_STF(self + 282884u, REX_FMULS_L(double(float(ctx.f1.f64)), tone_b8));
+  G1_POW10(double(REX_LOAD_D_F32(par, 64)) * KD(kTwentieth));
+  ctx.fpscr.disableFlushMode();
+  const double out_diffuse = REX_FMULS_L(diffuse_b, KS(kThreeFifths));
+  G1_STF(self + 96u, double(float(ctx.f1.f64)));
+  const double out_diffuse_back = Neg(out_diffuse);
+  G1_STF(self + 299320u, out_diffuse);
+  G1_STF(self + 299316u, out_diffuse_back);
+  G1_STF(self + 301392u, out_diffuse);
+  G1_STF(self + 301388u, out_diffuse_back);
+  G1_STF(self + 303464u, out_diffuse);
+  G1_STF(self + 303460u, out_diffuse_back);
+  G1_STF(self + 305536u, out_diffuse);
+  G1_STF(self + 305532u, out_diffuse_back);
+
+  // the two shelving filters: each of three settings, then the design
+  for (const u32 filter : {131240u, 131272u}) {
+    for (const u32 field : {4u, 8u, 12u}) {
+      G1_ST(StW(s, base, self + filter + field, QuietBits(LdW(base, par + 48u + field))));
+      ctx.r3.u64 = self64 + filter;
+      G1_CALL(C::sub_82915B90(ctx, base, s));
+    }
+  }
+
+  // the rear delay, as the pre-delay
+  const u32 rear_ms = LdW(base, par + 48u);
+  u32 rear = 1u;
+  if (rear_ms != 0) {
+    ctx.fpscr.disableFlushMode();
+    const double rate_now = double(REX_LOAD_D_F32(self, 88));
+    rear = u32(Whole(REX_FMULS(REX_FMULS(Count(rear_ms), rate_now), SingleValue(QuietBits(LdW(base, kMilli))))));
+  }
+  for (const u32 line : {self + 307600u, self + 308656u}) {
+    const u32 reading = LdW(base, line + 12u), writing = LdW(base, line + 8u);
+    G1_ST(StW(s, base, line + 16u, rear));
+    if (reading == writing) {
+      G1_ST(StW(s, base, line + 8u, rear));
+      G1_ST(StW(s, base, line + 4u, QuietBits(LdW(base, kOne))));
+    }
+  }
+  G1_LEAVE();
+  return true;
+}
+}
+#undef G1_FF60
+#undef G1_POW10
+
+// sub_8290E360: a read-out of the reverb object (this, what r4, out r6), under the spin lock.
+//   what 2: *out = the room's level, the float at this + this[16][4] + 108, as it is shown (times 100, then times 0.01).
+//   what 3: *out = the share of the processor the effect used since the last call: the time counter at this+309920 over the time
+//           now (sub_826A50A8 into the frame), over the block counter at this+309928 times the block's length (1 / 187.5 s). Both
+//           counters are cleared.
+//   Anything else: E_INVALIDARG. Returns 0 otherwise.
+namespace n_8290E360 {
+
+#if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_8290E360)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u32 self = ctx.r3.u32, out = ctx.r6.u32;
+  const u32 what = ctx.r4.u32 & 0xFFu;
+  G1_ENTER(176);
+  u32 depth = 0;
+  u64 irql = 0;
+  if (what == 2u) {
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, irql));
+    ctx.fpscr.disableFlushMode();
+    const u32 room = LdW(base, LdW(base, self + 16u) + 4u) + self;
+    const double percent = REX_FMULS(double(REX_LOAD_D_F32(room, 108)), SingleValue(REX_RO_U32(0x8218CE54, 0x42C80000)));
+    G1_ST(SpinLeaveHeld<C>(ctx, base, s, depth, irql));
+    ctx.fpscr.disableFlushMode();
+    G1_STF(out, REX_FMULS_L(percent, SingleValue(REX_RO_U32(0x82258A4C, 0x3C23D70A))));
+  } else if (what == 3u) {
+    const u32 used_time = self + 309920u, block_count = self + 309928u;
+    ctx.r3.s64 = i64(sp1) + 80;
+    G1_CALL(C::__imp__sub_826A50A8(ctx, base, s));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, irql));
+    const double now = double(i64(LdD(base, sp1 + 80u)));
+    const double used = double(i64(LdD(base, used_time)));
+    const double blocks = double(i64(LdD(base, block_count)));
+    ctx.fpscr.disableFlushMode();
+    const double share = used / now;
+    const double span = blocks * DoubleValue(REX_RO_U64(0x82245388, 0x3F75D867C3ECE2A5ull));
+    G1_STF(out, REX_FDIVS_L(share, span));
+    G1_ST(StD(s, base, used_time, 0));
+    G1_ST(StD(s, base, block_count, 0));
+    depth = LdW(base, kLock + 4u);
+    G1_ST(SpinLeave<C>(ctx, base, s, depth, false));
+  } else {
+    ctx.r3.u64 = kEInvalidArg;
+    G1_LEAVE();
+    return true;
+  }
+  ctx.r3.u64 = 0;
+  G1_LEAVE();
+  return true;
+}
+}
+
+// sub_8290E588: a setting of the reverb object (this, what r4, r6 = a pointer to the value), handed over under the spin lock (taken
+// twice, as the original nests it) with a "changed" byte for the audio thread to pick up.
+//   what 0: the full parameter block: the 84-byte internal form is made in the frame (sub_82915B10 presets it) from the caller's
+//           record: a word, twelve bytes widened to words (byte 5 last), six floats as they are, the float at +40 times 100 and the
+//           one at +44 times 3.28 (metres to feet), copied to this+68; byte this[205] = 1.
+//   what 1: 48 bytes copied to this+152; byte this[206] = 1.
+//   what 2: one float times 100 to this[200]; byte this[204] = 1.
+//   Anything else: E_INVALIDARG. Returns 0 otherwise.
+namespace n_8290E588 {
+
+#if PGR4_SDK_AUDIO_G1_OFF || defined(PGR4_SDK_AUDIO_G1_OFF_8290E588)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64), value = ctx.r6.u32;
+  const u32 what = ctx.r4.u32 & 0xFFu;
+  G1_ENTER(240);
+  u32 depth = 0;
+  u64 unused = 0;
+  if (what == 0) {
+    const u32 record = sp1 + 80u;
+    ctx.r3.s64 = i64(record);
+    const u32 from = LdW(base, value);
+    G1_CALL(C::__imp__sub_82915B10(ctx, base, s));
+    G1_ST(StWs(s, base, record, LdW(base, from)));
+    G1_ST(StWs(s, base, record + 4u, LdB(base, from + 4u)));
+    for (u32 i = 0; i < 10u; ++i) G1_ST(StWs(s, base, record + 8u + 4u * i, LdB(base, from + 6u + i)));
+    G1_ST(StWs(s, base, record + 48u, LdB(base, from + 5u)));
+    for (u32 i = 0; i < 6u; ++i) G1_ST(StWs(s, base, record + 52u + 4u * i, QuietBits(LdW(base, from + 16u + 4u * i))));
+    ctx.fpscr.disableFlushMode();
+    G1_STFS(record + 76u, REX_FMULS(double(REX_LOAD_D_F32(from, 40)), SingleValue(REX_RO_U32(0x8218CE54, 0x42C80000))));
+    G1_STFS(record + 80u, REX_FMULS(double(REX_LOAD_D_F32(from, 44)), SingleValue(REX_RO_U32(0x82245390, 0x4051F948))));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    ctx.r3.u64 = self64 + 68u;
+    ctx.r4.s64 = i64(record);
+    ctx.r5.s64 = 84;
+    G1_MEMCPY_CONST(84, C::sub_828D7DB0(ctx, base, s));
+    G1_ST(StB(s, base, self + 205u, 1));
+  } else if (what == 1u) {
+    const u32 from = LdW(base, value);
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    ctx.r3.u64 = self64 + 152u;
+    ctx.r5.s64 = 48;
+    ctx.r4.u64 = from;
+    G1_MEMCPY_CONST(48, C::sub_828D7DB0(ctx, base, s));
+    G1_ST(StB(s, base, self + 206u, 1));
+  } else if (what == 2u) {
+    ctx.fpscr.disableFlushMode();
+    const double level = double(REX_LOAD_D_F32(value, 0));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G1_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    ctx.fpscr.disableFlushMode();
+    G1_STF(self + 200u, REX_FMULS_L(level, SingleValue(REX_RO_U32(0x8218CE54, 0x42C80000))));
+    G1_ST(StB(s, base, self + 204u, 1));
+  } else {
+    ctx.r3.u64 = kEInvalidArg;
+    G1_LEAVE();
+    return true;
+  }
+  depth = LdW(base, kLock + 4u);
+  G1_ST(SpinLeave<C>(ctx, base, s, depth, true));
+  G1_ST(SpinLeave<C>(ctx, base, s, depth, false));
+  ctx.r3.u64 = 0;
+  G1_LEAVE();
+  return true;
+}
+}
+
+// sub_82912A88 (the mixer's block routine) has its native in fast/pgr4_fast_router.h (n_82912A88_v2); where that one declines, the
+// recompiled code runs.
 
 }  // namespace pgr4_sdk_audio_g1
 
@@ -4430,6 +5079,5 @@ namespace n_82915B90 = pgr4_sdk_audio_g1::n_82915B90;
 namespace n_82915FF0 = pgr4_sdk_audio_g1::n_82915FF0;
 namespace n_8290E360 = pgr4_sdk_audio_g1::n_8290E360;
 namespace n_8290E588 = pgr4_sdk_audio_g1::n_8290E588;
-namespace n_82912A88 = pgr4_sdk_audio_g1::n_82912A88;
 
 }  // namespace banjo::hand

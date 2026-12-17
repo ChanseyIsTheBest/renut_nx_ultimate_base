@@ -1,6 +1,6 @@
 // Project Gotham Racing 4 (XDK 2.0.6132, title 4D5307F9) - hand-written natives of the statically linked C runtime's
 // DOUBLE-PRECISION MATH routines (asin / acos kernel, asin, atan, atan2, sin, cos, tan, the integer classifier pow uses,
-// log, log10, exp, fmod, pow with its infinity-case helper) and the helpers around them.
+// log, exp, fmod, acos) and the helpers around them.
 //
 // Form: the same as Katamari's katamari_sdk_math_natives.h and PGR3's pgr3_sdk_math_natives.h (namespace
 // banjo::hand::n_<ADDR>, template <class S> bool Native(PPCContext&, uint8_t*, S&)); false declines (nothing written yet,
@@ -8,7 +8,7 @@
 // and the recompiled copy runs. Eleven of them (sin, cos, tan, asin, the asin / acos kernel, atan, atan2, the classifier,
 // log, exp, fmod) have the instruction words of Katamari's natives with other table addresses: they are Katamari's code
 // with this game's tables and register images, every one re-read from this game's image and tested against this game's
-// generated code (notes.md). pow, its infinity helper and log10 were written from this game's code.
+// generated code (notes.md).
 //
 // How to put it in: include after banjo_hand_natives.h. Nothing here needs another file: Raw, Card and PhysOff come from
 // cpu/banjo_hot_common.h. PGR4M_ON(key) is the kill switch (default on); the integrator defines it before the include,
@@ -46,7 +46,6 @@
 #endif
 
 namespace banjo::hand {
-
 namespace pgr4m {
 
 enum Key : uint32_t { kAsin, kAtan, kAtan2, kSin, kCos, kTan, kFpclass, kLog, kExp, kFmod, kPow, kPowInf, kLog10, kSinh, kCosh, kTanh, kModf, kAcos };
@@ -979,6 +978,7 @@ template <class S>
 }
 }  // namespace n_828D9B58
 
+
 // ---------------------------------------------------------------------------------------------------------------------
 // sub_828DAC10 - fmod(x = f1, y = f2): integer arithmetic only (no floating-point operation; NaN results are the constant
 // word at 0x82A7EFD8, not computed, so nothing is declined for them). x infinite or NaN: the indefinite NaN; y infinite:
@@ -1107,79 +1107,10 @@ done:
 }
 }  // namespace n_828DAC10
 
-// (a helper made from the game's own code: left out)
+// pow (sub_828D92F0) has its native in fast/pgr4_fast_crt.h. Its special-value helper (sub_828D9168), log10 (sub_828DB948), sinh, cosh,
+// tanh and modf (sub_828E0168 / 828E03D0 / 828E0598 / 828E0698) have none: they are short wrappers that run seldom or never, and the
+// kernels they call (log, exp) have their natives above.
 
-// ---------------------------------------------------------------------------------------------------------------------
-// sub_828D92F0 - pow(x = f1, y = f2). Callers: 91. Declines: a NaN x or y, a NaN anywhere in the registers it would write
-// other than the image's indefinite NaN, a stack straddle. Everything else (zeros, infinities, negative bases, integer
-// exponents, overflow and underflow) is the original's own code path: it calls no error reporter.
-namespace n_828D92F0 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kPow)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64) || IsNan(ctx.f2.f64)) [[unlikely]] return false;
-  return cv::Run<cv::f_828D92F0>(ctx, base, s);
-}
-}  // namespace n_828D92F0
-
-// sub_828D9168 - pow's special-value case (an infinity or NaN exponent field in x or y): f1 = x, f2 = y, r5 = where the
-// result double is stored; returns r3 = 1 when it handled a signed-infinity y. Called from pow only (1 caller).
-namespace n_828D9168 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kPowInf)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64) || IsNan(ctx.f2.f64)) [[unlikely]] return false;
-  return cv::Run<cv::f_828D9168>(ctx, base, s);
-}
-}  // namespace n_828D9168
-
-// sub_828DB948 - log10(x) = log(x) * log10(e) (the table word 0x82242840). Callers: 10. Declines a NaN x, a NaN result.
-namespace n_828DB948 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kLog10)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64)) [[unlikely]] return false;
-  return cv::Run<cv::f_828DB948>(ctx, base, s);
-}
-}  // namespace n_828DB948
-
-// The matherr-style wrappers (floating-point control helper sub_828E6630 first and last, error reporters sub_828E6368 /
-// sub_828E6470 for the special cases). The reporters are not converted: a call that reaches one declines (m.bad), so does
-// a rounding mode other than nearest (as in the PGR3 natives, `loadFromHost() == 0` first: then the helper's two
-// storeFromGuest calls change nothing).
-// sub_828E0168 - sinh(x). 1 caller (sub_82516B58, itself reached through a table).
-namespace n_828E0168 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kSinh)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64) || ctx.fpscr.loadFromHost() != 0) [[unlikely]] return false;
-  return cv::Run<cv::f_828E0168>(ctx, base, s);
-}
-}  // namespace n_828E0168
-// sub_828E03D0 - cosh(x). 1 caller (sub_82516BD8).
-namespace n_828E03D0 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kCosh)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64) || ctx.fpscr.loadFromHost() != 0) [[unlikely]] return false;
-  return cv::Run<cv::f_828E03D0>(ctx, base, s);
-}
-}  // namespace n_828E03D0
-// sub_828E0598 - tanh(x). 1 caller (sub_82516C58). No wrapper: it calls exp (sub_828D9B58) only.
-namespace n_828E0598 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kTanh)) [[unlikely]] return false;
-  if (IsNan(ctx.f1.f64)) [[unlikely]] return false;
-  return cv::Run<cv::f_828E0598>(ctx, base, s);
-}
-}  // namespace n_828E0598
 // sub_828D8F60 - acos(x): `li r4,1; b sub_828D8DA0`. 19 callers. Declines what the kernel declines (a NaN x, |x| > 1: the NaN result).
 namespace n_828D8F60 {
 template <class S>
@@ -1195,18 +1126,5 @@ template <class S>
   return true;
 }
 }  // namespace n_828D8F60
-// sub_828E0698 - modf(x = f1, double* ip = r4): returns the fraction in f1 and stores the integral part at *ip. 1 caller
-// (sub_82516E98). The store through r4 is kept aside and made at the end.
-namespace n_828E0698 {
-template <class S>
-[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
-  using namespace pgr4m;
-  if (!PGR4M_ON(kModf)) [[unlikely]] return false;
-  // An infinity (like a NaN) reaches the reporter, whose call restores the rounding mode that the second helper call changed:
-  // declined up front, before any of the helper calls.
-  if (IsNan(ctx.f1.f64) || (B(ctx.f1.f64) & 0x7FF0000000000000ull) == 0x7FF0000000000000ull || ctx.fpscr.loadFromHost() != 0) [[unlikely]] return false;
-  return cv::Run<cv::f_828E0698>(ctx, base, s);
-}
-}  // namespace n_828E0698
 
 }  // namespace banjo::hand

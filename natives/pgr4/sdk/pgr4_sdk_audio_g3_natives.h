@@ -88,6 +88,7 @@ template <class S> [[gnu::always_inline]] inline bool StDs(S& s, u8* base, u32 a
 
 #define G3_ST(call) do { if (!(call)) [[unlikely]] return true; } while (0)
 
+
 // rlwinm-style helpers (IBM bit numbering: bit 0 is the most significant of 32)
 [[gnu::always_inline]] constexpr u32 Rotl(u32 x, unsigned n) { n &= 31u; return n ? (x << n) | (x >> (32u - n)) : x; }
 [[gnu::always_inline]] constexpr u32 MaskBits(unsigned mb, unsigned me) {  // mb <= me (no wrap)
@@ -195,6 +196,7 @@ template <class C, class S>
   u32 depth = 0; u64 raised = 0; \
   if (!LockEnter<C>(ctx, base, s, depth, raised) || s.Stopped()) [[unlikely]] return true
 #define G3_LEAVE_LOCK() if (!LockLeave<C>(ctx, base, s) || s.Stopped()) [[unlikely]] return true
+
 
 // The spin lock enter / leave as the original inlines them: leaves the depth in `depth`. The lock's byte at +12 is read again at the release.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3333,37 +3335,586 @@ template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* b
 }
 }
 // ---------------------------------------------------------------------------------------------------------------------
-// Functions with float / vector math ported statement by statement from the recompiled code (the generated statements with the frame,
-// link register and card-run bookkeeping dropped, stores through the guard, calls through C::).
+// The longer methods: the entry table's growth, the voice record builders, the source's step, the trace callback, and the
+// state changes made under the library's spin lock. Each is written from what the function does (2026-12-17): the fields
+// it reads, the calls it makes and the order of its loads and stores. A load is repeated where the original reads a word
+// again after a store or a call, because a callee or another thread may have changed it.
 // ---------------------------------------------------------------------------------------------------------------------
-#define G3_STORE_D_F32ANYC(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32ANY(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G3_STORE_D_F32ANYN(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32ANY(a_, 0, v); } while (0)
-#define G3_STORE_D_F32BEC(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G3_STORE_F32ANYC(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32ANY(a_, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G3_STORE_F32ANYN(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32ANY(a_, v); } while (0)
-#define G3_STORE_F32BEC(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32BE(a_, v); ::banjo::hot::Card(base, a_, 1); } while (0)
-#define G3_STORE_F32BEN(x, v) do { const u32 a_ = u32(x); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_F32BE(a_, v); } while (0)
-#define G3_STORE_D_F32BEN(r, d, v) do { const u32 a_ = u32(r) + u32(d); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); } while (0)
+constexpr u32 kEngine = 0x82CAD284u;    // the word that holds the engine object
+// stfs of a computed single to a heap object: recorded, stored big-endian, the card marked (the generated code's REX_STORE_D_F32BE_C)
+#define G3_STF(a, v) do { const u32 a_ = u32(a); if (!s.Note(a_, 4)) [[unlikely]] return true; REX_STORE_D_F32BE(a_, 0, v); ::banjo::hot::Card(base, a_, 1); } while (0)
 
-// n_8291E3D8: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// The spin lock at kLock: +4 the nesting depth, +8 the owning thread (r13), +12 the IRQL to go back to.
+// SpinEnter: KeRaiseIrqlToDpcLevel; unless this thread owns the lock already: KeAcquireSpinLockAtRaisedIrql, the owner and the IRQL byte
+// stored, the depth read again; then depth + 1 stored. `depth` is the stored depth. `irql` is the level a release that follows at once
+// lowers to without reading the byte again: the raise's result when the lock was taken here, else the stored byte.
+// These helpers return false when the guard's logged run has ended (the native then returns true at once).
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinEnter(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, u64& irql) {
+  G3_CALL_B(C::__imp__KeRaiseIrqlToDpcLevel(ctx, base, s));
+  const u64 raised = ctx.r3.u64;
+  const u32 me = ctx.r13.u32;
+  u32 d = LdW(base, kLock + 4u);
+  if (d != 0 && me == LdW(base, kLock + 8u)) {
+    irql = LdB(base, kLock + 12u);
+  } else {
+    ctx.r3.u64 = SX(kLock);
+    G3_CALL_B(C::__imp__KeAcquireSpinLockAtRaisedIrql(ctx, base, s));
+    if (!StW(s, base, kLock + 8u, me)) return false;
+    if (!StB(s, base, kLock + 12u, u32(raised))) return false;
+    d = LdW(base, kLock + 4u);
+    irql = raised;
+  }
+  d += 1u;
+  if (!StW(s, base, kLock + 4u, d)) return false;
+  depth = d;
+  return true;
+}
+// The release at depth zero: the IRQL byte and the owner cleared, KeReleaseSpinLockFromRaisedIrql, KfLowerIrql(irql).
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinRelease(PPCContext& __restrict ctx, u8* base, S& s, u64 irql) {
+  ctx.r3.u64 = SX(kLock);
+  if (!StB(s, base, kLock + 12u, 0)) return false;
+  if (!StW(s, base, kLock + 8u, 0)) return false;
+  G3_CALL_B(C::__imp__KeReleaseSpinLockFromRaisedIrql(ctx, base, s));
+  ctx.r3.u64 = irql;
+  G3_CALL_B(C::__imp__KfLowerIrql(ctx, base, s));
+  return true;
+}
+// Leave with the depth and the owner the original has in hand at that point (`depth` becomes what its register holds afterwards): nothing
+// at depth zero or when another thread owns the lock; else depth - 1 stored and, at zero, the release with the IRQL byte read now.
+// `reread`: the original reads the depth word again after a release.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveWith(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, u32 owner, bool reread) {
+  if (depth == 0 || ctx.r13.u32 != owner) return true;
+  depth -= 1u;
+  if (!StW(s, base, kLock + 4u, depth)) return false;
+  if (depth != 0) return true;
+  const u64 irql = LdB(base, kLock + 12u);
+  if (!SpinRelease<C>(ctx, base, s, irql)) return false;
+  if (reread) depth = LdW(base, kLock + 4u);
+  return true;
+}
+// The usual leave: the owner word is read now.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeave(PPCContext& __restrict ctx, u8* base, S& s, u32& depth, bool reread) {
+  return SpinLeaveWith<C>(ctx, base, s, depth, LdW(base, kLock + 8u), reread);
+}
+// The leave right after an enter, nothing in between: the depth, the owner (this thread) and the IRQL are still in registers.
+template <class C, class S>
+[[gnu::always_inline]] inline bool SpinLeaveHeld(PPCContext& __restrict ctx, u8* base, S& s, u32 depth, u64 irql) {
+  if (depth == 0) return true;
+  depth -= 1u;
+  if (!StW(s, base, kLock + 4u, depth)) return false;
+  if (depth != 0) return true;
+  return SpinRelease<C>(ctx, base, s, irql);
+}
 
-// n_8291EBC0: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_8291E3D8: AddEntries(this, list r4). The table at this+20 has this[16] slots of two words; a slot with both words zero is free.
+// The list (count byte at +0, 12-byte records at the pointer +4) is put into free slots in table order: the record's words 4 and 8 go
+// into the slot and the record's first byte becomes the slot's index + 128. Records that found no free slot make the table grow by their
+// number (128 slots at most, else out of memory): a new block from sub_82915AF0 (pool 0x82CAD22C, tag 0x61820004), the old slots copied,
+// the old block freed by sub_82915B00, and the rest of the records placed in the new slots at the end. Returns 0.
+namespace n_8291E3D8 {
 
-// n_8291ECD8: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291E3D8)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u32 self = ctx.r3.u32, list = ctx.r4.u32;
+  G3_ENTER(144);
+  u32 placed = 0;
+  if (LdB(base, list) != 0) {
+    u32 slot = 0, record_offset = 0;
+    for (;;) {
+      slot = slot == 0 ? LdW(base, self + 20u) : slot + 8u;     // the first search starts at the table, a later one behind the slot just filled
+      const u32 count = LdW(base, self + 16u);
+      const u32 table = LdW(base, self + 20u);
+      bool free_slot = false;
+      for (u32 end = (count << 3) + table; slot < end; end = (LdW(base, self + 16u) << 3) + LdW(base, self + 20u)) {
+        if (LdW(base, slot + 4u) == 0 && LdW(base, slot) == 0) { free_slot = true; break; }
+        slot += 8u;
+      }
+      if (!free_slot) break;
+      const u32 record = LdW(base, list + 4u) + record_offset;
+      placed += 1u;
+      record_offset += 12u;
+      const u32 first = LdW(base, record + 4u);
+      G3_ST(StB(s, base, record, u32(s32(slot - table) >> 3) + 128u));
+      G3_ST(StW(s, base, slot, first));
+      G3_ST(StW(s, base, slot + 4u, LdW(base, record + 8u)));
+      if (!(placed < LdB(base, list))) break;
+    }
+  }
+  const u32 extra = LdB(base, list) - placed;
+  if (extra == 0) { ctx.r3.u64 = 0; G3_LEAVE(); return true; }
+  const u32 total = LdW(base, self + 16u) + extra;
+  if (total > 128u) { ctx.r3.u64 = kEOutOfMemory; G3_LEAVE(); return true; }
+  ctx.r5.u64 = kTag4;
+  ctx.r4.u64 = u32(total << 3);
+  ctx.r3.u64 = SX(kPool);
+  G3_CALL(C::__imp__sub_82915AF0(ctx, base, s));
+  const u64 grown = ctx.r3.u64;
+  if (u32(grown) == 0) { ctx.r3.u64 = kEOutOfMemory; G3_LEAVE(); return true; }
+  const u32 old_count = LdW(base, self + 16u);
+  if (old_count != 0) {
+    ctx.r5.u64 = u32(old_count << 3);
+    ctx.r4.u64 = LdW(base, self + 20u);
+    ctx.r3.u64 = grown;
+    G3_CALL(C::sub_828D7DB0(ctx, base, s));
+    ctx.r4.u64 = LdW(base, self + 20u);
+    if (ctx.r4.u32 != 0) {
+      ctx.r5.u64 = kTag4;
+      REX_DEAD_DEF(r3, ctx.r3.u64 = SX(kPool));
+      G3_CALL(C::__imp__sub_82915B00(ctx, base, s));
+      G3_ST(StW(s, base, self + 20u, 0));
+    }
+  }
+  const u32 count = LdW(base, self + 16u);
+  G3_ST(StW(s, base, self + 20u, u32(grown)));
+  G3_ST(StW(s, base, self + 16u, count + extra));
+  u32 record_offset = placed * 12u;
+  u32 i = 0;
+  do {
+    const u32 slot = ((LdW(base, self + 16u) - extra + i) << 3) + u32(grown);
+    const u32 table = LdW(base, self + 20u);
+    const u32 record = LdW(base, list + 4u) + record_offset;
+    i += 1u;
+    record_offset += 12u;
+    const u32 first = LdW(base, record + 4u);
+    G3_ST(StB(s, base, record, u32(s32(slot - table) >> 3) + 128u));
+    G3_ST(StW(s, base, slot, first));
+    G3_ST(StW(s, base, slot + 4u, LdW(base, record + 8u)));
+  } while (i < extra);
+  ctx.r3.u64 = 0;
+  G3_LEAVE();
+  return true;
+}
+}
 
-// n_8291EF58: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_8291EBC0: SetGain(this): f1 = the float at this+140 times a scale: for a kind byte this[144] below 2 the float word 33 + kind of the
+// engine, else the constant 1.0 at 0x82258A24. Ends in a jump to slot 22 (offset 88) of the object at this+76, which gets the product.
+namespace n_8291EBC0 {
 
-// n_8291FD90: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291EBC0)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u32 self = ctx.r3.u32;
+  const u32 kind = LdB(base, self + 144u);
+  ctx.fpscr.disableFlushMode();
+  double scale;
+  if (kind < 2u) {
+    scale = double(REX_LOAD_F32(((kind + 33u) << 2) + LdW(base, kEngine)));
+  } else {
+    scale = double(std::bit_cast<float>(u32(REX_RO_U32(0x82258A24, 0x3F800000))));
+  }
+  const u32 target = LdW(base, self + 76u);
+  ctx.f1.f64 = REX_FMULS(double(REX_LOAD_D_F32(self, 140)), scale);
+  ctx.r3.u64 = target;
+  const u32 fn = LdW(base, LdW(base, target) + 88u);
+  G3_VCALL(fn);
+  return true;
+}
+}
 
-// n_82920F50: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_8291ECD8: SizeOf(this, out r4): the format record of this voice (sub_8291EC10 into the frame) gives two sizes (sub_82931258); a
+// second record of ten doublewords is filled from this (word 88, the first 56 bytes, the float at +60, bytes 59 and 64, words 80 and 84)
+// and given to sub_8291E270 with the object at engine[60]; *out = the sum of the two sizes. Returns 0, also when a callee fails (then
+// *out is not written).
+namespace n_8291ECD8 {
 
-// n_8291F038: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291ECD8)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64), out = ctx.r4.u32;
+  G3_ENTER(240);
+  const u32 format = sp1 + 96u, sizes = sp1 + 80u, record = sp1 + 128u;
+  const u32 owner = LdW(base, LdW(base, kEngine) + 60u);
+  ctx.r4.s64 = i64(format);
+  G3_CALL(C::sub_8291EC10(ctx, base, s));
+  ctx.r4.s64 = i64(sizes);
+  ctx.r3.s64 = i64(format);
+  G3_CALL(C::sub_82931258(ctx, base, s));
+  if (ctx.r3.s32 < 0) { ctx.r3.u64 = 0; G3_LEAVE(); return true; }
+  for (u32 i = 0; i < 10; ++i) G3_ST(StDs(s, base, record + 8u * i, 0));
+  const u32 word88 = LdW(base, self + 88u);
+  G3_ST(StBs(s, base, record, 0));
+  G3_ST(StWs(s, base, record + 4u, word88));
+  ctx.r3.s64 = i64(record) + 8;
+  ctx.r5.s64 = 56;
+  ctx.r4.u64 = self64;
+  G3_MEMCPY_CONST(56, C::sub_828D7DB0(ctx, base, s));
+  const u32 byte59 = LdB(base, self + 59u);
+  ctx.r5.s64 = i64(sizes) + 4;
+  ctx.r4.s64 = i64(record);
+  const u32 gain_bits = LdW(base, self + 60u);
+  ctx.r3.u64 = owner;
+  G3_ST(StWs(s, base, record + 64u, QuietBits(gain_bits)));
+  G3_ST(StBs(s, base, record + 68u, byte59));
+  G3_ST(StBs(s, base, record + 69u, LdB(base, self + 64u)));
+  G3_ST(StWs(s, base, record + 72u, LdW(base, self + 80u)));
+  G3_ST(StWs(s, base, record + 76u, LdW(base, self + 84u)));
+  G3_CALL(C::sub_8291E270(ctx, base, s));
+  const bool failed = ctx.r3.s32 < 0;
+  ctx.r3.u64 = 0;
+  if (!failed) G3_ST(StW(s, base, out, LdW(base, sizes + 4u) + LdW(base, sizes)));
+  G3_LEAVE();
+  return true;
+}
+}
 
-// n_8291F3E0: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_8291EF58: Init(this, description r4): this+84 takes a 56-byte copy of the description and this[144] its byte 56; the description's
+// format record (sub_8291EC10 into the frame) is handed to sub_82931310(this, record); when that does not fail, the same ten-doubleword
+// record as in SizeOf is filled from the description and given to sub_82931D98(this, this+76, record, 255), whose result is returned.
+namespace n_8291EF58 {
 
-// n_829321C8: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291EF58)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64, desc64 = ctx.r4.u64;
+  const u32 self = u32(self64), desc = u32(desc64);
+  G3_ENTER(224);
+  const u32 format = sp1 + 80u, record = sp1 + 112u;
+  ctx.r5.s64 = 56;
+  ctx.r3.u64 = self64 + 84u;
+  G3_MEMCPY_CONST(56, C::sub_828D7DB0(ctx, base, s));
+  const u32 byte56 = LdB(base, desc + 56u);
+  ctx.r4.s64 = i64(format);
+  ctx.r3.u64 = desc64;
+  G3_ST(StB(s, base, self + 144u, byte56));
+  G3_CALL(C::sub_8291EC10(ctx, base, s));
+  ctx.r4.s64 = i64(format);
+  ctx.r3.u64 = self64;
+  G3_CALL(C::sub_82931310(ctx, base, s));
+  if (ctx.r3.s32 >= 0) {
+    for (u32 i = 0; i < 10; ++i) G3_ST(StDs(s, base, record + 8u * i, 0));
+    const u32 word88 = LdW(base, desc + 88u);
+    G3_ST(StBs(s, base, record, 0));
+    G3_ST(StWs(s, base, record + 4u, word88));
+    ctx.r3.s64 = i64(record) + 8;
+    ctx.r5.s64 = 56;
+    ctx.r4.u64 = desc64;
+    G3_MEMCPY_CONST(56, C::sub_828D7DB0(ctx, base, s));
+    const u32 byte59 = LdB(base, desc + 59u);
+    ctx.r6.s64 = 255;
+    ctx.r5.s64 = i64(record);
+    const u32 gain_bits = LdW(base, desc + 60u);
+    ctx.r4.u64 = self64 + 76u;
+    G3_ST(StWs(s, base, record + 64u, QuietBits(gain_bits)));
+    ctx.r3.u64 = self64;
+    G3_ST(StBs(s, base, record + 68u, byte59));
+    G3_ST(StBs(s, base, record + 69u, LdB(base, desc + 64u)));
+    G3_ST(StWs(s, base, record + 72u, LdW(base, desc + 80u)));
+    G3_ST(StWs(s, base, record + 76u, LdW(base, desc + 84u)));
+    G3_CALL(C::__imp__sub_82931D98(ctx, base, s));
+  }
+  G3_LEAVE();
+  return true;
+}
+}
 
-// n_829323E0: left out, its code is the game's own (recompiled) with edits; natives.csv says what it does.
+// sub_8291FD90: the trace callback (id r3, index r4). Seven counters sit at 0x82CAD2A4 with an enable byte each at +28. Id 16 / 17 clears /
+// sets the enable byte `index`; id 255 reports every enabled counter: sub_8290D860(0x40000 | number, the counter as a single). Other ids
+// do nothing.
+namespace n_8291FD90 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291FD90)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  constexpr u32 kCounters = 0x82CAD2A4u, kEnabled = kCounters + 28u;
+  const u32 id = ctx.r3.u32;
+  G3_ENTER(128);
+  if (id == 16u || id == 17u) {
+    G3_ST(StB(s, base, kEnabled + ctx.r4.u32, id == 17u ? 1u : 0u));
+  } else if (id == 255u) {
+    for (u32 i = 0; i < 7u; ++i) {
+      if (LdB(base, kEnabled + i) == 0) continue;
+      const s32 count = s32(LdW(base, kCounters + 4u * i));
+      ctx.r3.u64 = i | 0x40000u;
+      ctx.f1.f64 = rex::ppc::RoundToSingleAnyMode(double(i64(count)));
+      G3_CALL(C::__imp__sub_8290D860(ctx, base, s));
+    }
+  }
+  G3_LEAVE();
+  return true;
+}
+}
+
+// sub_82920F50: the source's step (this). Nothing to do (returns 0) when the position this[8] has reached the frame count this[4] or the
+// output count this[28] its limit this[24]. A pending change (this[80] not zero) with either of its low two bits set works out the rate
+// ratio this[44] = this[16] / this[32] as singles and picks the conversion routine this[76] from the table at 0x82247A10, indexed by
+// [routine][channels this[12]][sample width]: routine 3 for any ratio, 4 for equal rates and 5 for an output rate of twice the input
+// (the last two only with bit 0 of this[84]; bit 7 of this[84] selects routines 0 to 2 in their place); width 1, 2, 3, 4 for the
+// format bytes 1, 2, 4, 6 at this[13], else 0. The pending word is cleared, the routine called, and the frames consumed returned.
+namespace n_82920F50 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_82920F50)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  constexpr u32 kRoutines = 0x82247A10u;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64);
+  G3_ENTER(128);
+  const u32 position = LdW(base, self + 8u);
+  if (!(position < LdW(base, self + 4u)) || !(LdW(base, self + 28u) < LdW(base, self + 24u))) {
+    ctx.r3.u64 = 0;
+    G3_LEAVE();
+    return true;
+  }
+  const u32 pending = LdW(base, self + 80u);
+  if (pending != 0) {
+    if ((pending & 3u) != 0) {
+      const u32 out_rate = LdW(base, self + 32u);
+      const u32 in_rate = LdW(base, self + 16u);
+      const u32 flags = LdW(base, self + 84u);
+      ctx.fpscr.disableFlushMode();
+      const double in_single = double(float(double(i64(in_rate))));
+      const double out_single = double(float(double(i64(out_rate))));
+      const double ratio = REX_FDIVS(in_single, out_single);
+      G3_STF(self + 44u, ratio);
+      u32 routine = 3u;
+      if ((flags & 1u) != 0) {
+        if (LdW(base, self + 16u) == out_rate) routine = 4u;
+        else if (u32(LdW(base, self + 16u) << 1) == out_rate) routine = 5u;
+      }
+      if ((flags & 0x80u) != 0) routine -= 3u;
+      const u32 format = LdB(base, self + 13u), channels = LdB(base, self + 12u);
+      const u32 width = (format == 1u || format == 2u || format == 4u || format == 6u) ? (format >> 1) + 1u : 0u;
+      const u32 entry = ((routine * 5u + channels) * 5u + width) << 2;
+      G3_ST(StW(s, base, self + 76u, LdW(base, kRoutines + entry)));
+    }
+    G3_ST(StW(s, base, self + 80u, 0));
+  }
+  ctx.r3.u64 = self64;
+  { const u32 fn = LdW(base, self + 76u); G3_VCALL(fn); }
+  ctx.r3.u64 = u64(LdW(base, self + 8u)) - u64(position);
+  G3_LEAVE();
+  return true;
+}
+}
+
+// sub_8291F038: Stop(this), all of it under the spin lock. A voice that is not started (bit 6 of this[61] clear) returns E_ABORT. Else
+// sub_8291CDC8(engine, this), then the voice's list node (at this + engine[76]) is taken out of its list, then bit 6 is cleared; each of
+// the two steps takes the lock again on its own. Returns 0.
+namespace n_8291F038 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291F038)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64);
+  G3_ENTER(128);
+  u32 outer = 0;
+  u64 irql = 0, unused = 0;
+  G3_ST(SpinEnter<C>(ctx, base, s, outer, irql));
+  if ((LdB(base, self + 61u) & 0x40u) == 0) {
+    G3_ST(SpinLeaveHeld<C>(ctx, base, s, outer, irql));
+    ctx.r3.u64 = kEAbort;
+    G3_LEAVE();
+    return true;
+  }
+  ctx.r4.u64 = self64;
+  ctx.r3.u64 = LdW(base, kEngine);
+  G3_CALL(C::sub_8291CDC8(ctx, base, s));
+  const u32 engine = LdW(base, kEngine);
+  {
+    u32 depth = 0;
+    G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    const u32 node = LdW(base, engine + 76u) + self;
+    u32 owner = ctx.r13.u32;
+    if (LdW(base, node) != node) {
+      G3_ST(ListUnlink(s, base, node));
+      owner = LdW(base, kLock + 8u);
+      depth = LdW(base, kLock + 4u);
+    }
+    G3_ST(SpinLeaveWith<C>(ctx, base, s, depth, owner, false));
+  }
+  {
+    u32 depth = 0;
+    G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G3_ST(StB(s, base, self + 61u, LdB(base, self + 61u) & 191u));
+    depth = LdW(base, kLock + 4u);
+    G3_ST(SpinLeave<C>(ctx, base, s, depth, true));
+    outer = depth;
+  }
+  G3_ST(SpinLeave<C>(ctx, base, s, outer, false));
+  ctx.r3.u64 = 0;
+  G3_LEAVE();
+  return true;
+}
+}
+
+// sub_8291F3E0: Start(this), under the spin lock. Bit 0 of this[61] set: returns E_UNEXPECTED (0x8000FFFF). Already started (bit 6):
+// returns 0. Else bit 6 is set and the voice's list node (at this + engine[76]) is put at the end of the engine's list at engine+68, each
+// step taking the lock again on its own. Returns 0.
+namespace n_8291F3E0 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_8291F3E0)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  constexpr u64 kEUnexpected = 0xFFFFFFFF8000FFFFull;
+  const u32 self = ctx.r3.u32;
+  G3_ENTER(144);
+  u64 result = 0, unused = 0;
+  u32 outer = 0;
+  G3_ST(SpinEnter<C>(ctx, base, s, outer, unused));
+  const u32 state = LdB(base, self + 61u);
+  if ((state & 1u) != 0) {
+    result = kEUnexpected;
+  } else if ((state & 0x40u) == 0) {
+    {
+      u32 depth = 0;
+      G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+      G3_ST(StB(s, base, self + 61u, LdB(base, self + 61u) | 0x40u));
+      depth = LdW(base, kLock + 4u);
+      G3_ST(SpinLeave<C>(ctx, base, s, depth, false));
+    }
+    const u32 head = LdW(base, kEngine) + 68u;
+    {
+      u32 depth = 0;
+      G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+      G3_ST(ListAdd(s, base, head, LdW(base, head + 8u) + self));
+      depth = LdW(base, kLock + 4u);
+      G3_ST(SpinLeave<C>(ctx, base, s, depth, true));
+      outer = depth;
+    }
+  }
+  G3_ST(SpinLeave<C>(ctx, base, s, outer, false));
+  ctx.r3.u64 = result;
+  G3_LEAVE();
+  return true;
+}
+}
+
+// sub_829321C8: StopSource(this), between sub_827C7BC8(1) calls and under the spin lock. With bit 0 of this[61] set, bit 2 is cleared. Else
+// bits 0 and 6 are replaced by bit 0 set and the object's slot 19 (offset 76) is called. Each change takes the lock again. Returns 0.
+namespace n_829321C8 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_829321C8)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64);
+  G3_ENTER(128);
+  ctx.r3.s64 = 1;
+  G3_CALL(C::sub_827C7BC8(ctx, base, s));
+  u32 outer = 0, depth = 0;
+  u64 unused = 0;
+  G3_ST(SpinEnter<C>(ctx, base, s, outer, unused));
+  if ((LdB(base, self + 61u) & 1u) != 0) {
+    G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G3_ST(StB(s, base, self + 61u, LdB(base, self + 61u) & 251u));
+    depth = LdW(base, kLock + 4u);
+    G3_ST(SpinLeave<C>(ctx, base, s, depth, true));
+    outer = depth;
+  } else {
+    G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G3_ST(StB(s, base, self + 61u, (LdB(base, self + 61u) & 190u) | 1u));
+    depth = LdW(base, kLock + 4u);
+    G3_ST(SpinLeave<C>(ctx, base, s, depth, false));
+    ctx.r3.u64 = self64;
+    { const u32 fn = LdW(base, LdW(base, self) + 76u); G3_VCALL(fn); }
+    outer = LdW(base, kLock + 4u);
+  }
+  G3_ST(SpinLeave<C>(ctx, base, s, outer, false));
+  REX_DEAD_DEF(r3, ctx.r3.s64 = 1);
+  G3_CALL(C::sub_827C7BC8(ctx, base, s));
+  ctx.r3.u64 = 0;
+  G3_LEAVE();
+  return true;
+}
+}
+
+// sub_829323E0: SetState(this, r4), between sub_827C7BC8(2) calls and under the spin lock.
+//   r4 bit 0 set: sub_8291CDC8(engine, this); then, with bit 0 of this[61] set, bits 0, 2 and 6 are cleared and the object's slot 20
+//   (offset 80) is called.
+//   r4 bit 0 clear: with bit 0 of this[61] set, bit 2 is set and the half word this[62] is copied to this[64].
+// Each change of this[61] takes the lock again on its own. Returns 0.
+namespace n_829323E0 {
+
+#if PGR4_SDK_AUDIO_G3_OFF || defined(PGR4_SDK_AUDIO_G3_OFF_829323E0)
+inline constexpr bool kOff = true;
+#else
+inline constexpr bool kOff = false;
+#endif
+template <class C, class S> inline bool Native(PPCContext& __restrict ctx, u8* base, S& s) {
+  if (kOff) return false;
+  const u64 self64 = ctx.r3.u64;
+  const u32 self = u32(self64);
+  const bool with_engine = (ctx.r4.u32 & 1u) != 0;
+  G3_ENTER(128);
+  ctx.r3.s64 = 2;
+  G3_CALL(C::sub_827C7BC8(ctx, base, s));
+  u32 outer = 0, depth = 0;
+  u64 irql = 0, unused = 0;
+  G3_ST(SpinEnter<C>(ctx, base, s, outer, irql));
+  if (with_engine) {
+    ctx.r4.u64 = self64;
+    ctx.r3.u64 = LdW(base, kEngine);
+    G3_CALL(C::sub_8291CDC8(ctx, base, s));
+    if ((LdB(base, self + 61u) & 1u) != 0) {
+      G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+      G3_ST(StB(s, base, self + 61u, LdB(base, self + 61u) & 186u));
+      depth = LdW(base, kLock + 4u);
+      G3_ST(SpinLeave<C>(ctx, base, s, depth, false));
+      ctx.r3.u64 = self64;
+      { const u32 fn = LdW(base, LdW(base, self) + 80u); G3_VCALL(fn); }
+    }
+    outer = LdW(base, kLock + 4u);
+    G3_ST(SpinLeave<C>(ctx, base, s, outer, false));
+  } else if ((LdB(base, self + 61u) & 1u) == 0) {
+    G3_ST(SpinLeaveHeld<C>(ctx, base, s, outer, irql));
+  } else {
+    G3_ST(SpinEnter<C>(ctx, base, s, depth, unused));
+    G3_ST(StB(s, base, self + 61u, LdB(base, self + 61u) | 4u));
+    depth = LdW(base, kLock + 4u);
+    G3_ST(SpinLeave<C>(ctx, base, s, depth, true));
+    G3_ST(SpinLeave<C>(ctx, base, s, depth, false));
+    G3_ST(StH(s, base, self + 64u, LdH(base, self + 62u)));
+  }
+  REX_DEAD_DEF(r3, ctx.r3.s64 = 2);
+  G3_CALL(C::sub_827C7BC8(ctx, base, s));
+  ctx.r3.u64 = 0;
+  G3_LEAVE();
+  return true;
+}
+}
 
 }  // namespace pgr4_sdk_audio_g3
 
