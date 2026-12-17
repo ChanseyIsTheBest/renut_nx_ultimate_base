@@ -3136,3 +3136,9 @@ template <class S>
 }  // namespace n_82265C08
 
 }  // namespace banjo::hand
+
+// Port (2026-12-17, the user: "put PGR4's new library natives in Katamari"): the XDK library natives of Project Gotham Racing 4
+// (C runtime, XAudio, XAudio2 / XMA, Direct3D's XGraphics) for the functions that are the same instructions in this game,
+// ported by tools/port_natives.py (cpu/hot/sdk/katamari_sdk_natives.h; their lines are the end of hand.txt). Kill switch:
+// CMake RENUT_KATAMARI_SDK_NATIVES (ON); OFF leaves declining wrappers, so the recompiled originals run.
+#include "cpu/hot/sdk/katamari_sdk_natives.h"

@@ -1269,8 +1269,8 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   d into the index, so every access off one register shares the one add and carries d as its immediate; the same
   address as before, and port 891's 32-bit wrap for a negative d stays. Switch template only; it takes effect at a
   port's next code generation. A guest body built with devkitA64: the old split form 62 instructions, 891's 63, 891's
-  with this 62. Console (Beautiful Katamari, the old split form against 891's wrap with this): job pool -2.9 %, render
-  -1.5 %, main the same. `REX_ADDR_SHARED_OFF` (compile definition) gives 891's form.
+  with this 62. Console (Beautiful Katamari, ABBA against 891's form, four runs): main -1.2 %, job pool -0.8 %, render
+  +1.5 %, all threads the same. `REX_ADDR_SHARED_OFF` (compile definition) gives 891's form.
 - Port 905: LSFG's menu rows for its flow scale and the generated frame's size, handheld and TV apart (the user: "Give
   an option in the in-game menu to edit the LFSG flow scale, and the resolution of the generated frame for both
   handheld and docked invidually spereately"). "LSFG motion detail" sets `renut_lsfg_flow` (Full 1 / Half 2 / Quarter
@@ -1280,3 +1280,20 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   Console: the rows set through the pad, the generator made anew at 960x540 flow 1/2, the values saved and loaded
   again; Ryujinx byte checks at every size and flow, handheld and docked, none different. Menu text in twelve
   languages, not proof-read by native speakers.
+- Port 906: game-code batch 8's 27 universal codegen edits as one post-codegen step, `tools/codegen_batch8.py` (the last step that touches
+  `app/generated`, after `fixed_ctx.py`; the user: "put them in the base"). Ideas 275 and up were written as text edits of the finished tree and
+  screened by the predictor; the 27 kept (stack accesses with a negative displacement off the shared base add, displacement-0 accesses in the plain form,
+  loads made of just-stored bytes, store cards at the base page and merged across exits, two stores as one, `fmadds` by float compares, constant shuffles,
+  blends, unaligned vector loads, no clamp after the generator's own shift masks, the indirect-call site words and `RexCallTarget`, trail visits in one asm,
+  and the branch hints of idea 449, 451, 454 and 456) ran on the console as one build against the same tree without them (Beautiful Katamari): main
+  thread -1.4 %, job pool -1.5 %, render thread -2.0 %. Switches: `RENUT_CODEGEN_BATCH8=0` (none), `RENUT_CODEGEN_BATCH8=i310,...` (only these),
+  `RENUT_CODEGEN_BATCH8_OFF=i412,...` (these off); with an edit off the output is what the other 26 give. Run on the console-tested tree the tool's
+  output is byte for byte what the 27 scripts made of it (3,195 files; `tools/tests/codegen_batch8_test.py`). No source file is edited. A second run on
+  the tool's own output changes nothing. `docs/game-code-ideas.md`, "Batch 8".
+- Port 907: Project Gotham Racing 4's SDK library natives on Beautiful Katamari, ported by `tools/port_natives.py` (the user: "put pgr4s new library natives in
+  katamari"). The tool maps two games' addresses through function pairs that are the same instructions apart from addresses and ports each native with every address
+  replaced; it refuses a native whose address does not map, whose function's call closure differs between the games (45: an older XDK callee) or whose function saves
+  registers below r1 the native does not write (28). 108 ported (C runtime 19, XGraphics 4, XAudio2 / XMA 85), with their hand.txt and localized.txt lines.
+  `tools/localize_native.py`: a copy header's `Calls_` structs are declared before any of them (a struct named one written after it). PC guard: 52 natives
+  compared 1.76 M times, no difference. Console A/B 661, three runs: all threads about -0.93 ms a frame (-4.4 %), main about -3.5 % (-0.7, -5.1, -4.6 %). Switches: CMake
+  `RENUT_KATAMARI_SDK_NATIVES`, toml `katamari_sdk_natives_off` (a bit a group). The natives library has their rows under Beautiful Katamari.
