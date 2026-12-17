@@ -19,5 +19,20 @@ bool Active();
 void Drain();
 // The thread that owns Renut's queue, after the frame's submit: Renut's picture in 'real' (the swap chain's size and
 // format) through the generator to the present thread (colosia-nx's presentation).
-void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real);
+// LSFG GPU round (2026-12-17, renut_lsfg_draw_into_history, A/B 650): Renut's picture drawn straight into the
+// generator's history image of the frame (two RGBA8 images of the display's size that present.cpp owns and the
+// generator samples), so the blit of the picture into a history image is left out.
+struct FrameImages {
+  const DkImage *history[2] = {nullptr, nullptr};  // the two history images, when present.cpp has them
+  int drawn = -1;  // the one this frame's picture was drawn into ('real' is that image); -1: 'real' is the swap format's
+};
+// Render thread, at a present: whether pictures of this size may be drawn into history images (the key, a plain swap
+// format, the generator working at the display's size).
+bool HistoryTargets(uint32_t width, uint32_t height, DkImageFormat swap_format);
+// Render thread: whether this frame's picture is (the in-run A/B's half).
+bool DrawIntoHistoryNow();
+// The thread that owns Renut's queue, in the frame's stream order before the list that draws into history image
+// 'index' is submitted: the present thread done with the real frame it showed from that image.
+void BeforeDraw(uint32_t index);
+void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameImages &images = {});
 }  // namespace renut::gpu::lsfg_present
