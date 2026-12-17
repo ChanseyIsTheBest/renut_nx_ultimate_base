@@ -127,7 +127,7 @@ present = read('app/src/renut_engine/gpu/backend/present.cpp')
 header = read('app/src/renut_engine/gpu/backend/lsfg_present.h')
 video = read('app/src/renut_engine/gpu/backend/video.cpp')
 check('static const bool on = REXCVAR_GET(renut_lsfg_draw_into_history) && REXCVAR_GET(renut_lsfg_real_from_history);' in lsfg
-      and 'return height <= uint32_t(REXCVAR_GET(renut_lsfg_max_height));' in lsfg and
+      and 'return height <= GeneratorMaxHeight();' in lsfg and
       'swap_format != DkImageFormat_RGBA8_Unorm && swap_format != DkImageFormat_BGRA8_Unorm' in lsfg,
       'history targets: both keys, a plain swap format, the generator at the display\'s size')
 check('return ab != kAbDrawIntoHistory && ab != kAbRealFromHistory;' in lsfg, 'draw into history: off in either target\'s half')
@@ -178,6 +178,40 @@ check('const bool check_real = (from_history && !drawn) || kept;' in lsfg and
       'const DkImage &shown = kept ? real : st.gen->History(phase_now);' in lsfg and
       re.search(r'if \(real_blit\)\s*Blit\(st\.cmd, shown, ow, oh, st\.disp_real\[k\]->image, ow, oh\);', lsfg),
       'the check puts the shown image through the present thread\'s own copy')
+
+# The menu's LSFG rows (the user, 2026-12-17): the flow scale, and the generated frame's size for each console mode.
+menu = read('app/src/game_menu.cpp')
+for key in ('renut_lsfg_height_handheld', 'renut_lsfg_height_docked'):
+    check(re.search(r'REXCVAR_DEFINE_INT32\(%s, 0, "Renut",.*?\.range\(0, 1080\);' % key, lsfg, re.S),
+          f'{key}: 0 by default (the shared key rules), 0-1080')
+check(re.search(r'REXCVAR_DEFINE_INT32\(renut_lsfg_max_height, 720, "Renut"', lsfg), 'renut_lsfg_max_height stays 720')
+check(re.search(r'REXCVAR_DEFINE_INT32\(renut_lsfg_flow, 4, "Renut"', lsfg), 'renut_lsfg_flow stays 4')
+check(re.search(r'uint32_t GeneratorMaxHeight\(\) \{\s*const bool docked = banjo::renut_gpu::ConsoleModeDocked\(\);\s*'
+                r'int lines = docked \? REXCVAR_GET\(renut_lsfg_height_docked\) : REXCVAR_GET\(renut_lsfg_height_handheld\);\s*'
+                r'if \(lines < 360 \|\| lines > 1080\)[^\n]*\n\s*lines = REXCVAR_GET\(renut_lsfg_max_height\);\s*'
+                r'return uint32_t\(std::clamp\(lines, 360, 1080\)\);', lsfg),
+      'the mode\'s own height, and the shared key for 0 or a value out of range')
+check('const uint32_t max_h = GeneratorMaxHeight();' in lsfg and 'return height <= GeneratorMaxHeight();' in lsfg and
+      lsfg.count('REXCVAR_GET(renut_lsfg_max_height)') == 1, 'one place decides the height, for both threads')
+check('row(lt.flow, "renut_lsfg_flow", {C(lt.full, "1", "1"), C(lt.half, "2", "2"), C(lt.quarter, "4", "4")}, 2, lt.flow_help);'
+      in menu, 'the flow row: 1, 2, 4, quarter the default')
+check(re.search(r'"renut_lsfg_height_handheld",\s*\{C\("640x360", "360", "360"\), C\("960x540", "540", "540"\), '
+                r'C\("1280x720", "720", "720"\)\}, 2, lt\.size_help\);', menu), 'the handheld size row, 720 the default')
+check(re.search(r'"renut_lsfg_height_docked",\s*\{C\("640x360", "360", "360"\), C\("960x540", "540", "540"\), '
+                r'C\("1280x720", "720", "720"\),\s*C\("1920x1080", "1080", "1080"\)\},\s*2, lt\.size_help\);', menu),
+      'the docked size row, with 1080, 720 the default')
+check(re.search(r'x\.default_choice = def;\s*x\.help = help;\s*x\.always_in_file = false;', menu),
+      'the rows write no line at their defaults')
+check(re.search(r'if \(lines < 360 \|\| lines > 1080\)\s*return rex::cvar::GetFlagByName\("renut_lsfg_max_height"\);', menu),
+      'a size never picked shows what the shared key gives')
+check('if (s.key == "renut_lsfg_flow" && rex::cvar::GetFlagByName(s.key) == "3")' in menu, 'the flow key\'s 3 shows as 4')
+table = menu[menu.find('inline const LsfgRowsText kLsfgRowsText[blur::kMenuLanguages] = {'):menu.find('// A row as two, one per console mode')]
+entries = re.findall(r'\n    \{"', table)
+check(len(entries) == 12, f'the rows\' text in twelve languages ({len(entries)})')
+check(len(re.findall(r'"[^"\n]+", "[^"\n]+", "[^"\n]+", "[^"\n]*LSFG[^"\n]*",\n', table)) == 12,
+      'each language: three flow choices and the size row\'s label')
+check(menu.find('row(lt.flow, "renut_lsfg_flow"') > menu.find('add(T_LSFGQ, "renut_lsfg_performance"') > 0 and
+      menu.find('row(lt.flow, "renut_lsfg_flow"') < menu.find('add(T_MSAA, "msaa_level"'), 'the rows under the LSFG rows')
 
 # The profile records nothing when off; the check compares the two forms.
 check('if (!p.block || !p.live[p.slice] || p.count[p.slice] >= kProfMarks || label >= kProfLabels)' in lsfg,

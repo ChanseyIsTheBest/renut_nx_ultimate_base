@@ -97,6 +97,19 @@ REXCVAR_DEFINE_BOOL(renut_lsfg_low_latency, true, "Renut",
 REXCVAR_DEFINE_INT32(renut_lsfg_max_height, 720, "Renut",
                      "The generator works at the output size up to this many lines (docked 1080p: 1280x720, blitted)")
     .range(360, 1080);
+// The user (2026-12-17): "Give an option in the in-game menu to edit the LFSG flow scale, and the resolution of the
+// generated frame for both handheld and docked invidually spereately". The generated frame's height for each console
+// mode, the game menu's two rows. 0, the default, follows renut_lsfg_max_height, so a port's file and every picture
+// are as they were until a player picks a size; a value outside 360-1080 is taken as 0. Never above the display's own
+// size (the generator works at the display's size when this is larger). The menu changes them at once: the generator
+// and its images are made anew for the new size (the present thread idle first), as for any other size change.
+REXCVAR_DEFINE_INT32(renut_lsfg_height_handheld, 0, "Renut",
+                     "LSFG, handheld: the generated frame's height in lines (360-1080; the generator works at that "
+                     "size and the frame is scaled to the screen). 0: renut_lsfg_max_height")
+    .range(0, 1080);
+REXCVAR_DEFINE_INT32(renut_lsfg_height_docked, 0, "Renut",
+                     "LSFG, docked: the generated frame's height in lines (360-1080). 0: renut_lsfg_max_height")
+    .range(0, 1080);
 // LSFG GPU round (2026-12-17, the user: "work on reducing the GPU usage of LSFG"; the task: the same output, each
 // change behind its own key). Three changes, each with an in-run A/B target that puts the old form back for its off
 // half, and renut_lsfg_check, which runs both forms on one frame and compares the bytes.
@@ -213,6 +226,16 @@ std::vector<std::string> CacheDirectories(bool performance) {
     dirs.push_back(shared + "/Cache/Deko3D" + mode);  // port 733: the Switch's (deko3d) shaders, beside Drako3D's
   dirs.push_back(PortFolder() + "/lsfg/Cache" + mode);
   return dirs;
+}
+
+// The most lines the generator works at in the console's mode now: the mode's own key when it holds a size, else
+// renut_lsfg_max_height. One place: the render thread (HistoryTargets) and the queue's thread (SubmitFrame) both ask.
+uint32_t GeneratorMaxHeight() {
+  const bool docked = banjo::renut_gpu::ConsoleModeDocked();
+  int lines = docked ? REXCVAR_GET(renut_lsfg_height_docked) : REXCVAR_GET(renut_lsfg_height_handheld);
+  if (lines < 360 || lines > 1080)  // 0 (not set), or a value no generator is made for
+    lines = REXCVAR_GET(renut_lsfg_max_height);
+  return uint32_t(std::clamp(lines, 360, 1080));
 }
 
 [[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
@@ -1217,7 +1240,7 @@ bool HistoryTargets(uint32_t width, uint32_t height, DkImageFormat swap_format) 
   (void)width;
   if (!on || (swap_format != DkImageFormat_RGBA8_Unorm && swap_format != DkImageFormat_BGRA8_Unorm))
     return false;
-  return height <= uint32_t(REXCVAR_GET(renut_lsfg_max_height));  // the generator works at the display's size
+  return height <= GeneratorMaxHeight();  // the generator works at the display's size
 }
 bool DrawIntoHistoryNow() {
   const int ab = banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed);
@@ -1287,7 +1310,7 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real, const FrameI
   const bool plain_swap = format == DkImageFormat_RGBA8_Unorm || format == DkImageFormat_BGRA8_Unorm;
   const DkImageFormat gen_format = direct_key && plain_swap ? DkImageFormat_RGBA8_Unorm : format;
   // The generator's size for this output.
-  const uint32_t max_h = uint32_t(REXCVAR_GET(renut_lsfg_max_height));
+  const uint32_t max_h = GeneratorMaxHeight();
   uint32_t gw = ow, gh = oh;
   if (gh > max_h) {
     gw = (ow * max_h / oh) & ~1u;

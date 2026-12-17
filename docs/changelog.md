@@ -1264,3 +1264,19 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   (`renut_lsfg_max_height` 540): all of LSFG 4.70 -> 4.01 ms of GPU a real frame (-15 %; 652 -0.43, 653 -0.12), the
   same pacing; byte checks on the console (17) and in Ryujinx (docked 1080p 32, handheld 58), none different. A
   docked console at 1080p is not timed. A/B 651 stays unused (a swap-image form libnx cannot do).
+- Port 904: a positive D-form displacement's address is made as base + r once, a pointer an empty asm hands back
+  unchanged, plus d (the user: "891 ... adding a cost, try and optimise this so the cost is less"). GCC no longer folds
+  d into the index, so every access off one register shares the one add and carries d as its immediate; the same
+  address as before, and port 891's 32-bit wrap for a negative d stays. Switch template only; it takes effect at a
+  port's next code generation. A guest body built with devkitA64: the old split form 62 instructions, 891's 63, 891's
+  with this 62. Console (Beautiful Katamari, the old split form against 891's wrap with this): job pool -2.9 %, render
+  -1.5 %, main the same. `REX_ADDR_SHARED_OFF` (compile definition) gives 891's form.
+- Port 905: LSFG's menu rows for its flow scale and the generated frame's size, handheld and TV apart (the user: "Give
+  an option in the in-game menu to edit the LFSG flow scale, and the resolution of the generated frame for both
+  handheld and docked invidually spereately"). "LSFG motion detail" sets `renut_lsfg_flow` (Full 1 / Half 2 / Quarter
+  4); "LSFG frame size (handheld)" and "LSFG frame size (TV)" set the new `renut_lsfg_height_handheld` and
+  `renut_lsfg_height_docked` (640x360 / 960x540 / 1280x720, and 1920x1080 on the TV; 0, the default, follows
+  `renut_lsfg_max_height`, so nothing changes until a player picks a value). Taken when the menu closes, no restart.
+  Console: the rows set through the pad, the generator made anew at 960x540 flow 1/2, the values saved and loaded
+  again; Ryujinx byte checks at every size and flow, handheld and docked, none different. Menu text in twelve
+  languages, not proof-read by native speakers.
