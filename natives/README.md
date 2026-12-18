@@ -1,8 +1,8 @@
 # Hand-written natives
 
 Every hand-written native of the ports made from this base and of the ports around it: guest functions of an Xbox 360
-game replaced by C++ written for the Switch's CPU. 1613 natives from 29 games, 1417 of them of XDK library code (the C
-runtime, Direct3D, XAudio2) that every game links, 196 of the games' own code.
+game replaced by C++ written for the Switch's CPU. 1759 natives from 30 games, 1560 of them of XDK library code (the C
+runtime, Direct3D, XAudio2) that every game links, 199 of the games' own code.
 
 **This is a reference library. Nothing in this folder is built.** The natives in use are in the port's own
 `app/src/cpu/hot`; the base's are Katamari's, with the natives its shared header already carries.
@@ -48,7 +48,7 @@ is on without it.
 - `signatures.json`: for `tools/natives_find.py`. Hashes of the original functions with their addresses masked out; no game
   code (the form of `tools/crt_signatures.py`).
 
-**39 of the 1613 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
+**39 of the 1759 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
 repository holds no code generated from a game. Their rows say what was slow and what the change was. They are made from your
 own copy with the port's tools, or written anew.
 
@@ -90,6 +90,7 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 | Project Gotham Racing 3 | 2.0.2099 | 623 | 621 | 609 | `app/src/cpu/hot/`, `natives/pgr3/`, `natives/pgr3/sdk/`, `natives/pgr3/v2/` |
 | Project Gotham Racing 4 | 2.0.6132 | 660 | 655 | 629 | `natives/pgr4/`, `natives/pgr4/fast/`, `natives/pgr4/sdk/` |
 | Ridge Racer 6 | 2.0.2135 | 4 | 4 | 1 | `natives/ridge-racer-6/` |
+| Rockstar Games Presents Table Tennis | 2.0.2417 | 146 | 146 | 143 | `natives/tabletennis/`, `natives/tabletennis/sdk/` |
 | Sonic & All-Stars Racing Transformed | 2.0.21119 | 5 | 2 | 0 | `natives/sasrt/` |
 | Sonic & SEGA All-Stars Racing | 2.0.9328 | 13 | 7 | 1 | `natives/ssasr/` |
 | Sonic Adventure 2 | 2.0.21076 | 5 | 5 | 5 | `natives/sonic-adventure-2/` |
@@ -104,7 +105,7 @@ The first ones to look for in a new game: every game links this code from its XD
 |---|---|---|
 | "C" locale name check | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime __ld12tod | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime __mtold12 | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime __mtold12 | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime __strgtold12 | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _chvalidator | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime _copysign | C runtime | 2099 (Project Gotham Racing 3) |
@@ -132,6 +133,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime asin | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime atan | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime atan2 | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime atan2(f1, f2) | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime atof core | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime cos | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime div | C runtime | 2099 (Project Gotham Racing 3) |
@@ -143,7 +145,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime fmod | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime frexp | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime frexp exponent | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime integer classifier for pow | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime integer classifier for pow | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime isdigit | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime isspace | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime isxdigit | C runtime | 2099 (Project Gotham Racing 3) |
@@ -155,7 +157,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime operating-system error to errno map | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime pow | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime pow's infinity-case helper | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime round to nearest even by the 2^52 trick | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime round to nearest even by the 2^52 trick | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime sin | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime sprintf | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime sprintf_s | C runtime | 2099 (Project Gotham Racing 3) |
@@ -167,7 +169,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime strncmp | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strncpy | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strncpy_s | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime strrchr | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime strrchr | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime strspn | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime strtod | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime swprintf_s | C runtime | 2099 (Project Gotham Racing 3) |
@@ -183,11 +185,13 @@ The first ones to look for in a new game: every game links this code from its XD
 | C runtime wcslen | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncat | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncat_s | C runtime | 2099 (Project Gotham Racing 3) |
-| C runtime wcsncmp | C runtime | 2099 (Project Gotham Racing 3) |
+| C runtime wcsncmp | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | C runtime wcsncpy | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsncpy_s | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wcsstr | C runtime | 2099 (Project Gotham Racing 3) |
 | C runtime wide-character lower-case map | C runtime | 2099 (Project Gotham Racing 3) |
+| XMemCpy | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
+| XMemSet vector fill | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | [sdk 0 C runtime] "C" locale name check: r3 = the address... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 0 C runtime] C runtime _chvalidator (locale ctype ta... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 0 C runtime] C runtime _copysign (three stack stores) | C runtime | 6132 (Project Gotham Racing 4) |
@@ -289,20 +293,22 @@ The first ones to look for in a new game: every game links this code from its XD
 | [sdk 2 printf and parsing] C runtime strtod (no-errno res... | C runtime | 6132 (Project Gotham Racing 4) |
 | [sdk 2 printf and parsing] [faster native of 2026-12-16]... | C runtime | 6132 (Project Gotham Racing 4) |
 | _finite | C runtime | 6132 (Project Gotham Racing 4) |
-| _stricmp | C runtime | 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!) |
+| _stricmp | C runtime | 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!) |
 | masked exchange of the word at 0x825429F4 | C runtime | 2099 (Project Gotham Racing 3) |
 | memcmp | C runtime | 6132 (Project Gotham Racing 4) |
-| memcpy | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Ridge Racer 6), 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 9328 (Sonic & SEGA All-Stars Racing), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
-| memmove | C runtime | 2099 (Project Gotham Racing 3), 2135 (Zuma), 2571 (Feeding Frenzy), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2) |
-| memset | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Zuma), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
-| r3 = | C runtime | 2099 (Project Gotham Racing 3) |
+| memcpy | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Ridge Racer 6), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 9328 (Sonic & SEGA All-Stars Racing), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
+| memmove | C runtime | 2099 (Project Gotham Racing 3), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 6132 (Project Gotham Racing 4), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2) |
+| memset | C runtime | ? (Fallout 3), 1884 (Hexic HD), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2135 (Zuma), 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6534 (Feeding Frenzy 2: Shipwreck Showdown), 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Peggle), 9328 (NieR), 11164 (Blur), 20209 (Bangai-O HD: Missile Fury), 20209 (Bejeweled Blitz LIVE), 20764 (Bejeweled 3), 20871 (Zuma's Revenge!), 21076 (Sonic Adventure 2), 21173 (NiGHTS into Dreams...), 21256 (Peggle 2) |
+| r3 = | C runtime | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | rint with floating-point mode save/restore | C runtime | 2099 (Project Gotham Racing 3) |
 | rint with floating-point mode save/restore, +0 for a rounded zero | C runtime | 2099 (Project Gotham Racing 3) |
+| sin | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
+| small copy | C runtime | 2417 (Rockstar Games Presents Table Tennis) |
 | small memcpy | C runtime | 2099 (Project Gotham Racing 3), 6132 (Project Gotham Racing 4) |
 | strcmp | C runtime | 6132 (Project Gotham Racing 4) |
 | strcpy | C runtime | 6132 (Project Gotham Racing 4) |
 | strlen | C runtime | 6132 (Project Gotham Racing 4) |
-| strstr | C runtime | 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
+| strstr | C runtime | 2417 (Rockstar Games Presents Table Tennis), 2571 (Feeding Frenzy), 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | wcscmp | C runtime | 6132 (Project Gotham Racing 4), 7645 (A Kingdom for Keflings) |
 | wcslen | C runtime | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | word copy | C runtime | 5632 (Beautiful Katamari) |
@@ -345,7 +351,8 @@ The first ones to look for in a new game: every game links this code from its XD
 | PlaneFromPointNormal | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | PlaneFromPoints | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | SetPixelShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2) |
-| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2) |
+| SetPixelShaderConstantF, registers 0-19 (two arguments fixed by LTCG) | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
+| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2) |
 | Vec2Transform | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | Vec3Normalize | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | Vec3Transform | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
@@ -385,18 +392,24 @@ The first ones to look for in a new game: every game links this code from its XD
 | memcpy | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | memset | Direct3D / XGraphics | 6132 (Project Gotham Racing 4) |
 | normalise with the three-component length, four words stored | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
+| state flush: register words into packets | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
 | the block copy the texture tiling routines use | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | the byte-order conversion of a buffer in place | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | the state flush: dirty float constants into packets | Direct3D / XGraphics | 7645 (Banjo-Kazooie: Nuts & Bolts) |
 | the state flush: dirty register words into packets | Direct3D / XGraphics | 7645 (A Kingdom for Keflings), 7645 (Banjo-Kazooie: Nuts & Bolts) |
+| the texture tiling code's block copy | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
+| 16-bit PCM source, mono | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| 16-bit PCM source, stereo | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | AddEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | AddOffsets | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| AddOffsets(this, a, b) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | AddRef | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| AddRef of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| AddRef of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | Adjust | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | AllocateBuffers | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | ApplyEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | ClearEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| ClearEntries(this, list) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Close | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Command | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Command under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -413,33 +426,42 @@ The first ones to look for in a new game: every game links this code from its XD
 | Dequeue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Dequeue under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | DescribeFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| DescribeFormat(src, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | DescriptorBytes | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Detach | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | DrainList | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| DrainList(this) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Enqueue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | FillDescriptor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| FillDescriptor(out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Flush | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Flush under the spin lock | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetBufferSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByte12 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetByte152 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetByte152 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetByte168 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetByte168(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetByte32 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByte61 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetByteSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetEntryByte5 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetEntryByte5(this, index | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetField8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetFlags | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetFloat108 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFloat108(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetFloat112 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetFloat96 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| GetFormat from an interface pointer | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| GetFormat from an interface pointer | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | GetFormatRecord | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFormatRecord(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetFrames | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetFrames(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetInfo | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetInfo(this, out, outByte) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetObjField16 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetObjField92 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetOrCreateAllocator | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -448,22 +470,28 @@ The first ones to look for in a new game: every game links this code from its XD
 | GetSize | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetSize268 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetValues | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetValues(r3, out1*, out2*) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetValues3 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWord12 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWord164 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetWord164(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | GetWord48 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | GetWords52 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| GetWords52(this, out) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Init | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Init(this, src, a, b) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | InitPool | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | KeSetEvent | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | LookupEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| LookupEntry(this, id) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | NextPrime | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| NextPrime(n) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | Notify | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Pump | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Queue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Refresh | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Refresh2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| Release | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Release | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | Release of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Release2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | Reset | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -473,16 +501,19 @@ The first ones to look for in a new game: every game links this code from its XD
 | SetByte32 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEffectParameter | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEffective | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetEffective(this) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetEntries | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntry | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntryByte5 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetEntryX | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFlags | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFlags under nested takes of the spin lock 0x82949C80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| SetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | SetFloat96 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetFormat | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFormat(this, src, flag) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetFrames | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetFrames(this, *in) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | SetGain | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetObjField16 through vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetPosition | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -490,7 +521,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | SetRate | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetRenderClient | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetScaledFloat92 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| SetValue by kinds | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| SetValue by kinds | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | SetValues | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetValues2 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | SetWord100 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -508,40 +539,41 @@ The first ones to look for in a new game: every game links this code from its XD
 | Wait | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio 16-bit PCM SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio 16-bit PCM SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio 2x-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio 2x-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio float SRC aligned kernel, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio float SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio float SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio float SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio float SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio float SRC source, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio float source: 4-channel deinterleave with a gain ramp | XAudio / XMA | 6132 (Project Gotham Racing 4) |
-| XAudio general sample-rate converter kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio general sample-rate converter kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio glue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio reverb process (256 samples) | XAudio / XMA | 6132 (Project Gotham Racing 4) |
-| XAudio source voice, 2x rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, 2x rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, 2x rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, float, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, int16, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio source voice, unity rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio source voice, 2x rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, 2x rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, 2x rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, float, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, int16, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio source voice, unity rate, uint8, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio timing estimator | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio uint8 SRC aligned kernel, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio uint8 SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio uint8 SRC aligned kernel, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio uint8 SRC aligned kernel, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| XAudio uint8 SRC aligned kernel, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XAudio uint8 SRC source, 1 channel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 2 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | XAudio uint8 SRC source, 6 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| XAudio unity-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| XAudio unity-rate source kernel | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | XMA input-buffer manager | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| Xenos fetch-constant builders | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| Xenos fetch-constant builders | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | a bump allocation out of a buffer | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | a mip-chain length | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | a read-out of the reverb object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -595,19 +627,21 @@ The first ones to look for in a new game: every game links this code from its XD
 | adjustor r3-4, tail call of sub_8241A558 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | adjustor r3-4, then the body of sub_82412B28 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | adjustor r3-4, then the body of sub_824183A0 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| base class constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| base class constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | base vtable word | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | buffer object destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| buffer object from the interface | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| buffer object from the interface | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | calls sub_824182B8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241BB70 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241CE80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls sub_8241DB80 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | calls vtable[5] of the object at this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| calls vtable[5] of the object at this - 8 | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | calls vtable[6] of the object at this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| channel layout table lookup | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| calls vtable[6] of the object at this - 8 | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| channel layout table lookup | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | clear word 4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | constructor body of a voice object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor body of the source object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor from a descriptor record | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -617,7 +651,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | constructor of the single-voice stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | constructor of the stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | copies 10 words from r3 to the frame | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| copy of 14 words and a flag byte | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| copy of 14 words and a flag byte | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | copy of two words | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | copy two words, tail call sub_82417938 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -640,29 +674,33 @@ The first ones to look for in a new game: every game links this code from its XD
 | critical section + vtable[9] + leave | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section, float at +140 = f1, vtable[22] + leave | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | critical section, vtable[22] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| cursor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| cursor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | decoder stream update | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| default effect parameters | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 128 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 16 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 2048 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 256 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 32 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 512 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delay line preload 64 groups | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| delete object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| default effect parameters | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 1 channel | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 2 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 4 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| deinterleave with a gain ramp, 6 channels | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 128 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 16 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 2048 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 256 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 32 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 512 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delay line preload 64 groups | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| delete object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | deleting destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructor of the adjustor-52 interface | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructor of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting destructors | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting thunk of the interface at +4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | deleting-release glue | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| descriptor fill | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| descriptor fill | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor body of the engine object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the entry table object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| destructor body of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| destructor body of the sink object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | destructor body of the source object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the stream object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | destructor body of the voice object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -672,6 +710,7 @@ The first ones to look for in a new game: every game links this code from its XD
 | every sub-entry's object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | for each of the entries of the array at this+72 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | for each of the r4's byte count | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| frame buffer format change | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | frame buffer object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | frame buffer size 36 + 4 * | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | free if not null | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -687,8 +726,8 @@ The first ones to look for in a new game: every game links this code from its XD
 | mixer block size 12* | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | mono 16-bit PCM source | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | out = this-4 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| property dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| property dispatch with floats | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| property dispatch | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| property dispatch with floats | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | r = sub_8242DF98 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | r = sub_8242EAB8 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | r3 = the library object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -697,10 +736,12 @@ The first ones to look for in a new game: every game links this code from its XD
 | returns E_FAIL | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | reverb render pass (mono or stereo in, 5.0 out) | XAudio / XMA | 2099 (Project Gotham Racing 3), no code |
 | reverb wrapper | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| reverb, with its ten members | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | router (ramp mix into the output channels, under the spin lock) | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| router (the ramped mix) | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | sets the vtable word of this | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | single-voice stream update | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| sink destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| sink destructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | sink object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | sink object destructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | state size 0x4CA58 | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -722,13 +763,14 @@ The first ones to look for in a new game: every game links this code from its XD
 | through the object at this+16's vtable[18] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | unity-rate float source, 4 channels | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | voice Start step | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| voice destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| voice destructor body | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | voice object constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| voice sink constructor | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| voice sink constructor | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | voice-list pass of the engine | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| vtable[1] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
-| vtable[2] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| vtable[1] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
+| vtable[2] of the object | XAudio / XMA | 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis) |
 | vtable[7] | XAudio / XMA | 2099 (Project Gotham Racing 3) |
+| vtable[7](this, *(r4+8)) tail call | XAudio / XMA | 2417 (Rockstar Games Presents Table Tennis) |
 | zlib huft_build | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_fast | XAudio / XMA | 2099 (Project Gotham Racing 3) |
 | zlib inflate_flush | XAudio / XMA | 2099 (Project Gotham Racing 3) |
@@ -1044,6 +1086,16 @@ What each one does; natives.csv has the registers and the evidence.
 | 820E33B0 | 4x4 matrix product: both operands stored to the red zone as doublewords and reloaded as vectors (not forwar... | banjo_hand_natives.h |
 | 8213EAB0 | vector by a 4x4 matrix: the same red-zone round trip [4 calls in sub_82218290] | banjo_hand_natives.h |
 | 82153688 | 4x4 matrix transpose: the same red-zone round trip [7 calls in sub_82218290] | banjo_hand_natives.h |
+
+</details>
+
+<details><summary>Rockstar Games Presents Table Tennis (3)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 820C3AD8 | the same in place, 66 samples. Checked: PC self-test 20,000 random calls (router 5,000, reverb 2,000, infla... | tabletennis_hand_natives.h |
+| 820DECA8 | a 3x4 matrix product, 4,552 samples: kameo-nx's n_820E0CE0, for this engine's matrices. Checked: PC self-te... | tabletennis_hand_natives.h |
+| 823F8240 | zlib 1.2.1's inflate(): pgr3-nx's n_821B12D0, a host stream kept for each file (this game feeds it 4 KB at... | tabletennis_hand_inflate.h |
 
 </details>
 

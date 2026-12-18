@@ -762,7 +762,8 @@ void CountChainReuseN(const uint64_t counts[5][2]);
 // uam's banjo flags (banjo_deko3d_uam_prmt, banjo_deko3d_uam_gvn, banjo_deko3d_uam_uniform_branches,
 // banjo_deko3d_uam_wide_rows); 1471 by default.
 unsigned Deko3DUamFlags();
-// Port 794: uam's second word of switches (1: dFdy as Mesa had it, renut_deko3d_uam_dfdy_exact = false); 0 by default.
+// Port 794: uam's second word of switches (1: dFdy as Mesa had it, renut_deko3d_uam_dfdy_exact = false; 4: no colour-output
+// check, renut_deko3d_uam_final_check = false); 0 by default.
 unsigned Deko3DUamFlags2();
 // banjo_background_compile_core / banjo_deko3d_compile_priority (2026-10-18): the uam thread's core and priority.
 int Deko3DCompileCore();

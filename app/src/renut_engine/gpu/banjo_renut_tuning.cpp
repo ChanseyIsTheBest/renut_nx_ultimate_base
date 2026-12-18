@@ -84,6 +84,12 @@ REXCVAR_DECLARE(int32_t, banjo_background_compile_core);
 // Port 681 (prototype-nx, 2026-12-09, the renderer's report on the game thread: 3.1 ms on average, 15 ms at worst):
 // the seconds between the renderer's reports in the log; 10: as before.
 // Port 744 (prototype-nx r111, 2026-12-10): 0, no report at all, nor the per-draw counts only it reads.
+// Port 954 (hydro-thunder-nx 92606f50, 2026-12-14; its Crimson Skies' "Report" level): measuring pacing without the report's own cost.
+REXCVAR_DEFINE_BOOL(renut_report_pacing_only, false, "Banjo/Renut",
+                    "The renderer's periodic report is only its frame-pacing lines (and the [display] line), at warning level "
+                    "(measure pacing with log_level \"warn\" and nothing else logged or built: the full report costs about 95 ms "
+                    "on the game thread). false: the full report, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(prototype_report_seconds, 10, "Banjo/Renut",
                      "Ports 681 and 744 (prototype-nx): seconds between the renderer's reports in the log (the [renut] "
                      "N s lines and the ones with them; built on the game thread), 10 at least. 10: as before; 0: none, "
@@ -1392,6 +1398,58 @@ uint64_t StageThreadTicks() {
 const char *AbName(int target) {
   switch (target) {
   case 1: return "banjo_renut_precise_barriers";
+  // renut-ultimate (2026-12-18): the host30 groups (host30_ab.h), for a steady scene.
+  case 682: return "host30 split: switches and bytes from lines (724, 726, 728, 730, 732, 733)";
+  case 685: return "host30 split: list and index lines (753, 758)";
+  case 695: return "host30 ideas 700-719 together (the first rounds)";
+  case 696: return "host30 round 2's kept ideas together (724, 726, 728, 730, 732, 733)";
+  case 697: return "host30 ideas 735-749 together (renut_host_round3)";
+  case 698: return "host30 round 4's kept ideas together (753, 758)";
+  case 699: return "every host30 idea together";
+  // renut-ultimate (2026-12-18): Katamari's draw thread, its host code.
+  case 700: return "the draw's four kept binding answers (renut_binding_cache4)";
+  case 701: return "AddRef / Release ask for the next call's header (renut_refcount_prefetch_ahead)";
+  case 702: return "the ready callbacks looked at without a lock (renut_callbacks_front_seq)";
+  case 703: return "AddRef without a barrier (renut_refcount_relaxed)";
+  case 704: return "Release without a barrier (renut_refcount_release_relaxed)";
+  case 705: return "the binding table's probes as plain loads (renut_binding_probes_relaxed)";
+  case 706: return "the chain's line asked for at a draw's start (renut_chain_line_ahead)";
+  case 707: return "a capture's copied vertices' storage asked for first (renut_capture_copy_ahead)";
+  case 708: return "the chain lock's kind kept in the lock (renut_chain_mutex_latched)";
+  case 709: return "the push's 'started' from the push line (renut_push_started_line)";
+  case 710: return "MarkUnmarkedGroups skipped from the chain line (renut_chain_line_switches)";
+  case 711: return "StagingOn from the chain line (renut_chain_line_switches)";
+  case 712: return "the retired layout guard skipped from the chain line (renut_chain_line_switches)";
+  case 713: return "TakeTwinCapture skipped from the chain line (renut_chain_line_switches)";
+  case 714: return "NoteDrawer's look on the draw line (renut_drawer_note_hot)";
+  case 715: return "DeltasOn from the chain line (renut_chain_line_switches)";
+  case 716: return "RunReadyCallbacks' first look in the draw (renut_chain_line_switches)";
+  case 717: return "AddRef / Release through the hook's base (renut_refcount_hook_base)";
+  case 718: return "AddRef / Release ask two calls ahead (renut_refcount_prefetch_two)";
+  case 719: return "the setters' headers asked two calls ahead (renut_header_prefetch_two)";
+  case 724: return "the binding lookup's switches from the draw (renut_host_round2)";
+  case 726: return "the capture's marks slot from the setter line (renut_host_round2)";
+  case 728: return "the narrowed state tags' switch skipped once off (renut_host_round2)";
+  case 730: return "the capture's stack mode read only off its fast path (renut_host_round2)";
+  case 732: return "the draw's device bytes from the setter line (renut_host_round2)";
+  case 733: return "the backlog cap from the round line (renut_host_round2)";
+  case 735: return "the blend controls as grouped compares (renut_host_round3)";
+  case 736: return "SsFilter's memo for the drawing device (renut_host_round3)";
+  case 737: return "the capture's device bytes from the setter line (renut_host_round3)";
+  case 738: return "Measure's A/B 245 test from the round line (renut_host_round3)";
+  case 739: return "Fresh's binding reset switch from the round line (renut_host_round3)";
+  case 740: return "SetViewport's words as grouped compares (renut_host_round3)";
+  case 741: return "SetScissorRect's words as grouped compares (renut_host_round3)";
+  case 742: return "SetSurfaceInfo's scissor reset as one grouped compare (renut_host_round3)";
+  case 743: return "SetPredication's words as grouped compares (renut_host_round3)";
+  case 744: return "SetStreamSource's fetch words as one grouped compare (renut_host_round3)";
+  case 745: return "the kernel fast paths' object table kept (renut_host_round3)";
+  case 746: return "the kernel's block hook from the kernel fast line (renut_host_round3)";
+  case 747: return "the draw's queue path switch from the round line (renut_host_round3)";
+  case 748: return "delta storage sized to its capacity at once (renut_host_round3)";
+  case 749: return "resolves' and clears' inline first looks (renut_host_round3)";
+  case 753: return "Begin*Vertices index storage asked for before its copy (renut_host_round4)";
+  case 758: return "the setter and refcount lists' lines asked for once a line (renut_host_round4)";
   // pgr3-nx (2026-12-14): its per-draw batch's items on this base.
   case 413: return "pgr3_fills_off_thread";
   case 421: return "pgr3_fetch_copies_off_thread";
@@ -1943,6 +2001,15 @@ void StatsGameFrame() {
                              std::memory_order_relaxed);
     }
   } report_clock;
+  // Port 954: only the pacing lines, at warning level (renut_report_pacing_only).
+  static const bool pacing_only = REXCVAR_GET(renut_report_pacing_only);
+  if (pacing_only) {
+    REXLOG_WARN("[renut] {}", renut::frame_stats::PacingReport());
+    if (const std::string display = banjo::display_sync::Report(); !display.empty())
+      REXLOG_WARN("[display] {}", display);
+    g_stats.last_report = now;
+    return;
+  }
   if (const uint64_t us = g_last_report_us.load(std::memory_order_relaxed))
     REXLOG_INFO("[renut] the last 10 s report took {:.2f} ms on the game thread (blur-nx audit #31)", double(us) / 1000.0);
   BanjoTlbTestTick();
@@ -2740,7 +2807,19 @@ REXCVAR_DEFINE_BOOL(renut_deko3d_uam_dfdy_exact, true, "Renut",
                     "Port 794 (uam patch 17): dFdy / HLSL's ddy as the GPU takes it, the row below minus the row above. false: "
                     "Mesa's form, always 0 on deko3d (another DKSH cache; SMAA's three-sample edges off)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-unsigned Deko3DUamFlags2() { return REXCVAR_GET(renut_deko3d_uam_dfdy_exact) ? 0u : 1u; }
+// renut-ultimate (2026-12-18, the user's report of a colour output overwritten in pixel shaders above 56 registers): after
+// uam's register allocation, no register write after a colour output's final move may land on its register. With the
+// pressure passes on (banjo_deko3d_uam_pressure) such a compile is dropped and the shader compiled without them
+// (uam nv50_ir.cpp / compiler_iface.cpp). Exact: no shader that was right changes (PGR4 636, PGR3 207, Katamari 57
+// pixel shaders byte for byte). false (uam's second word, bit 4): not checked, with a DKSH cache of its own.
+REXCVAR_DEFINE_BOOL(renut_deko3d_uam_final_check, true, "Renut",
+                    "uam: a pixel shader whose colour output a later register write would overwrite (only the pressure "
+                    "passes, banjo_deko3d_uam_pressure, have made one) is compiled again without those passes. false: not "
+                    "checked (another DKSH cache)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+unsigned Deko3DUamFlags2() {
+  return (REXCVAR_GET(renut_deko3d_uam_dfdy_exact) ? 0u : 1u) | (REXCVAR_GET(renut_deko3d_uam_final_check) ? 0u : 4u);
+}
 unsigned Deko3DUamFlags() {
   // PRMT (1), offsets in the load (2), the shift distribution (4), the input interpolation cache (8), the choice
   // per pixel shader (16), value numbering (32) keeping the interpolations (128), no reconvergence around uniform

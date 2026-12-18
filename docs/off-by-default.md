@@ -637,6 +637,27 @@ rule above; a game that needs one turns it on in its own toml.
 MAKO's own result): the user asked for MAKO's four savings on by default (port 945). It acts only with `banjo_renut_upscale_filter`
 6, which a player picks.
 
+## 30. Hydro Thunder (ports 951-958): the keys off
+
+From hydro-thunder-nx 92606f50 (2026-12-16). Each is a choice or a diagnostic, not exact, and off here by the rule above.
+
+| Key | What it does |
+| --- | --- |
+| `renut_rcas` (false), `renut_rcas_stops` (1.0) | AMD RCAS sharpening of a frame shown one to one at the scan-out; costs about 0.8 ms of GPU on the Lite (port 952) |
+| `audio_switch_mute_repeats` (false) | Two exact repeats in a row of a 256-frame PCM block (the guest mixer handing the output its last 1024 frames again) are muted with a short fade; a tone that really repeats every 1024 frames is muted too (port 953) |
+| `audio_switch_buffer_log` (false) | Once a second at warning level: the Switch output's queue depth, missed reads, repeated blocks, saturation and device stalls (port 953) |
+| `renut_report_pacing_only` (false) | The renderer's periodic report is only the frame-pacing and `[display]` lines, at warning level: for measuring pacing with `log_level = "warn"` (port 954) |
+| `street12_present_after_submit` (false) | With `street12_present_two_refreshes`: the hold moves from before the submit to the queueing of the image, and a cap of two refreshes queues for the third refresh; about 8 ms more input latency, fewer long frame gaps at a race start (port 957) |
+
+## 31. spacemarine-nx's switch (port 972)
+
+| Key | What it does | Why it is off |
+| --- | --- | --- |
+| `spacemarine_renut_resolve_alt_cache` (false) | A resolve destination remade only because its host format changed (the same address, description, scale and size) is parked and taken back when its format comes round again (at most 16 textures, 48 MB). Space Marine: 227-1,096 remakes in 10 s on the console, R16F and R8G8B8A8 in turn. | Measured by its port only together with PGO + LTO and its other round-5 changes; it changes a resolve destination's life (hand-over, bound sets, the resolve pointers), not run here. A game whose census shows many `another host format` remakes turns it on and A/Bs it. |
+
+Its other two ports are on: `spacemarine_renut_lut_tall` (port 971: the LUT copy-back also for a 64 x 1024 strip, only where a 3D fetch
+was noted over the destination) and `SPACEMARINE_CARDS_DFORM_DERIVED` (port 973: fewer card marks, none on the stack).
+
 ## Keeping this page
 
 When a port reports that a key breaks its picture (with a comparison against the reference), its default goes to false

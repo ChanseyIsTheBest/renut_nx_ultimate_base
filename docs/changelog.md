@@ -1344,3 +1344,42 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   banjo_renut_ui_follow_ps, its built-in settings). ultimate-fixes.md rows 945-947.
 - Port 948: MAKO's sharpness in the game menu (a row under Upscaling, 0.0-1.0 in tenths, live, 12 languages). MAKO on the console
   (540p to 720p handheld, ms a pass): FP16 1.50, fast 1.84, plain 2.33 against FSR 1 Full 2.31 and FSR 1 Lite 1.67.
+- Port 949: uam checks a pixel shader's colour outputs after register allocation (renut_deko3d_uam_final_check, on): a
+  register write after a colour output's final move that lands on its register (the user's report: shaders above 56
+  registers, GlobalSink and PressureHoist) fails that compile while the pressure passes are on, and the shader is
+  compiled again without them. No shader that was right changes (PGR4, PGR3, Katamari: 900 pixel shaders byte for
+  byte); with the passes' guards taken away it brings back all 42 broken ones. tools/tests/uam_final_check_test.py.
+- Port 950: Katamari's draw thread, its host code: 35 small exact changes (in-run A/B 700-719 and round 3, 735-749),
+  each with its key (on): binding answers kept, refcount and header lines asked for ahead, relaxed refcount pairs, switches
+  from lines a draw reads anyway, grouped setter compares, the kernel fast paths' table on one line. Console, standing still
+  in the hub: round 3 -2.75 % of the draw thread, 700-719 -0.74 % (render thread unchanged). Rounds 2 and 4 left out
+  (slower / flat as a whole; being split). Group A/B targets 695, 697, 699 (gpu/host30_ab.h).
+- Ports 951-958 (hydro-thunder-nx 92606f50, 2026-12-16; its base was ours at port 795, so one commit to audit): the automatic front
+  buffer made when a game asks for one (951, renut_auto_front_buffer, on: such a game showed nothing), standalone RCAS at the
+  scan-out (952, renut_rcas, off), repeated 256-frame PCM blocks soft-muted when the guest's mixer hands the output its last 1024
+  frames again and a Switch audio buffer log (953, audio_switch_mute_repeats and audio_switch_buffer_log, off), pacing diagnostics:
+  the display's image gaps, a pacing-only report, the made sampler's AF (954; banjo_display_sync_image_gaps on, the rest off or
+  logging), the profile / startup-trace / hook-argument tools (955), spirv-cross and uam without .exe on a Linux host (956), the cadence
+  hold at the queue for the third refresh at 30 fps (957, street12_present_after_submit, off) and the whole-buffers line's
+  stream-overlap count (958). Everything else in the commit is Hydro Thunder's own (XDK 2.0.11164 offsets and hooks, its profile lists,
+  its NEON kernels). ultimate-fixes.md rows 951-958 and "hydro-thunder-nx, left out".
+- Port 959: Katamari's draw thread, rounds 2 and 4 split in the hub (eight groups, in-run A/B 680-687): kept 682 (724, 726,
+  728, 730, 732, 733; -0.5 %) and 685 (753, 758; -0.2 %); left out the 22 others (prefetch hints and switches that came out
+  slower or flat) and three refills (the critical section note once a thread, Take in batches, plain clear / resolve items:
+  no gain). With port 950 about -4 % of the draw thread standing still in the hub.
+- Port 960: the Switch exception handler commits guest physical memory on its first touch inside the guest window
+  too (switch_commit_on_first_touch, on). Before, RexGmQueryProtect's 'found, no access' answer for an uncommitted page
+  kept the commit step from running there, and the first touch was fatal on the console (Table Tennis's finding: it
+  ended 4 s in; with the fix it played 540 s matches).
+- Port 825 fix (SASRT's sync): switch.specs on a build folder with a space in its path; the -T replace took a match the
+  space test had overwritten and broke the link. Its test now runs the whole step.
+- Port 971: a tall colour-grading LUT strip takes the LUT copy-back of port 937 (spacemarine-nx: Space Marine's 32x32x32 grade is a
+  32x1024 strip resolved to 2D and sampled as 3D; port 937 stopped at 64 rows). `spacemarine_renut_lut_tall` (on): width 1..64,
+  height 65..1024, only for a destination a 3D fetch was noted over. The peer's own way (a host-side tiling inverse with a GPU wait)
+  is not taken. tools/tests/lut_shape_test.cpp.
+- Port 972: an alternate-format resolve cache (spacemarine-nx): a resolve destination that changes host format at one address is
+  parked, not retired, and taken back when the format comes round (at most 16 textures, 48 MB). `spacemarine_renut_resolve_alt_cache`,
+  OFF (not measured alone). tools/tests/alt_resolve_rule_test.cpp.
+- Port 973: tools/store_cards.py leaves the card off a D-form store through a register set to r1 on its straight line, and off a
+  store through one set to r1 with no constant (spacemarine-nx: 236,534 stack stores plain in its 147 files). The same rule port 74
+  had for `ea` stores. `SPACEMARINE_CARDS_DFORM_DERIVED=0`: as before. tools/tests/store_cards_dform_derived_test.py.
