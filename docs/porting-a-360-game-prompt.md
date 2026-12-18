@@ -178,6 +178,12 @@ The work, in order
    - SMAA is on (banjo_renut_smaa) but runs only right after the draw whose pixel shader is in
      banjo_renut_smaa_after_ps; until this game's final composite (the last full-screen draw before the HUD) is listed
      there, the 10 s line says "SMAA ... 0 frames". Find it with banjo_renut_diag_draw_log_s in gameplay, not a menu.
+     The same hook places FXAA and the upscale (banjo_renut_upscale_filter: bilinear, FSR 1, MAKO). Two keys for a
+     game whose frame is not that simple (Beautiful Katamari's): banjo_renut_composite_after_ps "COMPOSITE:EARLIER" when
+     the composite's shader is a copy that other frames use too (2D menus), so it counts only after the shader drawn
+     before it; banjo_renut_ui_follow_ps when a final copy into another target comes after the HUD, so it follows the
+     redirect to the display's resolution. A multisampled scene target puts them at the final copy instead (over the
+     HUD). Check with the draw log's frames, which also log the redirect and the hook's decisions.
    - MSAA is off (msaa_level 1). The game's own count is a decision for me (it changes the picture).
    - The keys of off-by-default.md section 1 fix one game's picture: turn one on in this game's toml only after its
      own A/B shows the same fault.
@@ -708,6 +714,27 @@ Rules
   carries (its README, THIRD_PARTY_NOTICES.md and docs/ultimate-fixes.md name them), renut-nx, sa2-nx, NetherSX2_nx,
   battd_nx and the bejeweled3-nx / zuma ports. GPL-3.0 where the sources are.
 - Keep docs/<SHORT>-notes.md and a progress log current as you go, so the final summary is accurate.
+
+Staying in step with the base, every 2 days (the base and these two prompts keep changing; this keeps every port current
+without anyone having to remember):
+- Once the port builds and runs, set a recurring timer that brings this session back every 2 days: ask me to create a
+  scheduled task ("every 2 days at 09:00: sync <SHORT> with the ultimate base"), or, while the session stays open, a
+  loop with that interval. Write the timer down in docs/<SHORT>-notes.md so a later session keeps it.
+- Each time it fires:
+  1. Fetch the base and compare its newest commit with the one this port is at (docs/ultimate-sync.md). Nothing new: one
+     line in the progress log, and stop.
+  2. Take every new base port with tools/ult_port_sync.py --range <last>..<newest> (building.md, section 7): all of them,
+     none left out because it does not look important; in a conflict keep this game's own code and the base's change.
+  3. Read what changed in the prompts since the last sync:
+     git diff <last>..<newest> -- docs/porting-a-360-game-prompt.md docs/rebasing-a-port-prompt.md
+     Every new or changed step that applies to this port and is not done here yet: do it now (a new census, a tool to run,
+     a default to settle, rules to make with the predictor, a key to check). A step that needs the console waits for my
+     word: list it.
+  4. Code generation or post_codegen changed: make the game's generated tree again. The shader translator changed:
+     rebuild the shader package and the DKSH cache. Then build, and check on the PC and in the emulator before committing.
+  5. Write the new base commit, the date, the prompt steps done and the ones left (with why) into docs/ultimate-sync.md.
+  6. Tell me in one short message: the base ports taken, the prompt steps done, what waits for the console, and anything
+     that needs my decision. No push without my say.
 
 At <STOP_TIME> stop, and report:
 - what works on the PC, in the emulator, and in the package
