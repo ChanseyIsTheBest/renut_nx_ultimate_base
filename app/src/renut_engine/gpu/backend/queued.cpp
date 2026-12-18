@@ -265,7 +265,8 @@ static_assert(sizeof(HostRoundFlags) == 64, "the round's line stays one line");
 HostRoundFlags g_host_round;
 // (A/B 707) the lines of [p, p + n) asked for writing, the first 2 KB of them (a hint: prfm never faults; past that the
 // core's stream prefetch follows the copy, and more prfm cost more than they save).
-[[gnu::always_inline]] inline void PrefetchForWrite(const void *p, size_t n) {
+// (2026-12-19, rr6-nx's sync: not named PrefetchForWrite, a Windows SDK macro (winnt.h) that stopped the PC build)
+[[gnu::always_inline]] inline void PrefetchLinesForWrite(const void *p, size_t n) {
   const char *c = static_cast<const char *>(p);
   n = std::min<size_t>(n, 2048);
   for (size_t k = 0; k < n; k += 64)
@@ -4600,14 +4601,14 @@ uint64_t g_backlog_cap = ~uint64_t(0);
     NoteGrow(kGrowUpVertices, capture->vertices.capacity(), up_vertex_bytes);  // ssasr-nx (the malloc census)
     GrowWithRoom(capture->vertices, up_vertex_bytes, 1024);
     if (g_host_round.copy_ahead)  // renut-ultimate (A/B 707)
-      PrefetchForWrite(capture->vertices.data(), up_vertex_bytes);
+      PrefetchLinesForWrite(capture->vertices.data(), up_vertex_bytes);
     capture->vertices.assign(call.up_vertices, call.up_vertices + up_vertex_bytes);
   }
   if (call.up_indices) {
     NoteGrow(kGrowUpIndices, capture->indices.capacity(), up_index_bytes);
     GrowWithRoom(capture->indices, up_index_bytes, 1024);
     if (g_host_round.copy_ahead && capture->indices.capacity() >= up_index_bytes)  // renut-ultimate (A/B 707)
-      PrefetchForWrite(capture->indices.data(), up_index_bytes);
+      PrefetchLinesForWrite(capture->indices.data(), up_index_bytes);
     capture->indices.assign(call.up_indices, call.up_indices + up_index_bytes);
   }
   // renut-ultimate (A/B 732): the drawing device's bytes from the setter line (the same address), not GuestPtr's base.
@@ -4799,11 +4800,11 @@ void FlushDeferredVertices(u32 device_va) {
   NoteGrow(kGrowDeferred, deferred.capture->vertices.capacity(), deferred.bytes);  // ssasr-nx (the malloc census)
   GrowWithRoom(deferred.capture->vertices, deferred.bytes, 8192);
   if (g_host_round.copy_ahead)  // renut-ultimate (A/B 707)
-    PrefetchForWrite(deferred.capture->vertices.data(), deferred.bytes);
+    PrefetchLinesForWrite(deferred.capture->vertices.data(), deferred.bytes);
   deferred.capture->vertices.assign(deferred.scratch, deferred.scratch + deferred.bytes);
   if (deferred.index_scratch && deferred.index_bytes) {
     if (g_host_round.index_ahead && deferred.capture->indices.capacity() >= deferred.index_bytes)  // (A/B 753)
-      PrefetchForWrite(deferred.capture->indices.data(), deferred.index_bytes);
+      PrefetchLinesForWrite(deferred.capture->indices.data(), deferred.index_bytes);
     deferred.capture->indices.assign(deferred.index_scratch, deferred.index_scratch + deferred.index_bytes);
   }
   // blur-nx (2026-11-13, #52's census): the vertex bytes the flush copies (a scratch ring could leave them in place).
