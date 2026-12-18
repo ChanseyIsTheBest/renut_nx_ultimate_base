@@ -113,6 +113,7 @@ Windows, LLVM clang and the VS Build Tools for the PC build; devkitA64, libnx an
 | [docs/README.md](docs/README.md) | The index: where to start for each task, and what each page is |
 | [docs/building.md](docs/building.md) | Building, code generation, the shaders, the Switch builds, PGO, the installer, tests |
 | [docs/porting-a-360-game-prompt.md](docs/porting-a-360-game-prompt.md) | Starting a new port from the base: the order of work and the rules |
+| [docs/syncing-a-port-prompt.md](docs/syncing-a-port-prompt.md) | Bringing a port up to the base's newest commit: the order of work, every 2 days |
 | [docs/ultimate-fixes.md](docs/ultimate-fixes.md) | Every fix the base took, with its source, evidence, tests and switch |
 | [docs/changelog.md](docs/changelog.md) | One line per port |
 | [docs/off-by-default.md](docs/off-by-default.md) | The switches that are off by default, and why |

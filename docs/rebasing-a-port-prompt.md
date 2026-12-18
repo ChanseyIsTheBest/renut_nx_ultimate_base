@@ -668,21 +668,10 @@ without anyone having to remember):
 - Once the rebased branch builds and runs, set a recurring timer that brings this session back every 2 days: ask me to create a
   scheduled task ("every 2 days at 09:00: sync <SHORT> with the ultimate base"), or, while the session stays open, a
   loop with that interval. Write the timer down in docs/<SHORT>-notes.md so a later session keeps it.
-- Each time it fires:
-  1. Fetch the base and compare its newest commit with the one this port is at (docs/ultimate-sync.md). Nothing new: one
-     line in the progress log, and stop.
-  2. Take every new base port with tools/ult_port_sync.py --range <last>..<newest> (building.md, section 7): all of them,
-     none left out because it does not look important; in a conflict keep this game's own code and the base's change.
-  3. Read what changed in the prompts since the last sync:
-     git diff <last>..<newest> -- docs/porting-a-360-game-prompt.md docs/rebasing-a-port-prompt.md
-     Every new or changed step that applies to this port and is not done here yet: do it now (a new census, a tool to run,
-     a default to settle, rules to make with the predictor, a key to check). A step that needs the console waits for my
-     word: list it.
-  4. Code generation or post_codegen changed: make the game's generated tree again. The shader translator changed:
-     rebuild the shader package and the DKSH cache. Then build, and check on the PC and in the emulator before committing.
-  5. Write the new base commit, the date, the prompt steps done and the ones left (with why) into docs/ultimate-sync.md.
-  6. Tell me in one short message: the base ports taken, the prompt steps done, what waits for the console, and anything
-     that needs my decision. No push without my say.
+- Each time it fires, follow docs/syncing-a-port-prompt.md with this port's names filled in: take every base commit
+  since the one in docs/ultimate-sync.md (tools/ult_port_sync.py --range, all of them), do the steps the base's prompts
+  gained since then, regenerate and rebuild what the changes need, check on the PC and in the emulator, record it in
+  docs/ultimate-sync.md, and tell me in one short message. Console steps wait for my word. No push without my say.
 
 When done, report:
 - the base commit the branch is at, that it is the base's newest, and the result of the check above: every commit taken, and
