@@ -1367,6 +1367,10 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   728, 730, 732, 733; -0.5 %) and 685 (753, 758; -0.2 %); left out the 22 others (prefetch hints and switches that came out
   slower or flat) and three refills (the critical section note once a thread, Take in batches, plain clear / resolve items:
   no gain). With port 950 about -4 % of the draw thread standing still in the hub.
+- Port 974: the machine copies' raw rule ends a vector register's raw pair at a macro that writes the register by name
+  (REX_STACK_FWD4, the reload from the frame). Before, a register changed in the frame and reloaded was stored as its
+  first bytes: Ridge Racer 6's attract race drew no world on the Switch. `RENUT_RAW_MACRO_WRITES` (on). Copies made
+  with the old rule need making afresh; Katamari's are unchanged.
 - Port 960: the Switch exception handler commits guest physical memory on its first touch inside the guest window
   too (switch_commit_on_first_touch, on). Before, RexGmQueryProtect's 'found, no access' answer for an uncommitted page
   kept the commit step from running there, and the first touch was fatal on the console (Table Tennis's finding: it
