@@ -1367,6 +1367,11 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   728, 730, 732, 733; -0.5 %) and 685 (753, 758; -0.2 %); left out the 22 others (prefetch hints and switches that came out
   slower or flat) and three refills (the critical section note once a thread, Take in batches, plain clear / resolve items:
   no gain). With port 950 about -4 % of the draw thread standing still in the hub.
+- Ports 985-987, from Space Marine's pull request (BanhMi93P), reworked: the fast pipeline table in .bss (2.39 MB less NRO
+  for Katamari); a wider generic shader variant, so a variant missing from the cache compiles in the background instead of
+  stopping the frame (renut_deko3d_generic_drops_wide; the cache tool makes the same variants, and an older cache's are used
+  first); REX_LOAD_UNALIGNED when tools/vec_unaligned_loads.py did not define it. Their study is
+  docs/ultimate-performance-spacemarine-study.md.
 - Port 984: the device AddRef hook counts where d3d.h says (it was a fixed 0x3C): a port with another device head
   can no longer have AddRef and Release disagree (Table Tennis's character-select crash).
 - Port 978: a fix for a PC hang at a loading screen (Ridge Racer 6, about one run in four): suspend counts on Windows read
