@@ -157,7 +157,9 @@ The work, in order
    (app/src/renut_engine/gpu, app/thirdparty/plume, the uam shader pipeline, tools/switch_shaders.ps1 for the shader
    package, tools/deko3d_variant_cache.py for the DKSH cache; a release's from the console's own pipeline_list.bin, deko3d_variants.txt
    and log: one from an emulator race had 699 of the 906 variants PGR3's console drew in the same race; since port 794 the cache also
-   takes `--raw-inputs LIST` from a list this build wrote, or the raw vertex inputs' vertex shaders compile on the console). Get it drawing this game, with NVK not linked (deko3d
+   takes `--raw-inputs LIST` from a list this build wrote, or the raw vertex inputs' vertex shaders compile on the console). A game
+   that draws in predicated tiles, or whose pipeline list predates version 8: ssasr_gpu_pixel_origin_spec = false in its toml and the
+   cache made with `--drop 1378` (port 979; banjo-nx's Nuts & Bolts missed 599 variants in its first minute without). Get it drawing this game, with NVK not linked (deko3d
    only). Nothing Katamari decided carries over untested: the game-specific decisions of porting-guide-renderer.md
    section 2 ("What your game decides") each get a census first, including where this game keeps its shaders: scan
    every data file for shader containers (flags 0x102A11xx) and dump them all into the build. Renut skips every draw

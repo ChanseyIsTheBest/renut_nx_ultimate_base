@@ -40,6 +40,21 @@ the PopCap ports, F3NX, nier-nx and blacklight_reswitch have no signature (no im
 A native declines what it does not cover exactly, and the machine copy runs. Step 5 is what shows that it is right: no native
 is on without it.
 
+Three things a match does not show (banjo-nx's port of 92 natives to Nuts & Bolts, 2026-12-19; 34 of the 111 matches it was
+given were right there):
+
+- **The callees.** A match compares the function only. A native that does its callees' work itself (PGR3's `sprintf_s`, the
+  formatter; PGR4's `getbits`, the refill) is wrong where your game's callees differ: check them too (port 907's call-closure
+  rule), and let the guard compare it before it stays on.
+- **The frame.** Some calling natives write only the back chain (`G*_ENTER`) where their function also saves LR and r30 / r31
+  below r1 (PGR3's scalar deleting destructors, `FlushPackets`, `ProcessEffects`, the unwind funclets; PGR4's
+  `GetMasteringVoice`). The guard cannot compare those (they stop at their calls), so port 907's frame-words rule is the only
+  check: such a native writes the saves too, or is refused where the function makes them.
+- **Dead results.** The headers set results with `REX_DEAD_DEF` where their own game's caller never read them. A build that
+  leaves dead definitions out (renut_pch.h's default) then hands garbage to a game whose caller does read them (N&B's
+  `GetMasteringVoice`: r3, a fatal call at the device release). Put the ported natives inside a wrapper that turns
+  `REX_DEAD_DEF` on, as Beautiful Katamari's `katamari_sdk_natives.h` does.
+
 ## What is here
 
 - `natives.csv`: one row a native: game, port, XDK, address, id, kind, function, exact registers, what it is with its evidence,

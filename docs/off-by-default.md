@@ -658,16 +658,13 @@ From hydro-thunder-nx 92606f50 (2026-12-16). Each is a choice or a diagnostic, n
 Its other two ports are on: `spacemarine_renut_lut_tall` (port 971: the LUT copy-back also for a 64 x 1024 strip, only where a 3D fetch
 was noted over the destination) and `SPACEMARINE_CARDS_DFORM_DERIVED` (port 973: fewer card marks, none on the stack).
 
-## 32. Game-code idea 6, the reloads after calls (port 975)
+## 32. Game-code idea 6, the reloads after calls (ports 975-977): on again
 
-| Key | What it does | Why it is off |
-| --- | --- | --- |
-| `SSASR_CALL_RELOADS` (environment, post_codegen; off unless `1`) | tools/call_reloads.py: a guest reload after a call takes the value read or written before the call when the callee's write summary cannot reach the address | Wrong code (banjo-nx's sync, 2026-12-19; the user: "turn it off, it is incorrect codegen"). Its CALL pattern knows only `sub_<ADDRESS>` calls, so a call of a named generated function (`rex_<name>`) writes nothing as far as it knows: N&B's PC self-check found 4,650 wrong forwards at start-up (sub_82C8AC28, the end pointer of rex_strtoxl). Was on since game-code batch 1 (ports 663-708) |
-
-To bring it back: the tool has to see every call (the names DEFINE_REX_FUNC defines, sub_ or not; any other `X(ctx, base)` as ALL),
-then a game's PC self-check (REX_STACK_FWD_VERIFY) must show 0 differences. The first half is port 976 (2026-12-19:
-Beautiful Katamari's output byte-identical, N&B's two strtol forwards gone, 124 forwards across named calls out, 77 new);
-the second waits for N&B's PC self-check.
+`SSASR_CALL_RELOADS` (environment, post_codegen) was off from port 975 to 977 on 2026-12-19: tools/call_reloads.py knew only
+`sub_<ADDRESS>` calls, so a call of a named generated function wrote nothing as far as it knew (Banjo-Kazooie: Nuts & Bolts'
+PC self-check: 4,650 wrong forwards at start-up, strtol's end pointer). Port 976 made the tool see every call
+(`RENUT_CALL_RELOADS_NAMED`, on), and port 977 turned idea 6 on again by default at the user's word. `SSASR_CALL_RELOADS=0`:
+not run. A port with named functions should still run its PC self-check (REX_STACK_FWD_VERIFY: 0 differences).
 
 ## Keeping this page
 

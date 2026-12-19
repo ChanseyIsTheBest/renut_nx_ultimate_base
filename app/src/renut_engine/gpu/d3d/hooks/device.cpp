@@ -1210,7 +1210,12 @@ void D3DDevice_InsertCallback_hook(u32 device, u32 /*type*/, u32 callback, u32 c
 // Device queries, thread ownership, presentation state
 // ---------------------------------------------------------------------------
 
-constexpr u32 kDeviceOffsetReferenceCount = 0x3C;
+// Port 984 (tabletennis-nx, 2026-12-19): from the struct, so AddRef and Release (which reads d3d::Device) never disagree.
+// Ports whose d3d.h has XDK 2135's device head (m_ReferenceCount at +0x0C: Table Tennis, Ridge Racer 6, PGR3) kept
+// 0x3C here: every hooked AddRef missed the count and the next Release took the last-release path mid-game
+// (UninitializeDevice: Table Tennis's character select crashed). The base's own value stays 0x3C (d3d.h asserts it).
+constexpr u32 kDeviceOffsetReferenceCount = offsetof(d3d::Device, m_ReferenceCount);
+static_assert(kDeviceOffsetReferenceCount == 0x3C, "Beautiful Katamari's device head (a port with another: this assert goes, the offset follows d3d.h)");
 constexpr u32 kDeviceOffsetOwnerThread = 0x2A88;
 constexpr u32 kDeviceCapsVa = 0x820FC1F8;  // N&B's constant D3DCAPS9 (katamari-nx: 0x82161B30->0x820FC1F8)
 constexpr u32 kDeviceCapsSize = 0x130;
