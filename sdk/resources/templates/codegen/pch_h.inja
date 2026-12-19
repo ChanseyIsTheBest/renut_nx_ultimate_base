@@ -478,3 +478,12 @@ inline i32& ppc_msr_off_depth_() {
       --ppc_msr_off_depth_();     \
   } while (0)
 #endif  // REX_MSR_GLOBAL_LOCK
+
+// batch 8 idea 355: unaligned 16-byte guest vector load (one unaligned load + byte-reverse)
+#ifndef REX_LOAD_UNALIGNED
+#if defined(REX_BSWAP128_TWO)
+#define REX_LOAD_UNALIGNED(a) REX_BSWAP128_TWO(simde_mm_loadu_si128((const simde__m128i*)REX_RAW_ADDR(a)))
+#else
+#define REX_LOAD_UNALIGNED(a) REX_BSWAP128(simde_mm_loadu_si128((const simde__m128i*)REX_RAW_ADDR(a)))
+#endif
+#endif
