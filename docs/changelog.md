@@ -1367,6 +1367,13 @@ Ports 1-43 are the first round: the universal fixes of the other ports' renderer
   728, 730, 732, 733; -0.5 %) and 685 (753, 758; -0.2 %); left out the 22 others (prefetch hints and switches that came out
   slower or flat) and three refills (the critical section note once a thread, Take in batches, plain clear / resolve items:
   no gain). With port 950 about -4 % of the draw thread standing still in the hub.
+- Port 976: idea 6's tool (call_reloads.py) sees every call: named functions get write summaries, and a call of an
+  unknown name or a hooked named function may write anything. Katamari's output is unchanged; Nuts & Bolts' wrong
+  strtol forwards are gone. Idea 6 stays off until a game's PC self-check shows 0 differences.
+- Port 975: game-code idea 6 (tools/call_reloads.py, the reloads after calls) is off by default again
+  (SSASR_CALL_RELOADS=1 runs it). It cannot see calls of named generated functions, and gave wrong code in
+  Banjo-Kazooie: Nuts & Bolts (4,650 wrong forwards at start-up). Katamari's forwards were right, and go at its
+  next code generation.
 - Port 974: the machine copies' raw rule ends a vector register's raw pair at a macro that writes the register by name
   (REX_STACK_FWD4, the reload from the frame). Before, a register changed in the frame and reloaded was stored as its
   first bytes: Ridge Racer 6's attract race drew no world on the Switch. `RENUT_RAW_MACRO_WRITES` (on). Copies made
