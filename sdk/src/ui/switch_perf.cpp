@@ -950,28 +950,29 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
   {
     static bool started = false;
     static bool has_clkrst = false;
-    static ClkrstSession sessions[3]{};
     static u64 cores_mask = 0;
     if (!started) {
       started = true;
       if (R_FAILED(svcGetInfo(&cores_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
         cores_mask = 0;
       }
-      if (R_SUCCEEDED(clkrstInitialize())) {
-        static const PcvModuleId modules[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
-        has_clkrst = true;
-        for (unsigned i = 0; i < 3; ++i) {
-          if (R_FAILED(clkrstOpenSession(&sessions[i], modules[i], 3))) {
-            has_clkrst = false;
-          }
-        }
-      }
     }
     u32 hz[3] = {0, 0, 0};
-    if (has_clkrst) {
+    if (R_SUCCEEDED(clkrstInitialize())) {
+      static const PcvModuleId modules[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
+      has_clkrst = true;
       for (unsigned i = 0; i < 3; ++i) {
-        clkrstGetClockRate(&sessions[i], &hz[i]);
+        static ClkrstSession session{};
+        if (R_SUCCEEDED(clkrstOpenSession(&session, modules[i], 3)) {
+          clkrstGetClockRate(&session, &hz[i]);
+          clkrstCloseSession(&session);
+        }
+        else {
+          has_clkrst = false;
+          break;
+        }
       }
+      clkrstExit();
     }
     unsigned cores = 0;
     for (unsigned i = 0; i < 64; ++i) {
