@@ -56,11 +56,33 @@ class TestDraw(unittest.TestCase):
     def test_note_then_test(self):
         # (port 1535: in CompositeHooksLocked, after the draw and after an exchange of images in its place)
         i = self.s.index('NoteCompositeEarlierLocked(ps.hash);')
-        j = self.s.index('CompositeTarget(targets.colors[0]) && CompositeAfterOkLocked(ps.hash)) {')
+        j = self.s.index('const bool scene = composite && CompositeAfterOkLocked(ps.hash);')
         self.assertLess(i, j)
         self.assertEqual(self.s.count('CompositeHooksLocked(*ps, targets, '), 2)
         # FSR 3.1 has a texture that shares the scene's image drawn out only where it writes that image (port 1341)
         self.assertIn('(Fsr3Chosen() && targets.colors[0]->scale == UiScale())', self.s)
+
+    def test_whole_picture(self):
+        # port 2081 (renut_aa_whole_picture): asked once for each composite; the scene's copy waits; a frame without a scene has the smoothing and
+        # nothing else of the hook (no scale to the display, not counted as play)
+        k = self.s.index('static bool CompositeHooksNowLocked(')
+        hook = self.s[k:self.s.index('\n}\n', k)]
+        self.assertEqual(hook.count('AaTurnLocked('), 1)
+        self.assertIn('composite ? AaTurnLocked(ps.hash, scene, targets.colors[0]) : AaTurn::kAsBefore', hook)
+        self.assertIn('turn != AaTurn::kWait && SmaaAfterPs(ps.hash)', hook)
+        i = hook.index('if (turn == AaTurn::kLast && !scene) {')
+        menu = hook[i:hook.index('return true;', i)]
+        self.assertIn('CompositeHookRunLocked(targets.colors[0], true, false, true, false)', menu)
+        self.assertLess(menu.index('DepthHandOverBeforeBindLocked('), menu.index('CompositeHookRunLocked('))
+        self.assertLess(i, hook.index('if (scene) {'))
+        self.assertIn('if (turn == AaTurn::kLastAgain)\n      Cmaa2AgainLocked();', hook)
+        r = read(*GPU, 'render', 'smaa.cpp')
+        i = r.index('banjo::renut_gpu::AaTurn AaTurnLocked(')
+        turn = r[i:r.index('\n}\n', i)]
+        self.assertIn('REXCVAR_GET(renut_aa_whole_picture) && !REXCVAR_GET(renut_smaa_after_last_strip)', turn)
+        self.assertLess(turn.index('if (!on)'), turn.index('for (const auto &p'))
+        self.assertIn('if (!listed || !SmaaAfterPs(ps_hash))', turn)
+        self.assertIn('REXCVAR_DEFINE_BOOL(renut_aa_whole_picture, false,', r)
 
     def test_follow_in_the_draw(self):
         m = re.search(r'if \(ps && DrawSummaryOf\(\*ps\)\.ui_follow && targets\.color_count >= 1 && '
@@ -124,6 +146,9 @@ class TestKatamari(unittest.TestCase):
         self.assertEqual(d['banjo_renut_composite_after_ps'], '1A1FE07D0DD2A67A:464A90A8C7EB2388')
         self.assertEqual(d['banjo_renut_ui_follow_ps'], '1A1FE07D0DD2A67A')
         self.assertTrue(d['banjo_renut_smaa'])
+        # the user, 2026-12-29 (1.0.4)
+        self.assertTrue(d['renut_aa_whole_picture'])
+        self.assertEqual((d['msaa_level'], d['renut_aa_handheld'], d['renut_aa_docked'], d['log_level']), (1, 'CMAA2', 'CMAA2', 'off'))
 
 
 if __name__ == '__main__':

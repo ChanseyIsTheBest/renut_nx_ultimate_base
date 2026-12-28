@@ -72,11 +72,11 @@ the native's comment.
   where. The counts may be right all the same.
 - A native that is no `n_<ID>.h` (the natives library): `--programs COPIES.elf SHIPPED.elf` takes `sub_<ID>` from two whole programs, the first built
   with that native's line out of `hand.txt`.
+  Read its line `not run, stand-ins:` (with `--each`): a function named there was skipped. If your native stands in it, both sides ran the copy, and "equal" and
+  100 % say nothing. Which functions are followed is one expression in `Cpu.run`.
 - Another port: `tools/native_bench/bench.json` says `"pch"`, the generated `renut_pch.h` of the build that is counted (the game's function
   table is read from it; default `app/generated/renut_pch.h`), and `"hooks"`, the file with the renderer's stand-ins (`""`: none, for a game whose hooks nobody wrote down).
 - Calls that run through a self-check show it: a native that compares itself in its first 2,000 calls counts ten times too dear. Set its counter past that first.
-  Read its line `not run, stand-ins:` (with `--each`): a function named there was skipped. If your native stands in it, both sides ran the copy, and "equal" and
-  100 % say nothing. Which functions are followed is one expression in `Cpu.run`.
 - It takes ten seconds to start and about seven for 100,000 instructions: `--calls 4` picks four calls spread over the session.
 
 ## Writing one here

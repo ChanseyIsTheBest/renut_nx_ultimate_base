@@ -3,6 +3,8 @@
 
 #include <cstdint>
 
+#include "renut_engine/gpu/render/whole_picture_rule.h"  // port 2081
+
 namespace renut::gpu {
 
 struct HostSurface;
@@ -20,6 +22,9 @@ bool CompositeTarget(const HostSurface *surface);
 bool CompositeEarlierPs(uint64_t ps_hash);
 void NoteCompositeEarlierLocked(uint64_t ps_hash);
 bool CompositeAfterOkLocked(uint64_t ps_hash);
+// Port 2081 (renut_aa_whole_picture; whole_picture_rule.h): what the anti-aliasing does at this composite's draw, asked once for each of them.
+// 'scene': CompositeAfterOkLocked's answer.
+banjo::renut_gpu::AaTurn AaTurnLocked(uint64_t ps_hash, bool scene, const HostSurface *target);
 // The user (2026-12-18, Katamari): a final copy's pixel shader (banjo_renut_ui_follow_ps; surfaces.h FollowUiLocked).
 bool UiFollowPs(uint64_t ps_hash);
 // ssasr-nx (2026-12-01): whether it is a composite SMAA alone follows (banjo_renut_smaa_also_after_ps: the menus'), not

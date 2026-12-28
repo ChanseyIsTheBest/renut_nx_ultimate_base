@@ -140,7 +140,8 @@ def num(s):
 def option(name, other): return int(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else other
 
 # The renderer's functions that hooks.cpp stands in for, by this game's addresses (bench.json's `hooks` = "": none; `hook` below knows Table Tennis').
-HOOKS_CPP = ROOT + '/' + nb.CONFIG['hooks'] if nb.CONFIG.get('hooks', 'tools/native_bench/hooks.cpp') else ''
+HOOKS_CPP = nb.CONFIG.get('hooks', 'tools/native_bench/hooks.cpp')  # no key: the default (tabletennis-nx, 2026-12-29: it was a KeyError)
+HOOKS_CPP = HOOKS_CPP and ROOT + '/' + HOOKS_CPP
 HOOKS = set(int(x, 16) for x in re.findall(r'^HOOK\((\w{8})\)', open(HOOKS_CPP, encoding='utf-8').read(), re.M)) if HOOKS_CPP else set()
 
 ARGS = {}

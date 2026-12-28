@@ -793,8 +793,15 @@ void LsfgPrepare(bool asked) {
     };
     const TaaText& tt = kTaaText[g_lang >= 0 && g_lang < kMenuLanguages ? g_lang : 0];
     const char* const cmaa2_text = kCmaa2Text[g_lang >= 0 && g_lang < kMenuLanguages ? g_lang : 0];
-    add(T_AA_HANDHELD, "renut_aa_handheld", false, aa(), 1, std::string(Tr(H_AA_HANDHELD)) + (cmaa2 ? cmaa2_text : "") + (taa ? tt.choice : ""));
-    add(T_AA_DOCKED, "renut_aa_docked", false, aa(), 1, std::string(Tr(H_AA_DOCKED)) + (cmaa2 ? cmaa2_text : "") + (taa ? tt.choice : ""));
+    // katamari-nx 1.0.4 (the user, 2026-12-29: "default AA for both handheld and docked to CMAA2"): its built-in settings say so, and the menu's
+    // reset gives it there; the base's default stays SMAA.
+#if defined(KATAMARI_BUILTIN_CONFIG)
+    const int aa_default = cmaa2 ? 3 : 1;
+#else
+    constexpr int aa_default = 1;
+#endif
+    add(T_AA_HANDHELD, "renut_aa_handheld", false, aa(), aa_default, std::string(Tr(H_AA_HANDHELD)) + (cmaa2 ? cmaa2_text : "") + (taa ? tt.choice : ""));
+    add(T_AA_DOCKED, "renut_aa_docked", false, aa(), aa_default, std::string(Tr(H_AA_DOCKED)) + (cmaa2 ? cmaa2_text : "") + (taa ? tt.choice : ""));
     if (taa) {
       std::vector<Choice> frames;
       for (int n : {2, 4, 6, 8, 12, 16, 24, 32})
@@ -861,13 +868,8 @@ void LsfgPrepare(bool asked) {
          C("1920x1080", "1080", "1080")},
         2, lt.size_help);
   }
-  // katamari-nx (2026-11-24, the user: "Make sure 4xmsaa is on by default"): Katamari's default is 4x (its toml and
-  // built-in settings), so the menu's reset gives 4x there; the base's default stays off (port 118).
-#if defined(KATAMARI_BUILTIN_CONFIG)
-  constexpr int kMsaaDefault = 2;
-#else
+  // The base's default is off (port 118), and Katamari's too since 1.0.4 (the user, 2026-12-29; 1.0.2 and 1.0.3 had 4x): what the menu's reset gives.
   constexpr int kMsaaDefault = 0;
-#endif
   add(T_MSAA, "msaa_level", false, {C(Tr(C_OFF), "1", "1"), C("2x", "2", "2"), C("4x", "4", "4"), C("8x", "8", "8")}, kMsaaDefault,
       std::string(Tr(H_MSAA)) + kMsaa8Help[g_lang >= 0 && g_lang < kMenuLanguages ? g_lang : 0] + (rex::cvar::GetFlagInfo("renut_taa_frames") ? kTaaText[g_lang >= 0 && g_lang < kMenuLanguages ? g_lang : 0].msaa : ""));
   // Port 540 (pgr3-nx): MSAA and SMAA per console mode, when the per-mode keys rule (else the rows above stay as they

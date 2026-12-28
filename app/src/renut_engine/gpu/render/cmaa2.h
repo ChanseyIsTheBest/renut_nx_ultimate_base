@@ -17,6 +17,8 @@ bool Cmaa2Possible();
 //   kCannot   nothing recorded: SMAA may stand in.
 enum class Cmaa2Result : uint8_t { kRan, kDone, kCannot };
 Cmaa2Result Cmaa2RunLocked(HostSurface *surface);
+// Port 2081: the next run is a second one of this frame that is wanted (the last copy, after a scene that was smoothed and then scaled).
+void Cmaa2AgainLocked();
 // Another anti-aliasing is chosen: its textures and buffer go.
 void Cmaa2LeaveSlowLocked();
 extern bool g_cmaa2_entered;

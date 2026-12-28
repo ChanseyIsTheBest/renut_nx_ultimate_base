@@ -2244,3 +2244,5 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2078: The game menu has two pages fewer: upscaling is on the resolution's page ("Resolution and upscaling"), and System is one page. A tab with one page has no list on top.
 - Port 2079: The Switch build fixes the on/off keys of every hand-written function, however many a game has and whatever its list is called; before, games with a list of their own (Table Tennis, Project Gotham Racing 3) still asked at every call.
 - Port 2080: `tools/native_bench/cycles.py` no longer calls two programs' results different because of its own call table (Table Tennis).
+- Port 2081: SMAA and CMAA2 can smooth the whole picture at the frame's last copy: characters and faces drawn over the scene, and menus (Beautiful Katamari). Key `renut_aa_whole_picture`, on for Katamari.
+- Port 2082: `tools/pgo_profile_check.py` no longer calls functions lost that only moved to another line since the training.

@@ -858,6 +858,7 @@ frame. Its console figure, 16.9 to 21.8 fps, also had PGO, LTO and dynamic resol
 | Key | What it does when on | Why it is off |
 | --- | --- | --- |
 | `renut_smaa_after_last_strip` | SMAA, FXAA and the upscale wait for the last draw of the composite (they run before the frame's next draw with another pixel shader) | For a composite drawn in strips (Table Tennis: 8). In a game that draws its composite once it only moves the pass; a frame that draws nothing after its composite gets none |
+| `renut_aa_whole_picture` | With `banjo_renut_composite_after_ps`: SMAA and CMAA2 follow the frame's last copy instead of the scene's, and frames without a scene (menus) are smoothed too (port 2081) | For a game that draws 3D things over its finished scene. The HUD and its text are smoothed with them, which the original does not do. Katamari's built-in settings turn it on (the user, 2026-12-29) |
 | `renut_declaration_kept_reference` | A vertex declaration starts with one reference more, which Renut keeps | For a game whose own code holds an inlined copy of Release (Table Tennis's crash in the character select). A declaration the game lets go of is never freed: a leak in a game that makes them all the time |
 
 ## 36. FSR 3.1 (ports 1340-1346)

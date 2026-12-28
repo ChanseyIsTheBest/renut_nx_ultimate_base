@@ -26,6 +26,8 @@
 #include "renut_engine/gpu/render/smaa.h"
 #include "renut_engine/gpu/render/composite_rule.h"  // port 821
 #include "renut_engine/gpu/render/composite_after_rule.h"  // the user (2026-12-18, Katamari)
+#include "renut_engine/gpu/render/ui_scale.h"  // port 2081: UiScaleWillRunLocked
+#include "renut_engine/gpu/render/fsr3.h"  // port 2081: Fsr3Chosen
 
 #include <bit>
 #include <chrono>
@@ -717,6 +719,36 @@ void NoteCompositeEarlierLocked(uint64_t ps_hash) {
 bool CompositeAfterOkLocked(uint64_t ps_hash) {
   const CompositeAfter &c = CompositeAfterState();
   return c.pairs.empty() || banjo::renut_gpu::CompositeAfterOk(c.pairs, c.seen.data(), ps_hash, TextureFrameLocked());
+}
+
+// Port 2081 (the user, 2026-12-29).
+REXCVAR_DEFINE_BOOL(renut_aa_whole_picture, false, "Renut",
+                    "With banjo_renut_composite_after_ps: SMAA and CMAA2 follow the frame's last copy, not the scene's, so what the game draws over the "
+                    "scene is smoothed too (characters in a corner, a face that talks; the HUD with them), and frames without a scene (menus). Once a "
+                    "frame as before; with an upscale, CMAA2 before it and at the last copy. FXAA, TAA and FSR 3.1 as they were. false: the scene alone")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DECLARE(bool, renut_smaa_after_last_strip);
+banjo::renut_gpu::AaTurn AaTurnLocked(uint64_t ps_hash, bool scene, const HostSurface *target) {
+  using banjo::renut_gpu::AaTurn;
+  static const bool on = REXCVAR_GET(renut_aa_whole_picture) && !REXCVAR_GET(renut_smaa_after_last_strip);
+  if (!on) [[likely]]
+    return AaTurn::kAsBefore;
+  bool listed = false;
+  for (const auto &p : CompositeAfterState().pairs)
+    listed |= p.composite == ps_hash;
+  if (!listed || !SmaaAfterPs(ps_hash))  // (a composite without an earlier shader is the scene's alone; or no SMAA, no CMAA2)
+    return AaTurn::kAsBefore;
+  static banjo::renut_gpu::WholePicture picture;
+  const uint32_t lost = picture.lost;
+  const AaTurn turn = picture.Take(TextureFrameLocked(), scene, UiScaleWillRunLocked(target), banjo::renut_gpu::TaaOn() || Fsr3Chosen());
+  if (picture.lost != lost && lost < 8) [[unlikely]]
+    RGPU_INFO("[smaa] renut_aa_whole_picture: a frame's last copy did not come: 60 frames as without it");
+  static uint32_t said = 0;
+  if (const uint32_t bit = turn == AaTurn::kLast ? scene ? 1u : 2u : turn == AaTurn::kLastAgain ? 4u : 0u; bit & ~said) [[unlikely]] {
+    said |= bit;
+    RGPU_INFO("[smaa] renut_aa_whole_picture: smoothed at the last copy {}", bit == 1 ? "of a frame with a scene" : bit == 2 ? "of a frame without a scene" : "after the scale to the display");
+  }
+  return turn;
 }
 
 bool UiFollowPs(uint64_t ps_hash) {

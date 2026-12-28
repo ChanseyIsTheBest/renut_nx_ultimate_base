@@ -508,6 +508,12 @@ bool Cmaa2Possible() {
 #endif
 }
 
+void Cmaa2AgainLocked() {  // port 2081
+#if defined(PLUME_DEKO3D)
+  g_cmaa2.last_frame = UINT64_MAX;
+#endif
+}
+
 void Cmaa2LeaveSlowLocked() {
   g_cmaa2_entered = false;
 #if defined(PLUME_DEKO3D)

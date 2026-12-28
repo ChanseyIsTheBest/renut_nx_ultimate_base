@@ -8,9 +8,12 @@ gpu_allow_invalid_fetch_constants = true
 readback_memexport = false
 readback_memexport_fast = false
 disable_msaa = false
-# 2026-11-24 (the user: "Make sure 4xmsaa is on by default"): the game's own 4x MSAA; the base's msaa_level is 1
-# (port 118). The player's katamari.toml (app/katamari_switch.toml) writes 4 too and overrides this.
-msaa_level = 4
+# 2026-12-29 (the user, for 1.0.4: "set default MSAA to 0x and default AA for both handheld and docked to CMAA2"): no MSAA, as the base
+# (port 118), and CMAA2 on the finished picture (port 2060). 1.0.2 and 1.0.3 had the game's own 4x MSAA with SMAA. A katamari.toml those wrote
+# says msaa_level = 4 and still overrides this.
+msaa_level = 1
+renut_aa_handheld = "CMAA2"
+renut_aa_docked = "CMAA2"
 banjo_shader_misses = ""
 log_level = "off"
 # Port 1590 (2026-12-27): with log_level off there is no log and no writer. It was false here, and a test run with the log on wrote to the SD
@@ -190,6 +193,9 @@ banjo_renut_smaa = true
 banjo_renut_smaa_after_ps = "1A1FE07D0DD2A67A"
 banjo_renut_composite_after_ps = "1A1FE07D0DD2A67A:464A90A8C7EB2388"
 banjo_renut_ui_follow_ps = "1A1FE07D0DD2A67A"
+# 2026-12-29 (the user: "the prince in the corner during levels and the item pickup in corner during levels and the menus when selecting save file
+# don't have AA fix that please"): SMAA and CMAA2 at the frame's last copy (port 2081).
+renut_aa_whole_picture = true
 banjo_renut_fur_shells_percent = 75
 banjo_renut_portrait_fur_shells_percent = 50
 banjo_renut_portrait_msaa_samples = 2

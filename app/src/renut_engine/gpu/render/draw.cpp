@@ -30793,8 +30793,21 @@ static bool FastAfterCompositeOn() {
   if ((DrawSummaryOf(ps).composite || DrawSummaryOf(ps).composite_earlier) && DrawLogFrame()) {
     DrawLogComposite(ps, targets, export_count);
   }
-  if (targets.color_count >= 1 && !export_count && DrawSummaryOf(ps).composite &&
-      CompositeTarget(targets.colors[0]) && CompositeAfterOkLocked(ps.hash)) {
+  const bool composite = targets.color_count >= 1 && !export_count && DrawSummaryOf(ps).composite && CompositeTarget(targets.colors[0]);
+  const bool scene = composite && CompositeAfterOkLocked(ps.hash);
+  // Port 2081 (renut_aa_whole_picture): the last copy is smoothed, not the scene's; of a frame without a scene too (nothing else of the hook then).
+  using banjo::renut_gpu::AaTurn;
+  const AaTurn turn = composite ? AaTurnLocked(ps.hash, scene, targets.colors[0]) : AaTurn::kAsBefore;
+  if (turn == AaTurn::kLast && !scene) {
+    if (targets.colors[0]->handed)
+      DepthHandOverBeforeBindLocked(targets.colors[0], nullptr, 0);
+    if (CompositeHookRunLocked(targets.colors[0], true, false, true, false))
+      CompositeHookUnbind();
+    return true;
+  }
+  if (scene) {
+    if (turn == AaTurn::kLastAgain)
+      Cmaa2AgainLocked();
     // sasrt-nx (2026-11-08, sasrt_gpu_handover_with_smaa): a texture still sharing the target's image gets its resolve
     // drawn before SMAA writes the image (the composite draw settled them already; this keeps SMAA safe on its own).
     // pgr4-nx (2026-12-11): FXAA where the console mode's anti-aliasing is FXAA (renut_aa_*: render/fxaa.cpp), as SMAA.
@@ -30802,7 +30815,7 @@ static bool FastAfterCompositeOn() {
     const bool fsr3_after = Fsr3Chosen() && !DrawSummaryOf(ps).smaa_only && fsr3::LikelyLocked();
     // Port 1866: TAA, and SMAA for a frame it cannot run in (SmaaAfterPs says so then too) or a menu's composite.
     const bool taa_after = !fsr3_after && !DrawSummaryOf(ps).smaa_only && banjo::renut_gpu::TaaOn();
-    const bool smaa_after = !fsr3_after && SmaaAfterPs(ps.hash);
+    const bool smaa_after = !fsr3_after && turn != AaTurn::kWait && SmaaAfterPs(ps.hash);
     const bool fxaa_after = !fsr3_after && !smaa_after && FxaaAfterPs(ps.hash);
     // (FSR 3.1 writes the scene's own image only where that has the display's size; else it reads it, as the other upscalers do)
     if (targets.colors[0]->handed && (smaa_after || fxaa_after || taa_after || (Fsr3Chosen() && targets.colors[0]->scale == UiScale())))
