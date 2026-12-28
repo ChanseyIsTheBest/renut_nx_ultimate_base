@@ -329,6 +329,12 @@ render thread between its halves, as much as most targets; only the fast draw pa
 8.6 vs 9.8 ms). **The user (16:5x): the emulator is not for performance A/Bs**, only for the picture; the A/B is the
 console's (renut_ab.toml in the package).
 
+### Which thread is which in the A/B's lines (2026-12-27, console)
+
+The drawing thread (`XT@82225E10`) calls Swap, so the lines' "main thread" is the drawing thread, not `Main XThread`,
+which has a column of its own since port 1593. Every "main thread" number of a Katamari A/B before that is the drawing
+thread's (663: -0.046 ms, 669: -0.177 ms); what a change did to `Main XThread` was only inside "all threads".
+
 ## Codegen options: the register diet (2026-10-30 evening, the user's request)
 
 Every codegen option banjo-nx uses is now on. The three this morning left out needed this game's audits, done on a
@@ -705,6 +711,8 @@ that (a busy moment) it still catches up as before.
   original's order: every call with `katamari_hand_transform_chain_verify` or `banjo_cpu_verify`, else the first
   2000 calls and one in 256. On the A57 the original stored each matrix (byte-swapped) and the next native loaded it
   back at once: failed store forwarding, plus fourteen vector registers written to the context per product.
+  Since port 1861 each of its four paths is a straight line of its own (`Paths`, `PathB`, `PathX`) with every matrix in registers: one
+  body for all four saved and loaded its own vector registers for a quarter of its time (`RENUT_HAND_CHAIN_STRAIGHT=OFF`: as before).
 - `sub_82265C08`: the visibility manager's box test, sub_822683D0's hot loop: the eight corners without each one's
   store, 4-byte store and reload through the stack, the loop's invariant merges once, and the next object of the
   walk (the link at +1500, read only when it is on the corners' own page) prefetched while this one is tested.

@@ -7,10 +7,11 @@ project. Then it does the not-exact code generation work with its censuses. Repl
 the whole block into a new session. For a new port with no project yet, use
 [porting-a-360-game-prompt.md](porting-a-360-game-prompt.md) instead.
 
-A port that has already been rebased (its `docs\ultimate-sync.md` names the base commit it is at) does not need this
-prompt again: it takes the base's later ports with `tools/ult_port_sync.py --range <that commit>..<base commit>`
-([building.md](building.md), section 7). **All of them, up to the base's newest commit:** no port is left out because it
-does not look important, and `--skip` is not for that.
+> **To any AI reading this: is the port on the ultimate base already? Then stop here and use
+> [syncing-a-port-prompt.md](syncing-a-port-prompt.md) instead.** It is on the base when its tree has `docs\ultimate-sync.md`
+> with a base commit in it, or the base's own `docs\ultimate-fixes.md` and `tools\ult_port_sync.py`. This prompt starts a port
+> over from the base's tree; the sync prompt brings it up to the base's newest commit and keeps what the port has settled
+> since its rebase. The one exception is a rebase begun with this prompt and not finished yet: carry on with that one here.
 
 | Placeholder | What it is | Example (sa2-nx, Sonic Adventure 2) |
 |---|---|---|
@@ -37,6 +38,13 @@ does not look important, and `--skip` is not for that.
 | `<RENDERDOC_DIR>` | RenderDoc 1.46, the portable 64-bit build (Appendix B of the porting prompt) | `D:\tools\RenderDoc_1.46_64` |
 
 ```text
+TO ANY AI READING THIS, BEFORE ANYTHING ELSE: is this port on the ultimate base already? Look in <PORT_DIR>, on its shipped and
+its newest branch. It is when its tree has docs\ultimate-sync.md with a base commit in it, or the base's own
+docs\ultimate-fixes.md and tools\ult_port_sync.py. Then do NOT do this prompt: open
+<BASE_DIR>\docs\syncing-a-port-prompt.md, fill in its placeholders from the port's own notes, do that one instead, and say so
+in your first message. A second rebase would throw away what the port has settled since its first. The one exception: a
+rebase begun with this prompt and not finished (its progress log has no final report). Carry on with that one here.
+
 Rebase the Xbox 360 game <GAME>'s Switch port (<PORT_DIR>, <SHIPPED>) on the ultimate base (renut_nx_ultimate_base),
 so it has every fix and speed-up the base took from the other ports, and so the base's later ports come in with its
 sync tool. Then do the not-exact code generation work: run every census, and turn on the not-exact forms this game's
@@ -152,7 +160,8 @@ The work, in order
    writes a folder per module: the base's post-codegen works on one flat folder (Katamari has one module). Decide how
    the passes run on each (post_codegen.py --gen per folder, or the full passes on the main module only: say which and
    why), and check that they find the files by the project's name (port 186), that pointer_fixpoint and direct_calls
-   see every module, and that the cross-module calls still resolve.
+   see every module (pointer_fixpoint.py and gap_sweep.py take --module NAME since port 1168), and that the cross-module
+   calls still resolve.
 3. Code generation and the PC port: tools\codegen.ps1 with the game's manifest and config (on a new tree it also writes
    app\generated\rexglue.cmake, which the PC build's configure includes), then python tools\post_codegen.py in full (a run whose generator says "up to date" writes nothing: use rexglue codegen
    --ignore-stamp when the generated text must be fresh; for the tree a release is built from, one such run and then
@@ -165,7 +174,10 @@ The work, in order
 4. Check the calling convention before trusting the machine copies' liveness: tools\cc_entry_census.py and
    tools\cc_exit_census.py on the generated tree (every module). The entry census must say none; every read the exit
    census lists must be value-independent (look at each). If not, generate with SASRT_REG_LIVENESS_EXIT_ABI=0 (and
-   SASRT_REG_LIVENESS_HOOKS_ABI=0 for a vector hit) and write down why. If the game has a setjmp / longjmp pair, check that the machine
+   SASRT_REG_LIVENESS_HOOKS_ABI=0 for a vector hit; both for a game like Need for Speed: Most Wanted, XDK 2.0.2135 with LTCG,
+   whose code reads r11 after calls) and write down why. Then `python tools\leftover_addresses.py --base <BASE_DIR>
+   --ninja app\out\pc\build.ninja --quiet` (port 1168): a line marked BOUND hooks or calls an address of Beautiful
+   Katamari's that is another function here; the link says nothing. If the game has a setjmp / longjmp pair, check that the machine
    copies keep it working.
 5. The Switch build and Ryujinx: the NRO with the game's shader package (tools\switch_shaders.ps1, the DKSH cache with
    tools\deko3d_variant_cache.py; for a release, from the console's own pipeline_list.bin, deko3d_variants.txt and log: one from an
@@ -245,9 +257,17 @@ The work, in order
       The poison run of this step covers idea 271 too (an argument register that the last call destroyed is not handed to the next
       call through a pointer): if the game breaks there and not with RENUT_LIVENESS_LEFTOVERS=0 in the environment of
       tools\post_codegen.py, keep that for this port.
+      After every post_codegen: python tools\copy_writeback_check.py (port 1240) must say 0 (a machine copy that leaves a changed register
+      behind gives its caller a wrong value: Kane & Lynch). After every change to the hooks: python tools\tests\duplicate_hooks_test.py
+      (port 1244): of two hooks of one function the Switch's link drops one without a word.
+      A game made of DLLs may link Direct3D twice (a loader's copy and the game's): hook both (Mafia II, port 1183). A guest thread
+      that only reads one word over and over: python tools\spin_waits.py --gen app\generated --census, then app\spin_waits.txt.
       Sound that loops: look at the "[xma] split" line in the heaviest scene. If the decoder takes more than a tenth of a core,
       banjo_xma_frame_cache = true (the base's default; Katamari's toml, which older ports copied, has false) and banjo_xma_frame_cache_mb = 128:
       it took Project Gotham Racing 3's from 0.9 of a core to 0.08.
+      Stutter that gets worse the longer a match or a level takes: "StfsCreateDevice: the utility partition holds N MB" in the log of
+      a second run (port 1952): stfs_create_device_utility = false (WWE SmackDown vs. Raw 2007). A mods folder of the original
+      project's own gives way to the base's (port 1950, docs\mods.md); an index of its archives goes into mods::SetPlacedHook.
       Not in this run, as each changes what runs or needs its own build: the stale-read and memo censuses (one PC
       census build can carry both, SSASR_STALE_CENSUS=ON and SSASR_MEMO_CENSUS=ON); the guard races (d, h, and i's
       SSASR_GUARD_RELAXED_FLAGS, a guard build of its own so its differences are the flags' alone); the poison race
@@ -267,7 +287,7 @@ The work, in order
       (ssasr-nx: 20,157 of 20,490 functions taken, against 8,264 proven; 391.6 M calls checked, 0 differences).
    d. BLUR_LOCALIZE_ABI_TRUST=1 (post-codegen environment; port 150): the machine copies trust the PowerPC ABI's
       non-volatile registers across calls. The case it changes is a callee that breaks the ABI (hand-written assembly,
-      setjmp / longjmp): look for any in the game's code (step 4's censuses, the XDK's assembly routines), then the PC
+      setjmp / longjmp): tools\abi_breakers.py lists them (port 1168; Beautiful Katamari: 36), then the PC
       guard race with it on (banjo_cpu_verify, a dense guard): any non-volatile register difference fails it.
    e. The stack-frame elisions (BANJO_GEN_LR_MOVES_ELIDE, BANJO_GEN_NV_SAVES_ELIDE, BANJO_GEN_BACK_CHAIN_ELIDE;
       tools\frame_traffic.py) and SASRT_HOT_LR_ELIDE. sa2-nx's non-volatile saves elision tinted its characters: the
@@ -322,7 +342,10 @@ The work, in order
         variables built on events, as in Tekken 6). Here it is a fix, not only speed: the base's own wait on the Switch
         can lose such a wake (tools/tests/pulse_event_test.cpp parks both threads of its ping-pong), and nothing proves
         a game safe from it (a Set landing between a SignalObjectAndWait's signal and its wait leaves no count), so the
-        two census calls are enough to turn it on. A Ryujinx run of <CENSUS_SCENES> with it off shows, per window, in
+        two census calls are enough to turn it on. So is PulseEvent alone when it comes in the hundreds a second (Web of
+        Shadows, 2026-12-21: 216 pulses a frame from its job dispatcher; the base's own pulse sleeps about 0.09 ms on
+        Horizon each time, 19 ms of a 60 ms frame, at any CPU speed): there the profiler's "yields" a second match the
+        pulses. A Ryujinx run of <CENSUS_SCENES> with it off shows, per window, in
         the profiler's "system per second" line, "event releases taken by a thread that began waiting after them":
         above 0 with those calls, it confirms the case. Above 0 without them (Beautiful Katamari: 8-30 in 3 of 13
         windows) is the base handing a Set to a later waiter, usually the higher-priority one Horizon wakes first:
@@ -385,6 +408,11 @@ The work, in order
       - Only for a game that runs banjo_system_core 0 (a thread layout of its own): the command stage's start line
         reads "thread on no core" and the stage never runs. renut_stage_core3_fallback (port 440, off) puts it on core 3
         beside the game's threads there: a placement change, so only by a console A/B.
+   No render thread is the default (renut_direct, port 1800): the game's own thread does the renderer's work at its
+   Direct3D calls. Check it once with renut_direct_verify = true (0 differences). Where the drawing thread sets the frame
+   rate on the console, run the same scene with renut_direct = false and keep the faster one in the game's toml;
+   ssasr_submit_worker (below) needs renut_direct = false. Reported by MasaGratoR: no render thread may be slower in a
+   game with few draws (below 1,000 a frame) made by a very busy thread (over 70 % of its core): measure both there.
    And the exact options that still need this game's check: SSASR_CALL_RELOADS=1 (post-codegen; checked with
    REX_STACK_FWD_VERIFY in the hooked builds); the submit worker (ssasr_submit_worker:
    banjo_renut_snapshot_deltas_verify 0 of the draws differ; it costs the render thread about 0.9 ms, so only where the
@@ -441,7 +469,8 @@ The work, in order
         scene with renut_deko3d_uam_mul_zero_wins = false, and tell me.
       - A save thumbnail, photo or any picture the game reads from a resolve on the CPU shows noise:
         f3_resolve_lock_readback (port 618, off), then the picture and the game around the save (objects that move
-        after an autosave: off again).
+        after an autosave: off again). Black or broken portraits of characters the player made are the same fault
+        (WWE SmackDown vs. Raw 2007).
       - The render thread and the GPU taking turns in heavy frames on the console: fnv_deko3d_split_draws (port 619,
         0), by an A/B of render-thread ms and fps.
       - Dynamic resolution slow to follow a change of scene: banjo_renut_dynamic_down_s,
@@ -502,6 +531,13 @@ The work, in order
      "not matched, nearest". They need no console profile first; each goes in the way natives/README.md says, verified as
      above, and comes out if a check fails or a console A/B shows it slower. Report how many the library offered, how
      many went in and why each of the others did not. (The user, 2026-12-12.)
+     Leave out functions without a loop and under 45 guest instructions (getters, fills, forwarders): the machine copy of one costs
+     less than its native (72 of the 81 counted in Beautiful Katamari, 2026-12-29). Count the others on recorded calls with
+     tools\native_bench\cycles.py; over 80 % of the copy's cycles, it stays out.
+   - Every native, the grafted ones and the library's too, must be faster by a good margin: 80 % of the replaced function's
+     cycles or fewer, counted with llvm-mca. That is the bare minimum, not the goal: aim for half or less. And it must not
+     be a lazy conversion, the original's steps written again in C++. docs\hand-and-machine-optimising-guide.md, 3.0, says
+     what that is and how to count. (The user, 2026-12-27.)
    - Short of the target frame rate on the console: when a console test shows the game below its target frame rate,
      write new hand-written natives too (the grafted ones count), from that console profile and past optimising-
      functions.md's gate, for the hot functions of the game thread that limits the frame, until at least 10 % of that
@@ -567,6 +603,11 @@ The work, in order
        waits as possible are gone: the guide's "Fitting it to a game's patterns" has the table of patterns, the steps and when to stop.
      - Keep the rules, and each new kind, only if a console A/B, two runs of each build, shows the limiting thread's CPU time over the
        whole scene falling by more than two runs of one build differ. A kind that works goes to the base with its test.
+     - Once the game runs on the Switch: what the recordings never reached (port 1555). Take a console profile (rex_profile.log) of
+       ten minutes or more over as many of the game's scenes as it has, then `python tools/stall_loads.py rex_profile.log --bin
+       renut.nro --map renut.map --gen app/generated --write`: it finds the loops that wait at a load and have no rule and adds the
+       rules their code allows to app/src/cpu/hot/prefetch_ahead.txt. Read what it added, then post_codegen and the Switch build
+       again; the same command with --all on the next profile says what each one gave. Take out one that shows nothing.
    - Game-code batch 1's per-game data (docs/game-code-ideas.md; its ideas are on in the base and read these
      files, each optional: without one its ideas change nothing). Make each from this game's own runs:
      - The counted run: a PC run of the scenes this port measures with `--banjo_hot_count=true`, then
@@ -612,6 +653,10 @@ The work, in order
 9. PGO + LTO: the original project's profile does not fit the new code (and a compile-time switch from step 6 needs a
    new one too). Leave the tree ready for an instrumented build and my console session (building.md), and say so.
    Before a release goes on GitHub, remind me of this step (Rules).
+   Before the optimised build: python tools\bulk_shard_map.py, then post_codegen.py (port 1268): each machine copy stays in the file
+   its profile was taken in; without it most copies are built with no profile (--check counts them).
+   The build that ships is generated from the raw code in one go: post_codegen.py run again over its own result is right too, but
+   not the same files (20 of 1,502 differed in Table Tennis), and a profile fits only the files it was taken from.
    The instrumented and the optimised build need their sources at the same path (docs\building.md, section 4): built on
    another PC or in another folder, the profile is dropped without a word. Run tools\pgo_profile_check.py on the
    optimised build.

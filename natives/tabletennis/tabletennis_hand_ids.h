@@ -5,6 +5,8 @@
 // tabletennis_hand_off (a list of addresses turned off alone), cpu/banjo_hot_guest.cpp (pgr3-nx's pattern).
 #pragma once
 
+#include "cpu/hot/natives/tt_native_list.h"
+
 #include <cstdint>
 
 namespace banjo::hand {
@@ -35,9 +37,10 @@ enum : uint32_t {
   kN82467370,  // the reverb
   // Loading.
   kN823F8240,  // zlib 1.2.1's inflate()
-  // Found second (2026-12-12): XAudio's PCM source, where the decoded sounds are resampled.
-  kN824801B8,  // mono
-  kN82480298,  // stereo
+  // 2026-12-27: the natives of hot/natives/ (tt_native_list.h, one line each).
+#define TT_NATIVE_ID(ID) kN##ID,
+  TT_NATIVES(TT_NATIVE_ID)
+#undef TT_NATIVE_ID
   kTtEnd
 };
 
@@ -46,6 +49,9 @@ inline constexpr uint32_t kTtAddress[kTtEnd - kTtFirst] = {
     0x824386F0, 0x8256AA58, 0x8256C840, 0x82434140, 0x82437C10, 0x82436300, 0x82357E08,
     0x82357F50, 0x82363B38, 0x823659D8, 0x820DECA8, 0x820C3AD8, 0x8247BB40, 0x8247BC50,
     0x8247BD70, 0x8247BEA8, 0x8246A0E8, 0x824696F8, 0x82467370, 0x823F8240,
-    0x824801B8, 0x82480298};
+#define TT_NATIVE_ADDRESS(ID) 0x##ID##u,
+    TT_NATIVES(TT_NATIVE_ADDRESS)
+#undef TT_NATIVE_ADDRESS
+};
 
 }  // namespace banjo::hand

@@ -187,6 +187,29 @@ inline void Ramp(uint8_t* d, const uint8_t* p, V g, V step) {
     g = simde_mm_add_ps(g3, step);
   }
 }
+// The same with a gain that stands still (2026-12-29): dst = src * g + dst, and two sources one after the other into the same
+// channel, each step rounded as the two loops of the original round it.
+inline void Mix(uint8_t* d, const uint8_t* p, V g) {
+  for (uint32_t b = 0; b < 16; ++b, d += 64, p += 64) {
+    const V a0 = L(p), a1 = L(p + 16), a2 = L(p + 32), a3 = L(p + 48);
+    const V b0 = L(d), b1 = L(d + 16), b2 = L(d + 32), b3 = L(d + 48);
+    St(d, REX_VMADDFP(a0, g, b0));
+    St(d + 16, REX_VMADDFP(a1, g, b1));
+    St(d + 32, REX_VMADDFP(a2, g, b2));
+    St(d + 48, REX_VMADDFP(a3, g, b3));
+  }
+}
+inline void Mix(uint8_t* d, const uint8_t* p, V g, const uint8_t* q, V h) {
+  for (uint32_t b = 0; b < 16; ++b, d += 64, p += 64, q += 64) {
+    const V a0 = L(p), a1 = L(p + 16), a2 = L(p + 32), a3 = L(p + 48);
+    const V b0 = L(d), b1 = L(d + 16), b2 = L(d + 32), b3 = L(d + 48);
+    const V c0 = L(q), c1 = L(q + 16), c2 = L(q + 32), c3 = L(q + 48);
+    St(d, REX_VMADDFP(c0, h, REX_VMADDFP(a0, g, b0)));
+    St(d + 16, REX_VMADDFP(c1, h, REX_VMADDFP(a1, g, b1)));
+    St(d + 32, REX_VMADDFP(c2, h, REX_VMADDFP(a2, g, b2)));
+    St(d + 48, REX_VMADDFP(c3, h, REX_VMADDFP(a3, g, b3)));
+  }
+}
 inline void AddChannel(uint8_t* d, const uint8_t* p) {
   for (uint32_t b = 0; b < 64; ++b, d += 16, p += 16) St(d, simde_mm_add_ps(L(p), L(d)));
 }
@@ -243,8 +266,11 @@ template <class S>
 //     step a vector, step = (end - start) / 256; the entry's start becomes its end.
 //   - Without entries and with two different buffers: a source channel adds or copies; past the source channels it ends
 //     (clear) or zeroes the channel (set).
-// EXACT in every sample, unlike pgr3-nx's: its four gains advance by 16 steps at once and silent routes are skipped; here
-// the gain takes the original's one add a vector (the chain is 64 adds a channel) and no route is skipped. `inexact` in
+// In a recorded match 90 of 92 routes keep their gain, 22 of them at zero, and most of the rest go in pairs into one channel
+// (2026-12-29). A gain that stands still needs no sum a vector, a pair is one pass, and a route at zero is skipped: that
+// leaves a -0 or a denormal of the destination as it is, where the original makes it 0. Every other sample is the original's:
+// a gain that moves takes its one add a vector (the chain is 64 adds a channel).
+// Cortex-A57 (llvm-mca over twelve recorded calls), the copy against this: 4,909 cycles against 1,433 (29 %). `inexact` in
 // hand.txt because of the frame (r1 - 272: gain splats and stack copies, dead at the return) and the lock's real calls,
 // which the guard cannot follow: the PC check compares it instead. Scratch left alone: r4-r12, f0, f12, f13, v0, v7-v13.
 // Declined, before anything is written: no source or destination, more than 8 channels, samples not 16-aligned or not one
@@ -318,6 +344,29 @@ inline bool Run(PPCContext& __restrict ctx, uint8_t* base, S& s) {
       }
       const uint32_t end_bits = tt::LdW(base, e + 8u);
       const float start = tt::LdF(base, e + 4u);
+      if (!scale && end_bits == std::bit_cast<uint32_t>(start)) [[likely]] {
+        if (end_bits == 0) continue;
+        ctx.fpscr.enableFlushMode();
+        const uint8_t* const p = pp + (sc << 10);
+        // The next route, if it goes to the same channel and stands still too. Not from this very channel: it is not mixed yet.
+        const uint8_t* q = nullptr;
+        float h = 0;
+        if (i + 1u < tt::LdB(base, router + 16u) && tt::LdB(base, e + 13u) == dc) {
+          const uint32_t sc2 = tt::LdB(base, e + 12u), bits = tt::LdW(base, e + 16u);
+          if (sc2 < src_ch && bits != 0 && bits == tt::LdW(base, e + 20u) && pp + (sc2 << 10) != d) {
+            q = pp + (sc2 << 10);
+            h = std::bit_cast<float>(bits);
+          }
+        }
+        if (q) {
+          tt_mix::Mix(d, p, simde_mm_set1_ps(start), q, simde_mm_set1_ps(h));
+          ++i;
+        } else {
+          tt_mix::Mix(d, p, simde_mm_set1_ps(start));
+        }
+        ::banjo::hot::Card(base, dst, 1024u);
+        continue;
+      }
       ctx.fpscr.disableFlushMode();  // the step's scalar arithmetic, as the original's
       const float step = (std::bit_cast<float>(end_bits) - start) * per_sample;
       const float step4 = step * per_vector;
@@ -372,6 +421,7 @@ template <class C, class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
   if (!tt::On(kN824696F8) || !tt::Runs<S>()) [[unlikely]] return false;
 #if TT_HAND_CHECK
+  tt::SelfTestTick(ctx, base);
   if (tt::CheckWanted(kN824696F8)) [[unlikely]] return tt::CheckRouter(ctx, base, [](PPCContext& c, uint8_t* b) {
     ::banjo::hot::Fast f;
     return Run<C>(c, b, f);

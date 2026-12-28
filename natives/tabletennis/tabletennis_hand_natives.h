@@ -33,8 +33,7 @@ using Plain = bool (*)(PPCContext& ctx, uint8_t* base);
 bool CheckFormat(PPCContext& ctx, uint8_t* base, Plain native);
 bool CheckRouter(PPCContext& ctx, uint8_t* base, Plain native);
 bool CheckReverb(PPCContext& ctx, uint8_t* base, Plain native);
-bool CheckPcm(PPCContext& ctx, uint8_t* base, uint32_t which, Plain native);
-// The self-test (tabletennis_hand_selftest), once, on a guest thread: called by the memset native.
+// The self-test (tabletennis_hand_selftest), once, on a guest thread: called by the router's native.
 void SelfTestTick(PPCContext& ctx, uint8_t* base);
 #else
 [[gnu::always_inline]] constexpr bool NativesOff() noexcept { return false; }
@@ -129,9 +128,6 @@ namespace n_824340A0 {
 template <class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
   if (tt::NativesOff()) [[unlikely]] return false;
-#if TT_HAND_CHECK
-  if (tt::Runs<S>()) tt::SelfTestTick(ctx, base);
-#endif
   return n_82C116F0::Native(ctx, base, s);
 }
 }  // namespace n_824340A0

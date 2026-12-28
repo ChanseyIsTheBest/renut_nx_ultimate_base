@@ -14,6 +14,29 @@ its switch. A new port starts from here instead of from one game's copy.
 > functions) is katamari-nx's. The renderer, the shader translator, plume, the SDK and the tools are the shared part. You
 > need your own copy of a game to build anything; this repository holds no game files and no code generated from a game.
 
+## What's new for players (29 December 2026)
+
+Since the update of 21 December. Ports built on this base get these with their next sync.
+
+- Reworked menu: Graphics, Controls, Game, System, Achievements. Changes show in the game at once, while the menu is open
+- New: TAA anti-aliasing, with its own settings
+- New: CMAA2 anti-aliasing (by Intel), which keeps text and textures sharper, at a similar cost to SMAA
+- New: 8x MSAA
+- New: 900p and 1080p in handheld mode, for a smoother picture (supersampling)
+- New: FSR 3.1 upscaling, from masagrator's Mafia II port, at 55% of its original GPU cost
+- New: dynamic frame generation, which aims for 60 fps even when the game runs below 30, thanks to youlaX
+- LSFG frame generation at about half the GPU cost, thanks to KazekiKitten; works at 360p/480p, can build its shaders on the Switch, memory leak fixed
+- Much lower CPU use (about 40% less in our Katamari test scene) from better generated code and removing the render thread (idea by masagrator)
+- About half the input lag: in Katamari, our test example, 22 ms instead of 41 ms from button press to picture
+- .nro files over a third smaller, less memory used
+- New: rumble strength, dead zone and response per stick, Switch Frame Tap support
+- New: mods folder
+- Fixed: crash when docking/undocking on firmware 23.0.1, rare freezes at start, a crash after long play, a GPU hang, settings resetting, achievements damaged by a full SD card
+- Fixed in some games: objects or menus going black, flickering, wrong small pictures, slow motion, sound breaking up
+- A game no longer closes because a folder on the SD card can't be read
+- Fixes and optimisations from 20+ other ports
+- Note: games with few draws (under 1,000 a frame) and one very busy thread (over 70% of a core) may run slower without the render thread, as reported by masagrator. To bring it back, set renut_direct = false in the game's .toml
+
 ## What's in it
 
 Every fix, with its source port and commit, the evidence for it, how it was tested here and its switch, is in
@@ -29,7 +52,7 @@ Every fix, with its source port and commit, the evidence for it, how it was test
 | Shader translator and passes | each fetch's own filters and LOD bias, the cube op, tessellation, indexed literals, raw vertex fetch; the fetch spec, plain fetches, the shader rounds (GPU items with in-run A/B targets), early alpha kill, the vertex fetch types | vivapinata-nx, kameo-nx, sasrt-nx, banjo-nx, feedingfrenzy-nx, dishonored-nx |
 | Renderer speed | small captures, the stream cache, NEON delta masks, the texture memo, specialised pipelines, resolves skipped or copied, the render queue as a lock-free ring, dynamic resolution, SMAA | bangaio-nx, kameo-nx, sasrt-nx, vivapinata-nx, sa2-nx, dishonored-nx |
 | Generated code and machine copies | the post-codegen passes (flush-mode flow, single floats, vector forms, dcbz as DC ZVA, stack forwarding); machine copies of hot functions in place, with whole-program register liveness and a guard that compares them with the original; the [memory predictor](docs/memory-predictor.md), which fetches a game's data before it asks | banjo-nx, sa2-nx, sasrt-nx, blur-nx, katamari-nx |
-| Hand-written natives | [natives/](natives/README.md): every port's, 281 from 29 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
+| Hand-written natives | [natives/](natives/README.md): every port's, 1901 from 43 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
 | Memory, threads, audio, SDK | a memory governor, guest thread stacks pooled (8 MB each), the SDK in the Switch's LTO and PGO, event waits on an address, lock-free XMA kicks (off), the XMA frame cache, rumble, guest sign-in for players 2-4, the time asleep not reaching the game, multi-disc games, LZ4-packed game files | sasrt-nx, blur-nx, feedingfrenzy2-nx, mk9-nx, ds3-nx, LostOdysseyRecomp |
 
 </div>
@@ -55,7 +78,7 @@ a speed-up the console measured as slower, a trial). Any of them can be set from
 ## State
 
 > [!WARNING]
-> The base (Beautiful Katamari) runs on a real console, last on 2026-12-12 with ports 739-752, but most ports here were
+> The base (Beautiful Katamari) runs on a real console, last on 2026-12-29 with ports up to 2077, but most ports here were
 > not measured there one by one: their rows in [docs/ultimate-fixes.md](docs/ultimate-fixes.md) say what was run, and many
 > carry their source port's console measurements.
 
@@ -118,7 +141,7 @@ Windows, LLVM clang and the VS Build Tools for the PC build; devkitA64, libnx an
 | [docs/changelog.md](docs/changelog.md) | One line per port |
 | [docs/off-by-default.md](docs/off-by-default.md) | The switches that are off by default, and why |
 | [docs/optimising-functions.md](docs/optimising-functions.md) | The hot-function method: machine copies and hand-written natives (Katamari's numbers) |
-| [docs/hand-and-machine-optimising-guide.md](docs/hand-and-machine-optimising-guide.md) | sasrt-nx's guide to the same, with its later tools |
+| [docs/hand-and-machine-optimising-guide.md](docs/hand-and-machine-optimising-guide.md) | sasrt-nx's guide to the same, with its later tools; its section on hand-written natives is tabletennis-nx's |
 | [docs/memory-predictor.md](docs/memory-predictor.md) | The memory predictor: a game's data fetched before it asks, and how to make a game's own rules |
 | [docs/sasrt-batch-cc2.md](docs/sasrt-batch-cc2.md) | The machine copies' register liveness and stack forwarding, and the calling-convention traps |
 | [docs/xdk-notes.md](docs/xdk-notes.md) | What ports at later XDKs met |
@@ -147,6 +170,24 @@ Windows, LLVM clang and the VS Build Tools for the PC build; devkitA64, libnx an
   [feedingfrenzy-nx](https://github.com/ChanseyIsTheBest/feedingfrenzy-nx), the Halo 3, Viva Piñata, Ridge Racer 6, Sonic &
   All-Stars Racing Transformed, Blur and Feeding Frenzy 2 ports, [dishonored-nx](https://github.com/cznn999/dishonored-nx)
   (cznn999), mk9-nx (Thorhax), ds3-nx (VasilkovND) and LostOdysseyRecomp.
+- The ports read on 2026-12-26 (ports 988-1281; which fix came from whom is in its row of
+  [docs/ultimate-fixes.md](docs/ultimate-fixes.md)): [BanhMi93P](https://github.com/BanhMi93P) (dmc_devil-nx, evil_within-nx,
+  mw3-nx, sleeping-dogs-nx, spacemarine-nx), [recomp-nx](https://github.com/recomp-nx) (mf2_nx, tw2de_nx),
+  [iqbalriz](https://github.com/iqbalriz) (kanelynch-nx, spongebob-nx), [Zumoly](https://github.com/Zumoly) (sims3-nx, smwos-nx),
+  [BAO-NX](https://github.com/FurryLilManChild/BAO-NX), [burnout-nx](https://github.com/JediSolar1/burnout-nx),
+  [cars2-nx](https://github.com/Bizzerowasnotavailable/cars2-nx), [clos2-nx](https://github.com/jetstrike94/clos2-nx),
+  [Enslaved-NX](https://github.com/BlackDes1/Enslaved-NX),
+  [fh1-nx](https://github.com/KazekiKitten/fh1-nx), [gracemeria-nx](https://github.com/Wivi2013/gracemeria-nx),
+  [MPayne3-nx](https://github.com/maafeu/MPayne3-nx), [nfsmw-nx](https://github.com/StevensND/nfsmw-nx),
+  [Street12-NX](https://github.com/JohnJames29/Street12-NX), [tekken6-nx](https://github.com/xsaja/tekken6-nx),
+  [torchlight-nx](https://github.com/liartes/torchlight-nx) and
+  [Transformers3DOTM-NX](https://github.com/mzy1996/Transformers3DOTM-NX). The instruction tests also take cases after
+  [ps3recomp](https://github.com/sp00nznet/ps3recomp), read with [dsouls-nx](https://github.com/plv890/dsouls-nx).
+- The ports read on 2026-12-27 and 2026-12-28 (their rows in [docs/ultimate-fixes.md](docs/ultimate-fixes.md) name them):
+  [PES18-NX](https://github.com/JohnJames29/PES18-NX), [SvR2007-NX](https://github.com/seaman-271/SvR2007-NX),
+  [splatterhouse-nx](https://github.com/youlaX/splatterhouse-nx), [juiced2-nx](https://github.com/EN07Z/juiced2-nx),
+  [brazuca-nx](https://github.com/xsaja/brazuca-nx), [Transformers2ROTF-NX](https://github.com/mzy1996/Transformers2ROTF-NX) and
+  the newer [mf2_nx](https://github.com/recomp-nx/mf2_nx).
 - The other libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Legal
