@@ -44,6 +44,11 @@ class Interpreter(unittest.TestCase):
         for a in (C.CTX, C.STACK + 0x80000): m.p[a >> 12] = bytearray(4096)
         return C.Cpu(m, {})
 
+    def test_the_call_table_is_no_result(self):
+        """two programs' function addresses differ, so the table the tool lays into the memory is left out where the results are compared"""
+        loop = SRC[SRC.index("for i, p in a[0].m.p.items():"):]
+        self.assertIn('if BASE + TABLE <= i << 12 < BASE + TABLE + 2 * TCODE: continue', loop[:loop.index('q = b[0].m.p.get(i)')])
+
     def test_place(self):
         self.assertEqual((C.TABLE, C.TCODE, C.CODE_BASE), (0x82780000, 0x4F07BC + 0x10000, 0x820C0000))
         self.assertEqual(C.HOOKS, set())

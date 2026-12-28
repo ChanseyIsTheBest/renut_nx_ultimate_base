@@ -783,6 +783,7 @@ def costs(ID, where, each=False, dump=None):
         bad = nans = 0
         for i, p in a[0].m.p.items():
             if not (BASE + 0x100000 <= i << 12 < BASE + (1 << 32)): continue
+            if BASE + TABLE <= i << 12 < BASE + TABLE + 2 * TCODE: continue      # this tool's call table: each program's own function addresses
             q = b[0].m.p.get(i)
             if q is None or p == q: continue
             for o in range(0, 4096, 4):
