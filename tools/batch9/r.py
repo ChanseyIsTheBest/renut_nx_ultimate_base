@@ -435,7 +435,8 @@ def copies_out(L, s, i, ln):
         L[i] = L[i] + '\n' + '\n'.join(out)
     return k
 W_REG = r'(?:l+_)?r\d+'
-WLOAD = re.compile(r'REX_LOAD_(D_)?(U8|U16|U32|U64|S8|S16|S32)\(((?:REX_R1\()?%s\.u32\)?)(?:, (-?\d+)|((?: \+ (?:%s\.u32|\d+))+))?\)' % (W_REG, W_REG))
+# (port 2099, sasrt-nx: the closing bracket of REX_R1(..) only with its opening one: `(rex_cf0 = REX_LOAD_U32(x))` of call_reloads.py lost its own, a line that does not compile)
+WLOAD = re.compile(r'REX_LOAD_(D_)?(U8|U16|U32|U64|S8|S16|S32)\((REX_R1\(%s\.u32\)|%s\.u32)(?:, (-?\d+)|((?: \+ (?:%s\.u32|\d+))+))?\)' % (W_REG, W_REG, W_REG))
 WFLOAD = re.compile(r'REX_LOAD_D_F64ANY\((%s\.u32), (-?\d+)\)' % W_REG)
 WSET = re.compile(r'^\t(?:((?:l+_)?[rf]\d+)\.(?:[us]64|f64)|xer\.ca|temp\.\w+) = ([^;{}?]*);$')
 WCMPF = re.compile(r'^\t(?:cr\d\.compare(?:<u?int32_t>)?\([^;{}?]*\)|rex::ppc::CompareAnyMode\(cr\d, [^;{}?]*\)|REX_COMPARE_SINGLES\(cr\d, [^;{}?]*\));$')

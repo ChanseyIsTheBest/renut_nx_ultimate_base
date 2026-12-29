@@ -717,6 +717,12 @@ def main():
     codegen_stamp.note(gen, tools_now, tree)  # port 762
     keep_unchanged_times(gen)
     print('post_codegen: optimised codegen steps done')
+    # Port 2096 (rr6-nx and banjo-nx, 2026-12-29): one store nobody could read takes the reset guard and the short looks from the whole game, and only a line far up in the
+    # log said so. The last word now.
+    open_places = [p for p in (os.path.join(folder, card_pages.HOLES) for folder in (gen, *modules)) if os.path.exists(p)]
+    if open_places:
+        print('post_codegen: WARNING: this game runs without the reset guard (port 1288) and the short looks at page heads (port 2092): tools/card_pages.py could not settle %d '
+              'stores (%s). Teach it their form, or send the lines to the base.' % (sum(sum(1 for _ in open(p, encoding='utf-8')) for p in open_places), ', '.join(open_places)), flush=True)
     if tree == 'other':
         print(codegen_stamp.WARNING, flush=True)
 

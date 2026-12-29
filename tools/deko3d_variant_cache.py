@@ -1133,6 +1133,8 @@ def main():
     ap.add_argument('--runtime-log', action='append', default=[],
                     help="a console's renut log: the run-time variants it names (base size and hash) are added")
     a = ap.parse_args()
+    import uam_age  # port 2095
+    uam_age.warn(UAM)
     if a.export_variants and a.export_all:
         sys.exit('deko3d_variant_cache: --export-variants or --export-all, one a run')
     if a.export_variants and (a.layout_cross or a.target_cross):  # port 1134 (19 thousand lines took a console 24 s)

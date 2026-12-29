@@ -35,11 +35,12 @@ import tempfile
 # runs, docs/porting-a-360-game-prompt.md step 6): the promotions, the no-cache sites, the hot edges and functions,
 # the copy lists and the hand-written natives' list.
 SKIP_PREFIX = ('docs/', 'dist/', 'pgo/', 'pgo-inplace/', 'app/katamari', 'app/src/katamari', 'README.md',
-               'THIRD_PARTY_NOTICES.md', 'app/indirect_promotions', 'app/indirect_no_cache', 'app/src/cpu/hot/prefetch_ahead.txt', 'app/src/cpu/hot/silent_stores.txt', 'app/config/hot_edges.txt',
+               'app/indirect_promotions', 'app/indirect_no_cache', 'app/src/cpu/hot/prefetch_ahead.txt', 'app/src/cpu/hot/silent_stores.txt', 'app/config/hot_edges.txt',
                'app/config/hot_functions.txt', 'app/src/cpu/hot/localized', 'app/src/cpu/hot/hand.txt',
                'app/src/cpu/hot/banjo_hot_opt.inc',  # port 800: Katamari's job-thread roots (a port makes its own list)
                'app/src/cpu/hot/prefetch_ab.txt',  # port 798: Katamari's rule groups for the in-run A/B
                'LICENSE', 'app/renut_manifest.toml')
+# Port 2096 (rr6-nx, 2026-12-29): THIRD_PARTY_NOTICES.md is no longer among them: a port that takes the code takes its notice too (six new ones came with 1601-2095).
 # tabletennis-nx (2026-12-18): shared code behind a Katamari name, which every port has: the frame cap's keys and hook. The skip
 # above left port 742's frame-cap hold (g_renut_lsfg_hold_fps) behind without a conflict.
 TAKEN = ('app/src/katamari_keys.cpp',)

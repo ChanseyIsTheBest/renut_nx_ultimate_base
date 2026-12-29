@@ -121,6 +121,13 @@ def small():
         ('a prepared base on the stack', ['\tBANJO_HOT_STORE_B_U64(rex_bd0_, REX_RQ(%s), 80, r10.u64);' % 'l_r1'], []),
         ('a prepared base, the group\'s span', ['\tBANJO_HOT_STORE_B_U32(rex_bd0_, REX_RQ(%s), 80, r10.u32);' % 'r3', S('r3', 8), C('r3', 8)], []),
         ('a run of vectors off one base (808b)', ['\tea = (r3.u32 + 32u) & ~0xF;', '\trex_vb0 = REX_ADDR_D((u32)(ea), 0); if (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (0)), l_v0);', '\tea = (r3.u32 + 48u) & ~0xF;', '\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (16)), l_v0);', '\tREX_CARD((u32)(r3.u32) + (u32)(32));'], []),
+        ('a byte pointer moved on by a number (2096): the block behind the marked one', ['\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(REX_RAW_ADDR((r3.u32) & ~0xF) + 16), l_v0);', C('r3', 0)], []),
+        ('and no mark', ['\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(REX_RAW_ADDR((r3.u32) & ~0xF) + 16), l_v0);'], ['none']),
+        ('and a page away from the mark', ['\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(REX_RAW_ADDR((r3.u32) & ~0xF) + 4096), l_v0);', C('r3', 0)], ['front']),
+        ('and on the stack', ['\tsimde_mm_store_si128((simde__m128i*)(REX_RAW_ADDR((l_r1.u32) & ~0xF) + 16), l_v0);'], []),
+        ('moved on in blocks, not bytes: not read', ['\tsimde_mm_store_si128((simde__m128i*)REX_RAW_ADDR(r3.u32) + 1, l_v0);', C('r3', 0)], ['unknown']),
+        ('nor with the cast inside the brackets', ['\tsimde_mm_store_si128(((simde__m128i*)REX_RAW_ADDR(r3.u32) + 1), l_v0);', C('r3', 0)], ['unknown']),
+        ('nor moved on by a register', ['\tsimde_mm_store_si128((simde__m128i*)(REX_RAW_ADDR(r3.u32) + r5.u32), l_v0);', C('r3', 0)], ['unknown']),
         ('and no mark', ['\tea = (r3.u32 + 32u) & ~0xF;', '\trex_vb0 = REX_ADDR_D((u32)(ea), 0); if (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (0)), l_v0);'], ['none']),
         ('the last one a page away from the mark', ['\tea = (r3.u32 + 32u) & ~0xF;', '\trex_vb0 = REX_ADDR_D((u32)(ea), 0); if (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (0)), l_v0);', '\tea = (r3.u32 + 4128u) & ~0xF;', '\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (4096)), l_v0);', '\tREX_CARD((u32)(r3.u32) + (u32)(32));'], ['front']),
         ('its base made behind a label', ['loc_1:', '\tea = (r3.u32 + 48u) & ~0xF;', '\tif (s.Note((u32)(ea), 16)) simde_mm_store_si128((simde__m128i*)(rex_vb0 + (16)), l_v0);', '\tREX_CARD((u32)(r3.u32) + (u32)(48));'], []),
@@ -168,6 +175,19 @@ def small():
         ('less a register, that one added again', ['\tr9.u64 = r3.u64 - r4.u64;', S('r3', 0), '\tr3.s64 = 1;', '\tREX_CARD(r9.u64 + r4.u64);'], []),
         ('less a register that changed', ['\tr9.u64 = r3.u64 - r4.u64;', S('r3', 0), '\tr3.s64 = 1;', '\tr4.u64 = REX_LOAD_D_U32(r5.u32, 0);', '\tREX_CARD(r9.u64 + r4.u64);'], ['none']),
         ('less a sum in brackets', ['\tr9.u64 = r3.u64 - (r4.u64 + 8);', S('r3', 0), '\tr3.s64 = 1;', '\tREX_CARD(r9.u64 + r4.u64 + 8);'], []),
+        ('a call of a function whose name says memcpy (2096): a call out like any other', ['\t{ REX_CARD_FLUSH_G(); rex_j_memcpy(ctx, base); }'], []),
+        ('and the mark has to come before it', [S('r3', 8), '\t{ REX_CARD_FLUSH_G(); rex_j_memset_0(ctx, base); }', C('r3', 8)], ['none']),
+        ('a copy that is no such call stays one', ['\trex_j_memcpy(REX_RAW_ADDR(r3.u32), base, 16);'], ['unknown']),
+        ('a jump table (2096): marked on each of its ways', ['\tstatic const void* const rex_jt_sub_82000000_0[3] = { &&loc_1, &&loc_2, &&loc_1 };', S('r3', 8), '\t{ goto *rex_jt_sub_82000000_0[r11.u32]; }', 'loc_1:', C('r3', 8), '\treturn;', 'loc_2:', C('r3', 0), '\treturn;'], []),
+        ('and on one of them not', ['\tstatic const void* const rex_jt_sub_82000000_0[3] = { &&loc_1, &&loc_2, &&loc_1 };', S('r3', 8), '\t{ goto *rex_jt_sub_82000000_0[r11.u32]; }', 'loc_1:', C('r3', 8), '\treturn;', 'loc_2:', '\ts.Hit(2);', '\treturn;'], ['none']),
+        ('a mark behind the jump itself is on no way', ['\tstatic const void* const rex_jt_sub_82000000_0[3] = { &&loc_1, &&loc_2, &&loc_1 };', S('r3', 8), '\t{ goto *rex_jt_sub_82000000_0[r11.u32]; }', C('r3', 8), 'loc_1:', '\treturn;', 'loc_2:', '\treturn;'], ['none']),
+        ('a table with a place that is not there', ['\tstatic const void* const rex_jt_sub_82000000_0[3] = { &&loc_1, &&loc_2, &&loc_1 };', '\t{ goto *rex_jt_sub_82000000_0[r11.u32]; }', 'loc_1:', '\treturn;'], ['unknown']),
+        ('a jump by a table nobody wrote', ['\t{ goto *rex_jt_sub_82000000_0[r11.u32]; }', 'loc_1:', '\treturn;'], ['unknown']),
+        ('a goto by switch_goto.py\'s macro (banjo-nx), past the mark', [S('r3', 8), '\tif (cr6.gt) REX_TGOTO(loc_1);', C('r3', 8), 'loc_1:', '\ts.Hit(1);'], ['none']),
+        ('and to the mark', [S('r3', 8), '\tif (cr6.gt) REX_TGOTO(loc_1);', '\tr4.s64 = 1;', 'loc_1:', C('r3', 8)], []),
+        ('a table jump in assembly (5315), marked on each of its ways (2098)', [S('r3', 8), '\t{ u64 t, d; __asm__ goto("adr %0, 9f; .word %l[loc_1] - 9b; .word %l[loc_2] - 9b" : "=&r"(t), "=&r"(d) : "r"(r11.u32) : : loc_1, loc_2); __builtin_unreachable(); }', '\tREX_CARD((u32)(r3.u32) + (u32)(8)); return;', 'loc_1:', C('r3', 8), '\treturn;', 'loc_2:', C('r3', 8)], []),
+        ('and on one of them not', [S('r3', 8), '\t{ u64 t, d; __asm__ goto("adr %0, 9f; .word %l[loc_1] - 9b; .word %l[loc_2] - 9b" : "=&r"(t), "=&r"(d) : "r"(r11.u32) : : loc_1, loc_2); __builtin_unreachable(); }', '\tREX_CARD((u32)(r3.u32) + (u32)(8)); return;', 'loc_1:', C('r3', 8), '\treturn;', 'loc_2:', '\ts.Hit(1);'], ['none']),
+        ('a jump by a macro nobody taught it (2098)', [S('r3', 8), '\tif (cr6.gt) REX_NEW_JUMP(loc_1);', C('r3', 8), 'loc_1:', C('r3', 8)], ['unknown']),
         ('a case outside its switch', ['\tswitch (r11.u32) r3.u64 = 0; {', '\tcase 0:', S('r3', 8, '_C'), '\t}'], ['unknown']),
         ('a store nobody taught it', ['\tREX_NEW_STORE_THING(r3.u32, 5);'], ['unknown']),
         ('the original\'s registers', ['\tREX_STORE_D_U32_C(ctx.r3.u32, 28, temp.u32);'], []),
@@ -281,6 +301,11 @@ def steps():
         if os.path.exists(reach): bad.append('card_reach.h beside an open store')
         run('card_spill.py', '--restore')
         if os.path.exists(os.path.join(gen, 'card_holes.txt')): bad.append('card_holes.txt stayed')
+        # Port 2096: a finished tree (cast_sites.py has wrapped calls in a macro nobody reads here) stays as it is
+        q = os.path.join(gen, 'hot', 'n_82000020.h')
+        with open(q, 'w', encoding='utf-8', newline='\n') as f: f.write(H % '\t{ REX_CAST_SITE(0x82000600u, 0x82000700u, sub_82000200(ctx, base);); r3 = ctx.r3; }')
+        open(reach, 'w').close(); before = read()
+        if 'this tree is finished' not in run('card_pages.py') or read() != before or not os.path.exists(reach) or os.path.exists(os.path.join(gen, 'card_holes.txt')): bad.append('a finished tree was touched')
     for b in bad: print('FAIL: ' + b)
     print('the steps on a made-up tree: ' + ('ok' if not bad else 'FAILED')); return len(bad)
 

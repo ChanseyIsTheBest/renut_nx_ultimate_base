@@ -2255,3 +2255,8 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2092: The generated code says itself how closely it marks changed memory; a game with several modules gets the same marks in all of them.
 - Port 2093: For games that make their own Direct3D objects: Direct3D setters in one go, with a guide (`natives/tabletennis/setters/README.md`).
 - Port 2094: Table Tennis' natives as they are now.
+- Port 2095: The tools that make prebuilt shaders say so when the PC's shader compiler is older than its source.
+- Port 2096: Two CPU speed-ups that some games (Ridge Racer 6, Banjo) silently went without are back, and the code generator says so when a game misses them.
+- Port 2097: The code generator looks at the free memory before it starts its processes.
+- Port 2098: The check behind those two speed-ups follows every kind of jump, and reports one it does not know.
+- Port 2099: A game whose generated code did not compile because of a lost bracket (Sonic & All-Stars Racing Transformed) builds.

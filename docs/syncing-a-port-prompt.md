@@ -56,7 +56,10 @@ Console: <CONSOLE>.
       tools/localize_native.py, tools/prefetch_ahead.py or the hot lists' tools: make the game's generated tree again from
       its raw code generation output (never post-process a tree that was post-processed already: a second run is wrong).
       Then python tools/copy_writeback_check.py must say 0 (port 1240), and python tools/tests/duplicate_hooks_test.py must
-      find no function hooked twice (port 1244: the Switch's link drops one of the two without a word).
+      find no function hooked twice (port 1244: the Switch's link drops one of the two without a word). And
+      app/generated/card_reach.h must be there and card_holes.txt must not (port 2096): with one store left open in that list the
+      whole game goes without the reset guard and the short looks. post_codegen's last line says so; teach tools/card_pages.py the
+      form, with a case in its test, or send the lines to the base.
       If the port changes the renderer or the runtime itself, four checks of the sources take seconds: tools/tests/dead_way_test.py
       (a short way that a key's default shuts for good, port 1580), tools/tests/windows_names_test.py (names the PC's headers take,
       1579), tools/tests/setting_scope_test.py (a setting read from another file than the one that hides it) and

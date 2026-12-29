@@ -95,9 +95,16 @@ _STORELIKE = re.compile(r'\b(?!simde_mm_store_(?:ps|ss|si128)\b)\w*(?:STORE|STV[
 _QUIET = re.compile(r'\b(?:REX_STACK_VEC_CARD|REX_CARD_FLUSH(?:_G)?|REX_LOAD_UNALIGNED\w*|\w*LoadUnaligned\w*|REX_LEAF_STORE|REX_SILENT_\w+|REX_INTERLOCKED_SOON|REX_SINGLE_AS_STORED|REX_HOLD)\(')   # (.. SINGLE_AS_STORED: a value rounded, no store)
 
 
+_ON = re.compile(r'\+\s*(0x[0-9A-Fa-f]+|\d+)[uU]?$')
+
+
 def host(e):
     """the guest address of a host pointer's text: REX_RAW_ADDR(sum), REX_ADDR_D(r, d); 'stack'; None"""
     e = re.sub(r'^\s*(?:\((?:[\w:]+\s*\*+|void\s*\*)\)\s*|reinterpret_cast<[^>]*>\s*)*', '', e.strip())
+    # Port 2096 (rr6-nx, 2026-12-29): (REX_RAW_ADDR(X) + 16), a byte pointer moved on, in brackets of its own and with no cast in them (a cast would make the number blocks, not bytes).
+    c = call('x' + e) if e.startswith('(') else None
+    c = call(e[1:-1].strip()) if c and not c[2] else None
+    if c and c[0] == 'REX_RAW_ADDR' and (m := _ON.match(c[2].strip())): a = linear(c[1][0]); return a if a in (None, 'stack') else (a[0], a[1] + int(m[1], 0))
     while e.startswith('(') and call('x' + e) and not call('x' + e)[2]: e = re.sub(r'^\s*\((?:[\w:]+\s*\*+)\)', '', e[1:-1].strip()).strip()
     c = call(e)
     if not c or c[2]: return None
@@ -182,7 +189,8 @@ def events(t):
             ev.append(('set', x, v))
             if ref: ev.append(('ref', x))
             return
-        cas = re.sub(r'\bREX_GUEST_CAS_C\(', '(', _QUIET.sub('(', rest))
+        # (port 2096: a function of the game that has a name, rex_j_memcpy(ctx, base), is a call out, whatever its name says; its own body is read where it stands)
+        cas = re.sub(r'\bREX_GUEST_CAS_C\(', '(', _QUIET.sub('(', re.sub(r'\brex_\w+(?=\(ctx, base\))', 'f', rest)))
         if _STORELIKE.search(re.sub(r'simde_mm_store_(?:si128|ps|ss)\((?:\(\w+\*\))?(?:ctx\.)?\w+\.\w+', '(', cas)): ev.append(('odd', t))
         for y in _ANYSET.findall(rest): ev.append(('set', y, None))
         for a, b in _STEP.findall(rest): ev.append(('set', a or b, None))
@@ -206,6 +214,12 @@ _DROP = re.compile(r'(?:\belse\s+)?\bif \(s\.(?:Stopped|Open)\(\)\) return;|\bRE
 def _by_look(s): return _VB.sub(lambda m: m[1] + ('REX_RAW_ADDR(%s)' % m[2]).ljust(len(m[3])), s) if 'rex_vb' in s else s   # (as long as before)
 _LAB = re.compile(r'([A-Za-z_]\w*)\s*:(?!:)')
 _WORD = re.compile(r'[A-Za-z_]\w*')
+
+
+# Port 2096: a jump table as computed gotos (tools/switch_goto.py): `static const void* const rex_jt_X[N] = { &&loc_A, .. };`, then `goto *rex_jt_X[index];` anywhere in the function.
+_TABLE = re.compile(r'\bstatic const void\s*\*\s*const (\w+)\[\d*\]\s*=\s*\{([^{}]*)\}')
+_ASM_GOTO = re.compile(r'__asm__\s*(?:(?:__)?volatile(?:__)?\s*)?goto\s*\(')
+_BY_TABLE = re.compile(r'\*\s*(\w+)\s*\[[\w.]+\]$')
 
 
 class Block:
@@ -290,6 +304,7 @@ def graph(s, line0, ends=False):
             b = brk[-1]; cur.to.append(b[0] if isinstance(b, tuple) else b); cur = Block(); B.append(cur); return s.index(';', i) + 1
         if w == 'continue': raise Odd('continue')
         if w == 'goto': j = s.index(';', i); pend.append((cur, s[i + 4:j].strip())); cur = Block(); B.append(cur); return j + 1
+        if w == 'REX_TGOTO': j = s.index('(', i); k = paren(j); pend.append((cur, s[j + 1:k - 1].strip())); cur = Block(); B.append(cur); return s.index(';', k) + 1   # (banjo-nx: tools/switch_goto.py's goto in a repeated table jump, by a macro)
         if w == 'return': j = s.index(';', i); put(s[i + 6:j], i); cur.ev.append((line(i), ('ret',))); cur = Block(); B.append(cur); return j + 1
         m = _LAB.match(s, i)
         if m: cur = new(cur); lab[m.group(1)] = cur; return m.end()
@@ -303,17 +318,25 @@ def graph(s, line0, ends=False):
             elif c == ';' and d == 0: break
             elif c == '\n' and d == 0 and s[j + 1:j + 2] == '#': raise Odd('a statement over a preprocessor line')
             j += 1
-        put(s[i:j], i, j); return j + 1
+        put(s[i:j], i, j)
+        if 'loc_' in s[i:j] and not _TABLE.match(s, i):   # (port 2098: whatever else names a label may jump there; what is not known to is said, never passed over)
+            if not _ASM_GOTO.match(s, i):
+                if not ends: raise Odd('a jump it does not know: ' + ' '.join(s[i:j].split())[:120])
+            else: pend.extend((cur, x) for x in dict.fromkeys(re.findall(r'\bloc_\w+', s[i:j]))); cur = new(cur)   # (rule 5315's table jump; its other build's switch stands beside it)
+        return j + 1
     while True:
         i = ws(i)
         if i >= n: break
         i = stmt(i)
     cur.ev.append((line(n - 1), ('ret',)))
+    tables = {m[1]: list(dict.fromkeys(re.findall(r'&&\s*(\w+)', m[2]))) for m in _TABLE.finditer(s)} if '&&' in s else {}
     for b, t in pend:
-        if t not in lab:
-            if ends: continue
-            raise Odd('no label ' + t)
-        b.to.append(lab[t])
+        m = _BY_TABLE.match(t)
+        for x in tables.get(m[1], [t]) if m else [t]:
+            if x not in lab:
+                if ends: continue
+                raise Odd('no label ' + x)
+            b.to.append(lab[x])
     return B
 
 
@@ -652,6 +675,10 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--gen', required=True); a.add_argument('--jobs', type=int, default=min(12, os.cpu_count() or 1)); a.add_argument('--only', default='', help='files with this in their names')
     a = a.parse_args(); F = [p for p in sorted(glob.glob(os.path.join(a.gen, 'hot', 'n_*.h')) + glob.glob(os.path.join(a.gen, '*_recomp.*.cpp'))) if a.only in p]
+    # Port 2096: tools/cast_sites.py runs behind this step and wraps calls in a macro this reader does not know: a run by hand over a finished tree found false places
+    # and took the tree's card_reach.h away. Such a tree is left as it is.
+    if any('REX_CAST_SITE(' in open(p, encoding='utf-8').read() for p in F if os.path.basename(p).startswith('n_')):
+        print('card_pages: this tree is finished (tools/cast_sites.py has run over it): nothing looked at, nothing changed; to look: tools/tests/card_pages_test.py --gen'); return 0
     if a.jobs > 1 and len(F) > 16:
         with multiprocessing.Pool(min(a.jobs, len(F))) as pool: got = pool.map(_one, F, chunksize=4)
     else: got = [_one(p) for p in F]

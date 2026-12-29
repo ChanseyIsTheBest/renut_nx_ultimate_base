@@ -23,7 +23,7 @@ import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 FN = re.compile(r'^(?:\[\[[^\]]*\]\] |BANJO_HOT_\w+ |static |inline )*(?:static )?(?:inline )?void f_(\w+)\((.*)\) \{$')
-STOP = re.compile(r'(?:else )?if \(s\.(?:Stopped|Open)\(\)\) return;')
+STOP = re.compile(r'(?:else )?if \(s\.(?:Stopped|Open)\(\)\) return(?:;|(?=\)))')  # (port 2096, rr6-nx: handed to a macro, REX_SKIP_STRCPY(.., if (s.Stopped()) return))
 LAB = re.compile(r'^(\w+):')
 TOK = re.compile(r'ctx\.(?P<so>\w+)(?:\.u64)? = (?:l_(?P=so)(?:\.u64)?;|x_(?P=so)_;|REX_FRAME_ARG\()'                    # store out
                  r'|l_(?P<si>\w+) = ctx\.(?P=si);'                    # load back

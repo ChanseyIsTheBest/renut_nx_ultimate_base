@@ -4,6 +4,7 @@ them, the rest by the rules their sources must keep. Port 739 has localize_tailc
 frame_cap_grid_test.cpp.
   python tools/tests/peer_round_1212_test.py
 """
+import glob
 import json
 import os
 import re
@@ -34,7 +35,7 @@ check('if (!p.vs || !p.ps[0]) {' in ui and not re.search(r'if \(!p\.vs\) \{\s*p\
 
 # 742: the limiter holds LSFG's 25 x2 / 20 x2 only while a generator runs, and lets go on every way out.
 lsfg = read('app', 'src', 'renut_engine', 'gpu', 'backend', 'lsfg_present.cpp')
-keys = read('app', 'src', 'katamari_keys.cpp')
+keys = next((t for t in (open(p, encoding='utf-8', errors='replace').read() for p in sorted(glob.glob(os.path.join(ROOT, 'app', 'src', '*_keys.cpp'))) + glob.glob(os.path.join(ROOT, 'app', 'src', 'renut_engine', 'frameHooks.cpp'))) if 'if (fps != k.fps)' in t), '')  # (a port has its own: rr6_keys.cpp, banjo-nx's frameHooks.cpp)
 planned = lsfg[lsfg.index('uint32_t Planned('):lsfg.index('bool Active()')]
 check(planned.count('g_renut_lsfg_hold_fps.store(0') == planned.count('return 0;') >= 4, '742: a way out keeps the hold')
 check('const bool held = hold_ns > 0 && st.gen != nullptr;' in lsfg, '742: held without a generator')

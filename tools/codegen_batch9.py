@@ -494,6 +494,26 @@ def chosen(only=None, skip=None):
     return [(r[0], r[1], 'all' in r[2:]) for r in ORDER if (not want or r[0] in want) and r[0] not in out]
 
 
+def free_memory():
+    """bytes of memory nobody uses now; None where the system does not say"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            class Status(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in 'total free page_total page_free v_total v_free ext'.split()]
+            s = Status(); s.length = ctypes.sizeof(s)
+            return s.free if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) else None
+        with open('/proc/meminfo') as f:
+            return next((int(l.split()[1]) * 1024 for l in f if l.startswith('MemAvailable:')), None)
+    except Exception:
+        return None
+
+
+def jobs_by_memory(most, free):
+    """Port 2097 (2026-12-29): a process of a large game takes up to 1.1 GB. Two games' twelve filled 31 GB, and the page file the disk. 2 GB stay for the others."""
+    return most if free is None else max(1, min(most, int((free / 2**30 - 2) / 1.1)))
+
+
 def main():
     ap = argparse.ArgumentParser(description='Port 1291: batch 9 of the universal codegen edits')
     ap.add_argument('--gen', help='the app/generated folder')
@@ -524,7 +544,7 @@ def main():
     os.environ['RENUT_CODEGEN_BATCH9_IMAGE'] = os.path.abspath(a.image) if a.image and os.path.isfile(a.image) else ''  # (the other processes too)
     t0 = time.time()
     rules = chosen(a.only, a.skip)
-    jobs = a.jobs or min(12, os.cpu_count() or 1)
+    jobs = a.jobs or jobs_by_memory(min(12, os.cpu_count() or 1), free_memory())
     changed, failed = run_all(os.path.dirname(os.path.dirname(gen)), rules, jobs)
     k = os.path.normpath(pch).replace('\\', '/')
     text = changed.get(k) or disk(pch)

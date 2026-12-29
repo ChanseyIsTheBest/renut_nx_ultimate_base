@@ -40,6 +40,8 @@ case('the other path has it stored already', IN + ['l_r3.s64 = 5;', 'ctx.r3 = l_
 case('a conditional return', IN + ['l_r3.s64 = 5;', 'if (cr6.eq) { REX_CARD_FLUSH(); return; }', OUT], [('r3',)])
 case('dead after the function (kSkip)', IN + ['l_r11.s64 = 5;', '{ REX_CARD_FLUSH(); return; }'], [])
 case('the guard\'s own return', IN + ['l_r3.s64 = 5;', 'if (s.Stopped()) return;', OUT], [])
+case('the guard\'s own return, handed to a macro (2096)', IN + ['l_r3.s64 = 5;', 'REX_SKIP_STRCPY(l_r11, l_r3, BANJO_HOT_STORE_D_, 1, if (s.Stopped()) return);', OUT], [])
+case('... and what follows still counts', IN + ['l_r3.s64 = 5;', 'REX_SKIP_STRCPY(l_r11, l_r3, BANJO_HOT_STORE_D_, 1, if (s.Stopped()) return);', '{ REX_CARD_FLUSH(); return; }'], [('r3',)])
 call = 'f_sub_82000100(ctx, base, s, t_f1, l_r3, l_r11, rex_card_run);'
 case('a member changes it by reference', IN + [call, '{ REX_CARD_FLUSH(); return; }'], [('r3',)], extra=MEMBER)
 case('... written back', IN + [call, OUT], [], extra=MEMBER)

@@ -6,11 +6,11 @@ The functions are cut out of the sources as they are and compiled for this machi
   - SameWord (banjo_renut_tuning.cpp) against the letter by letter compare with tolower, every text of four bytes near the two words;
   - LookAtHeap (backend/memory_report.cpp) with the pipelines' and the buffers' rule against the three calls a frame it replaces: the same
     looks in the same order at the same frames, with the report's interval changed on the way (seen within a second);
-  - the limiter's wait (app/src/katamari_keys.cpp): the kept frame length is the one the division gave.
+  - the limiter's wait (app/src/katamari_keys.cpp; a port's own *_keys.cpp): the kept frame length is the one the division gave.
 
     python tools/tests/frame_looks_test.py
 """
-import os, re, shutil, subprocess, sys, tempfile
+import glob, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GPU = 'app/src/renut_engine/gpu/'
@@ -28,7 +28,7 @@ def cut(text, start):
 
 
 options, tuning, report = read(GPU + 'render/graphics_options.cpp'), read(GPU + 'banjo_renut_tuning.cpp'), read(GPU + 'backend/memory_report.cpp')
-pipeline, buffers, keys = read(GPU + 'render/pipeline.cpp'), read(GPU + 'guest/command_buffers.cpp'), read('app/src/katamari_keys.cpp')
+pipeline, buffers, keys = read(GPU + 'render/pipeline.cpp'), read(GPU + 'guest/command_buffers.cpp'), next((t for t in (open(p, encoding='utf-8', errors='replace').read() for p in sorted(glob.glob(os.path.join(ROOT, 'app', 'src', '*_keys.cpp'))) + glob.glob(os.path.join(ROOT, 'app', 'src', 'renut_engine', 'frameHooks.cpp'))) if 'if (fps != k.fps)' in t), '')
 assert re.search(r'const int anisotropy = SmallNumber\(', options) and tuning.count('SameWord(v, "') == 2
 assert 'due = now_ticks + rex::chrono::RawTicksOfMs(low ? 5000 : 20000);' in pipeline
 assert 'due = now_ticks + rex::chrono::RawTicksOfMs(5000);' in buffers
