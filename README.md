@@ -27,7 +27,7 @@ Since the update of 21 December. Ports built on this base get these with their n
 - New: dynamic frame generation, which aims for 60 fps even when the game runs below 30, thanks to youlaX
 - LSFG frame generation at about half the GPU cost, thanks to KazekiKitten; works at 360p/480p, can build its shaders on the Switch, memory leak fixed
 - Much lower CPU use (about 40% less in our Katamari test scene) from better generated code and removing the render thread (idea by masagrator)
-- About half the input lag: in Katamari, our test example, 22 ms instead of 41 ms from button press to picture
+- About a third less input lag: in Katamari, our test example, 39 ms instead of 57 ms from reading the controller to the finished picture
 - .nro files over a third smaller, less memory used
 - New: rumble strength, dead zone and response per stick, Switch Frame Tap support
 - New: mods folder
