@@ -12,6 +12,7 @@
 #include "renut_engine/gpu/backend/delta_write.h"         // port 1411
 #include "renut_engine/gpu/backend/direct_turn.h"         // port 1818
 #include "renut_engine/gpu/backend/held_push.h"           // port 1871
+#include "renut_engine/gpu/backend/held_record_rule.h"    // tt_begin_held
 #include "renut_engine/gpu/backend/immediate_run_rule.h"  // port 1760
 #include "renut_engine/gpu/backend/draw_stream.h"         // port 1630
 #include "renut_engine/gpu/backend/load_word.h"           // port 1412
@@ -2395,6 +2396,23 @@ bool ImageLinesOn() {
   static const bool on = REXCVAR_GET(renut_direct_image_lines);
   return on && banjo::renut_gpu::g_ab_off_plain != 1283;
 }
+// tabletennis-nx (2026-12-29): see QueueBeginHeld.
+REXCVAR_DEFINE_BOOL(tt_begin_held, true, "Tabletennis",
+                    "With renut_direct and held draws: a Begin*Vertices draw is written down as the other draws are, by what the game's calls have "
+                    "marked as changed, not with a copy of the whole device. The same draws in the same order. false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_begin_held_verify, false, "Tabletennis",
+                    "With tt_begin_held: the whole device is kept at each such Begin and compared when the draw is made, and when another draw "
+                    "joins it. A difference is counted and logged (renut_direct_verify's line). Off by default: a check")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool BeginHeldVerifyOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(tt_begin_held_verify)); });
+}
+struct {  // the 10 s report's, under the chain's lock
+  u32 draws = 0, joined = 0;
+  uint64_t bytes = 0;
+} g_begun_told;  // (QueueBeginHeld)
 std::atomic<bool> g_ring_rows{false};  // this frame's (KeepDrawStream, under the chain's lock; read by whoever runs a row)
 bool RingRowsOn() {
   static const bool on = REXCVAR_GET(renut_direct_ring_rows);
@@ -5494,7 +5512,7 @@ void KeepDrawStream(DeltaChain &c) {
                            g_draw_stream.Make(uint64_t(std::max<int32_t>(0, REXCVAR_GET(renut_draw_stream_kb))) << 10);
   KeepDrawWay(c, made);  // port 1800: a draw that has to wait takes a capture, and 'stale' has one meaning
   c.direct_verify = c.direct && DirectVerifyOn();
-  if (c.direct_verify && c.holds && g_held_devices.empty()) [[unlikely]]
+  if ((c.direct_verify || BeginHeldVerifyOn()) && c.holds && g_held_devices.empty()) [[unlikely]]
     g_held_devices.resize(size_t(kHeldDevices) * d3d::kDeviceSnapshotSize);
   static const bool verify = [] {
     if (REXCVAR_GET(renut_draw_stream_verify) && made)
@@ -5969,6 +5987,8 @@ std::string SnapshotDeltaReport() {
   ImageStream::Counts imaged{};
   uint64_t stream_draws, stream_images = 0, stream_image_bytes = 0;
   u32 reads_made = 0, images_asked = 0;
+  u32 begun_draws, begun_joined;
+  uint64_t begun_bytes;
   {
     std::lock_guard lock(g_delta.mutex);
     whole = g_delta.whole;
@@ -6010,6 +6030,9 @@ std::string SnapshotDeltaReport() {
     held_marks = g_delta.holds;
     stream_draws += std::exchange(g_stream_draws_before, 0);  // port 1823
     direct_later = std::exchange(g_delta.direct_later, 0);
+    begun_draws = std::exchange(g_begun_told.draws, 0u);  // tabletennis-nx (2026-12-29)
+    begun_joined = std::exchange(g_begun_told.joined, 0u);
+    begun_bytes = std::exchange(g_begun_told.bytes, uint64_t(0));
   }
   // ssasr-nx (2026-11-27, the thread batch T22): the staged deltas' sizes, counted by the submit worker.
   bytes += g_staged_bytes.exchange(0, std::memory_order_relaxed);
@@ -6073,6 +6096,9 @@ std::string SnapshotDeltaReport() {
   }
   if (const uint64_t checked = g_stream_checked.exchange(0, std::memory_order_relaxed))
     line += fmt::format(" (verify: {} looks, {} differ)", checked, g_stream_differ.load(std::memory_order_relaxed));
+  if (begun_draws)  // tabletennis-nx (2026-12-29)
+    line += fmt::format("; {} Begin*Vertices draws held by their marks (tt_begin_held; {} KB of vertices), {} more joined the one before", begun_draws,
+                        begun_bytes >> 10, begun_joined);
   if (ask_ahead::Asks &a = ask_ahead::g_asks; a.meshes | a.textures | a.next_meshes) {  // ports 1831 and 1804 (held draws are not in 'direct_draws')
     line += fmt::format("; asked for ahead: {} mesh objects, {} shaders, {} declarations, {} textures, {} index buffers", std::exchange(a.meshes, 0u),
                         std::exchange(a.shaders, 0u), std::exchange(a.declarations, 0u), std::exchange(a.textures, 0u), std::exchange(a.indices, 0u));
@@ -6745,15 +6771,15 @@ template <bool kTurn>
     g_draw_stream.ReadyWindow();
   return reinterpret_cast<StreamDraw *>(at);
 }
+[[gnu::cold, gnu::noinline]] StreamDraw *HeldPlaceAlone(const u8 *bytes) { return HeldPlaceFor<false>(bytes); }
 [[gnu::cold, gnu::noinline]] void KeepHeldDevice(StreamDraw *draw, const u8 *bytes) {  // (renut_direct_verify)
   std::memcpy(HeldDeviceOf(draw->number), bytes, d3d::kDeviceSnapshotSize);
   draw->end |= kHeldVerified;
 }
 // The record with its call in it: what the marks name, the bind. Under the chain's lock, as PutStreamDraw. 'kPlain': as there. The bytes of what the
 // marks name (port 1871: the push apart).
-template <bool kPlain>
-[[gnu::always_inline]] inline u32 WriteHeldDraw(DeltaChain &c, StreamDraw *draw, u32 vertex_bytes, u32 index_bytes) {
-  u8 *const bytes = native::g_setter_hot.dev_bytes;
+// tabletennis-nx (2026-12-29): its first half by itself, for a draw whose vertices come later (QueueBeginHeld): what the marks name. Its bytes.
+[[gnu::always_inline]] inline u32 WriteHeldMarks(DeltaChain &c, StreamDraw *draw, u8 *bytes) {
   const Named n = TakeNamed(c, bytes);
   u8 *const body = reinterpret_cast<u8 *>(draw + 1);
   Named *const head = new (body) Named;  // (word by word: a copy went by the stack, and its two vectors waited for the four stores)
@@ -6772,7 +6798,12 @@ template <bool kPlain>
   to = delta_write::CopyGroups(n.ps, bytes + kDeltaPixelF, to);
   c.stale |= n.named | kStaleAny;
   c.StaleGroups() |= n.vs | n.ps;
-  u32 size = u32(to - body);
+  return u32(to - body);
+}
+template <bool kPlain>
+[[gnu::always_inline]] inline u32 WriteHeldDraw(DeltaChain &c, StreamDraw *draw, u32 vertex_bytes, u32 index_bytes) {
+  u8 *const bytes = native::g_setter_hot.dev_bytes;
+  u32 size = WriteHeldMarks(c, draw, bytes);
   const u32 delta = size;
   if constexpr (!kPlain) {
     draw->call.up_vertices = StreamOwnData(draw, size, draw->call.up_vertices, vertex_bytes);
@@ -6800,6 +6831,77 @@ template <bool kPlain>
     return render_thread::HoldPlain(reinterpret_cast<const u8 *>(draw) + 128, &RunHeldDraw, draw, delta);
   render_thread::QueuePrefetchedPlain(draw, reinterpret_cast<const u8 *>(draw) + 128, &RunHeldDraw, draw, delta);
   return nullptr;
+}
+// ---------------------------------------------------------------------------
+// tabletennis-nx (2026-12-29): a Begin*Vertices draw as a held draw of the chain. Its image (BeginImage) copied 2.6 KB of the device, was drawn as if
+// everything had changed, and so was the plain draw behind it. The thread that begins it is the one that draws it: the marks say what has changed
+// since the draw before, as for any other draw. The record is begun at the game's Begin (WriteHeldMarks: the device as it is then), waits in the
+// draw stream, and gets its vertices and its place in the list at the flush.
+//   All of it is under the chain's lock, and 'g_waiting_image' and the slot's 'image' say that a draw waits, as for an image (kWaitsHeld: here).
+// Nobody begins another record meanwhile: every hook of this device flushes first, and another device's draw goes outside the chain (BegunByOther).
+// ---------------------------------------------------------------------------
+constexpr u16 kWaitsHeld = 2;  // WaitingVertices::image (1: a draw of the image ring)
+// The record that waits: StreamDraw with 'end' the bytes of its body so far (and kHeldVerified), 'binding' the draws that have joined it.
+[[gnu::always_inline]] inline StreamDraw &BegunDraw() { return *reinterpret_cast<StreamDraw *>(g_draw_stream.Begun()); }
+// Another device's draw waits so. Under the chain's lock.
+[[gnu::noinline]] bool BegunByOther(u32 device_va) {
+  const u32 begun = g_waiting_image.device.load(std::memory_order_relaxed);
+  return begun && begun != kImageQueued && begun != device_va &&
+         g_vertices_waiting[VerticesWaitingSlot(begun)].image.load(std::memory_order_relaxed) == kWaitsHeld;
+}
+// The record's vertices into it, and it waits no more: the caller puts it into the list. Under the chain's lock.
+[[gnu::always_inline]] inline StreamDraw *EndBegun(u32 slot) {
+  StreamDraw *const draw = &BegunDraw();
+  g_begun_told.joined += std::exchange(draw->binding, 0u);  // (0: such a draw has never applied a bind of its own: RunImageDraw)
+  ++g_begun_told.draws;
+  const uint64_t verified = draw->end & kHeldVerified;
+  u32 size = u32(draw->end - verified);
+  const u32 vertex_bytes = draw->call.count * draw->call.up_stride;
+  g_begun_told.bytes += vertex_bytes;
+  draw->call.up_vertices = StreamOwnData(draw, size, draw->call.up_vertices, vertex_bytes);
+  const uint64_t end = g_draw_stream.EndOf(size + u32(sizeof(StreamDraw)));
+  draw->end = end | verified;
+  g_draw_stream.Commit(end);
+  g_vertices_waiting[slot].image.store(0, std::memory_order_relaxed);
+  g_waiting_image.device.store(0, std::memory_order_release);
+  return draw;
+}
+// ... and put into the list, by whoever has both locks. kNone: no draw of this device's waits so. kTurnGone: it has filled the row, whose run has given
+// the turn back.
+enum class Begun : u32 { kPut, kNone, kTurnGone };
+[[gnu::noinline]] Begun PutBegun(u32 slot, u32 device_va, direct::Key me) {
+  if (g_vertices_waiting[slot].image.load(std::memory_order_relaxed) != kWaitsHeld ||
+      g_waiting_image.device.load(std::memory_order_relaxed) != device_va) [[unlikely]]
+    return Begun::kNone;
+  StreamDraw *const draw = EndBegun(slot);
+  if (!render_thread::PutHeld(reinterpret_cast<const u8 *>(draw) + 128, &RunHeldDraw, draw)) [[likely]]
+    return Begun::kPut;
+  render_thread::RunFullRow(me);
+  return Begun::kTurnGone;
+}
+// The draw that waits, if it is this device's, queued: the flush of every hook (QueueWaitingImage).
+[[gnu::cold, gnu::noinline]] void QueueBegunOther(u32 slot, u32 device_va) {  // (something is held back before a push, or another thread has a lock)
+  const ChainMutex::Hold lock(g_delta.mutex);
+  if (g_vertices_waiting[slot].image.load(std::memory_order_relaxed) != kWaitsHeld ||
+      g_waiting_image.device.load(std::memory_order_relaxed) != device_va)
+    return;
+  StreamDraw *const draw = EndBegun(slot);
+  render_thread::QueuePrefetchedPlain(draw, reinterpret_cast<const u8 *>(draw) + 128, &RunHeldDraw, draw, 6 * 64);
+}
+[[gnu::noinline]] void QueueBegun(u32 device_va) {
+  const u32 slot = VerticesWaitingSlot(device_va);
+  const render_thread::PushLook &look = render_thread::g_push_look;
+  if (LoadWord(look.hold_both)) [[likely]] {
+    const direct::Key me = direct::ThisThreadKey();
+    if (g_delta.mutex.door.TryBoth(me)) [[likely]] {
+      ChainMutex::BothHold lock(g_delta.mutex);
+      if (render_thread::HeldMayFollow(look)) [[likely]] {
+        lock.turn_gone = PutBegun(slot, device_va, me) == Begun::kTurnGone;
+        return;
+      }
+    }
+  }
+  QueueBegunOther(slot, device_va);
 }
 // Port 1815: QueueDraw's usual draw without a render thread, whatever it brings: held as a record, made at once, or with a capture.
 [[gnu::noinline]] void QueueDirect(DeltaChain &c, const DrawCall &call, u32 up_vertex_bytes, u32 up_index_bytes) {
@@ -6948,14 +7050,19 @@ void QueueDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_
 [[gnu::noinline, gnu::hot]] void QueuePlainHeld(u32 device_va, u32 primitive, u32 start, u32 count, u32 base_vertex, bool indexed) {
   DeltaChain &c = g_delta;
   const render_thread::PushLook &look = render_thread::g_push_look;
-  if (LoadWord(look.hold_both) && LoadWord(g_callback_line.waiting) == 0 && VerticesWaitingNone(device_va) &&
+  const u32 slot = VerticesWaitingSlot(device_va);
+  const bool none = VerticesWaitingNoneIn(slot);
+  // (tabletennis-nx, 2026-12-29: or nothing waits but a draw begun in the stream: queued under the same hold of the locks)
+  if (LoadWord(look.hold_both) && LoadWord(g_callback_line.waiting) == 0 && (none || VerticesWaitBegunAlone(slot)) &&
       LoadWord(g_draw_hot.note_last) == device_va) [[likely]] {
     const direct::Key me = direct::ThisThreadKey();
     if (c.mutex.door.TryBoth(me)) [[likely]] {
       const native::SetterHot &sh = native::g_setter_hot;
       ChainMutex::BothHold lock(c.mutex);
       if (LoadWord(c.usual_va) == device_va && HeldLooks(c) && sh.dev_va == device_va && render_thread::HeldMayFollow(look)) [[likely]] {
-        if (StreamDraw *const draw = HeldPlaceFor<true>(sh.dev_bytes)) [[likely]] {
+        const Begun before = none ? Begun::kPut : PutBegun(slot, device_va, me);
+        lock.turn_gone = before == Begun::kTurnGone;
+        if (StreamDraw *const draw = before == Begun::kPut ? HeldPlaceFor<true>(sh.dev_bytes) : nullptr) [[likely]] {
           WritePlainCall(draw->call, primitive, start, count, base_vertex, indexed);
           (void)WriteHeldDraw<true>(c, draw, 0, 0);
           if (render_thread::PutHeld(reinterpret_cast<const u8 *>(draw) + 128, &RunHeldDraw, draw)) [[unlikely]] {
@@ -7109,7 +7216,8 @@ void QueueDrawOther(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u3
   if (deltas)
     chain = std::unique_lock<ChainMutex>(g_delta.mutex);
   // blur-nx (2026-11-13, #51): another device's Begin*Vertices delta waiting: this draw whole, outside the chain.
-  const bool cross = deltas && g_delta.deferred_device && g_delta.deferred_device != device_va;
+  // (tabletennis-nx, 2026-12-29: nor while its draw waits in the draw stream)
+  const bool cross = deltas && ((g_delta.deferred_device && g_delta.deferred_device != device_va) || (g_delta.holds && BegunByOther(device_va)));
   if (cross)
     ++g_delta.cross;
   if (deltas && !cross && g_delta.direct && (!render_thread::HoldsDraws() || HeldMarksOn()) &&
@@ -7729,6 +7837,8 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
 // Port 1635: the draw that waits (WaitingImage) if it is this device's. The change is an exchange without an order of its own and a fence for
 // the loads behind it: with an acquiring one it would have waited for all the stores of the image itself (see WaitingImage).
 [[gnu::noinline]] static void QueueWaitingImage(u32 device_va) {
+  if (g_vertices_waiting[VerticesWaitingSlot(device_va)].image.load(std::memory_order_relaxed) == kWaitsHeld) [[likely]]
+    return QueueBegun(device_va);  // tabletennis-nx (2026-12-29)
   WaitingImage &waiting = g_waiting_image;
   u32 now = waiting.device.load(std::memory_order_relaxed);
   if (now != device_va || !device_va || !waiting.device.compare_exchange_strong(now, kImageQueued, std::memory_order_relaxed)) [[unlikely]]
@@ -7747,6 +7857,8 @@ u32 JoinImmediateRun(u32 device_va, const DrawCall &call, u32 bytes, u32 scratch
   // (None waits: the first draw after any other call. That is all this costs a game that makes no such runs.)
   if (!VerticesWaitInImage(device_va)) [[likely]]
     return 0;
+  if (g_vertices_waiting[VerticesWaitingSlot(device_va)].image.load(std::memory_order_relaxed) == kWaitsHeld)
+    return 0;  // tabletennis-nx (2026-12-29): no image to compare with (JoinBegun is that way's); the caller's next step queues it
   static std::atomic<int8_t> latch{0};
   if (!::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(renut_merge_immediate_draws)); }) ||
       banjo::renut_gpu::g_ab_off_plain == 1210)
@@ -7893,6 +8005,143 @@ constexpr u32 kJoinsNot = ~0u;
   waiting.device.store(device_va, std::memory_order_release);  // (it waits again)
   return at;
 }
+// tabletennis-nx (2026-12-29, tt_begin_held): JoinByMarks for a draw that waits in the draw stream: where this one's vertices go behind its own, or 0.
+// Its record has taken the marks, so what is marked now has changed since. A chunk that the record has is compared with the record; one that it does
+// not have was as the draw before left it, which nothing here knows: no join (a draw each, the same picture). So too for the constant groups, but for
+// those that the shaders do not read: they stay marked for the next record. No look at the whole now and then: what is trusted here is what the
+// next record would be made of (TakeNamed), and the sparse check looks after that (CheckUnmarkedStream).
+[[gnu::cold, gnu::noinline]] static bool GroupsUnread(const u8 *bytes, uint64_t vs, uint64_t ps) {  // (masks as TakeNamed's: bit 63 - group)
+  const ShaderCacheEntry *const v = ShaderEntryOf(ShaderWord(bytes, d3d::kDeviceOffsetVertexShader), RecordKind::VertexShader);
+  const ShaderCacheEntry *const p = ShaderEntryOf(ShaderWord(bytes, d3d::kDeviceOffsetPixelShader), RecordKind::PixelShader);
+  if (v == kEntryUnknown || p == kEntryUnknown)
+    return false;
+  for (; vs; vs &= vs - 1)
+    if (KeptReadsOf(v).groups >> (63 - std::countr_zero(vs)) & 1)
+      return false;
+  for (; ps; ps &= ps - 1)
+    if (KeptReadsOf(p).groups >> (63 - std::countr_zero(ps)) & 1)
+      return false;
+  return true;
+}
+// Those of 'dirty' that the record does not have as they are now.
+[[gnu::always_inline]] inline uint64_t GroupsOther(uint64_t dirty, uint64_t has, const u8 *record, const u8 *now) {
+  uint64_t other = dirty & ~has;
+  for (uint64_t m = dirty & has; m; m &= m - 1) {
+    const uint64_t bit = m & (0 - m);
+    if (banjo::renut_gpu::Line64Differs(now + size_t(63 - std::countr_zero(m)) * kDeltaUnitBytes, record + held_record::GroupAt(has, bit), true))
+      other |= bit;
+  }
+  return other;
+}
+[[gnu::cold, gnu::noinline]] static void CheckBegunJoin(const StreamDraw &draw, const u8 *bytes) {  // (tt_begin_held_verify)
+  g_direct_checked.fetch_add(1, std::memory_order_relaxed);
+  const ShaderCacheEntry *const v = ShaderEntryOf(ShaderWord(bytes, d3d::kDeviceOffsetVertexShader), RecordKind::VertexShader);
+  const ShaderCacheEntry *const p = ShaderEntryOf(ShaderWord(bytes, d3d::kDeviceOffsetPixelShader), RecordKind::PixelShader);
+  const uint64_t vs_groups = v != kEntryUnknown ? KeptReadsOf(v).groups : ~uint64_t(0), ps_groups = p != kEntryUnknown ? KeptReadsOf(p).groups : ~uint64_t(0);
+  if (SameImmediateState(kImmediateLayout, HeldDeviceOf(draw.number), bytes, vs_groups, ps_groups))
+    return;
+  if (g_direct_differ.fetch_add(1, std::memory_order_relaxed) < 16)
+    RGPU_WARN("[renut] tt_begin_held_verify: DIFFERENCE: a Begin*Vertices draw joined one of another state");
+}
+[[gnu::noinline]] static u32 JoinBegun(DeltaChain &c, const u8 *bytes, u32 primitive, u32 count, u32 stride) {
+  StreamDraw &draw = BegunDraw();
+  const u32 has = draw.call.count * draw.call.up_stride;
+  const u32 at = !LoadWord(c.joins) ? 0
+                                    : ImmediateRunAt({draw.call.primitive, draw.call.count, draw.call.up_stride, 0}, has, {primitive, count, stride, 0},
+                                                     std::min(LoadWord(g_waiting_image.scratch_bytes), kStreamOwnMost));
+  if (!at)
+    return 0;
+  u32 declaration;
+  std::memcpy(&declaration, bytes + d3d::kDeviceOffsetVertexDeclaration, 4);
+  if (declaration == c.own_word) [[unlikely]]  // (written with no mark: OwnDeclarationMet)
+    return 0;
+  const auto *const device = reinterpret_cast<const d3d::Device *>(bytes);
+  const native::TouchSlot &marks = native::g_touch[native::g_setter_hot.dev_slot];
+  const u8 *const body = reinterpret_cast<const u8 *>(&draw + 1), *const record = body + sizeof(Named);
+  const Named &n = *reinterpret_cast<const Named *>(body);
+  const uint64_t changed = ((marks.chunks | marks.before |
+                             native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]), uint64_t(device->m_Pending[4]), true)) &
+                            kReadTouchBits) |
+                           c.always;
+  if (changed & ~n.named)
+    return 0;
+  for (uint64_t m = changed; m; m &= m - 1) {
+    const uint64_t bit = m & (0 - m);
+    const u32 b = u32(std::countr_zero(m));
+    const u8 *const now = bytes + TouchBitOffset(b), *const then = record + held_record::ChunkAt(n.named, bit);
+    if (bit == kShortTouchBit ? std::memcmp(now, then, kShortTouchBytes) != 0 : banjo::renut_gpu::Line64Differs(now, then, true))
+      return 0;
+  }
+  const u8 *const groups = record + held_record::ChunkBytes(n.named, kShortTouchBit, kShortTouchBytes);
+  const uint64_t vs = GroupsOther(c.vs | d3d::PendingVertexGroups(device), n.vs, groups, bytes + kDeltaVertexF);
+  const uint64_t ps = GroupsOther(c.ps | d3d::PendingPixelGroups(device), n.ps, groups + size_t(std::popcount(n.vs)) * kDeltaUnitBytes, bytes + kDeltaPixelF);
+  if ((vs | ps) && !GroupsUnread(bytes, vs, ps))
+    return 0;
+  if (!draw.binding) {  // (the vertex shader is the waiting draw's: its word lies in a chunk that has not changed; as FirstJoin)
+    const ShaderRecord *const shader = ShaderRecordAt(ShaderWord(bytes, d3d::kDeviceOffsetVertexShader), RecordKind::VertexShader);
+    if (!shader || __atomic_load_n(&shader->draw_summary.reads_vertex_id, __ATOMIC_RELAXED) != 0)
+      return 0;
+  }
+  if (draw.end & kHeldVerified) [[unlikely]]
+    CheckBegunJoin(draw, bytes);
+  draw.call.count += count;
+  draw.call.up_vertex_count = draw.call.count;
+  ++draw.binding;
+  return at;
+}
+// The whole of such a Begin, with both locks taken once: the one that waits is joined or put into the list, and this one begun. The address of its
+// vertices; 0: it goes the other way (the draw that waited may be queued then: the other way finds none).
+[[gnu::noinline, gnu::hot]] static u32 QueueBeginHeld(u32 device_va, u32 primitive, u32 count, u32 stride, u32 vertex_bytes, u32 scratch) {
+  DeltaChain &c = g_delta;
+  WaitingImage &waiting = g_waiting_image;
+  const render_thread::PushLook &look = render_thread::g_push_look;
+  const u32 slot = VerticesWaitingSlot(device_va);
+  if (!LoadWord(look.hold_both) || LoadWord(g_callback_line.waiting) != 0 || LoadWord(g_draw_hot.note_last) != device_va || vertex_bytes > kStreamOwnMost ||
+      !(VerticesWaitingNoneIn(slot) || VerticesWaitBegunAlone(slot))) [[unlikely]]
+    return 0;
+  const direct::Key me = direct::ThisThreadKey();
+  if (!c.mutex.door.TryBoth(me)) [[unlikely]]
+    return 0;
+  ChainMutex::BothHold lock(c.mutex);
+  const native::SetterHot &sh = native::g_setter_hot;
+  if (LoadWord(c.usual_va) != device_va || !HeldLooks(c) || sh.dev_va != device_va || !render_thread::HeldMayFollow(look)) [[unlikely]]
+    return 0;
+  u8 *const bytes = sh.dev_bytes;
+  // The inline end: m_pRing = [device + kDeviceOffsetVerticesRingEnd].
+  const auto ring_end = [bytes] { std::memcpy(bytes + d3d::kDeviceOffsetVerticesRingEnd, bytes + offsetof(d3d::Device, m_pRing), 4); };
+  if (waiting.device.load(std::memory_order_acquire) != 0) {
+    if (VerticesWaitBegunAlone(slot) && waiting.device.load(std::memory_order_relaxed) == device_va) [[likely]]
+      if (const u32 at = JoinBegun(c, bytes, primitive, count, stride)) {
+        ring_end();
+        return scratch + at;
+      }
+    // (a full row has been run and the turn given back: the chain's lock is all that the record needs)
+    const Begun before = PutBegun(slot, device_va, me);
+    lock.turn_gone = before == Begun::kTurnGone;
+    if (before != Begun::kPut && !(lock.turn_gone && LoadWord(c.usual_va) == device_va && HeldLooks(c))) [[unlikely]]
+      return 0;
+  }
+  StreamDraw *const draw = lock.turn_gone ? HeldPlaceAlone(bytes) : HeldPlaceFor<true>(bytes);
+  if (!draw) [[unlikely]]
+    return 0;
+  ring_end();
+  WritePlainCall(draw->call, primitive, 0, count, 0, false);
+  draw->call.up_vertices = GuestPtr<const u8>(scratch);
+  draw->call.up_stride = stride;
+  draw->call.up_vertex_count = count;
+  draw->end = WriteHeldMarks(c, draw, bytes);
+  draw->binding = 0;
+  draw->number = c.stream_draws;
+  if (BeginHeldVerifyOn()) [[unlikely]]
+    KeepHeldDevice(draw, bytes);
+  g_vertices_waiting[slot].image.store(kWaitsHeld, std::memory_order_relaxed);
+  waiting.device.store(device_va, std::memory_order_relaxed);
+  return scratch;
+}
+bool BeginHeldOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(tt_begin_held)); });
+}
 // Port 1635: BeginVertices' draw from the hook's arguments (no declaration of the game's own): the call is written once, where it stays.
 // Port 1636: the whole hook for a device whose way is kept; 0: not such a draw, and nothing done.
 [[gnu::hot]] u32 QueueBeginUsual(u32 device_va, u32 primitive, u32 count, u32 stride) {
@@ -7900,6 +8149,12 @@ constexpr u32 kJoinsNot = ~0u;
   const uint64_t way = LoadWord(waiting.way), bytes = uint64_t(count) * stride;
   if (u32(way) != device_va || !way || bytes - 1 >= LoadWord(waiting.scratch_bytes)) [[unlikely]]  // (none kept, or a size of 0 or past it)
     return 0;
+  if (g_delta.holds && BeginHeldOn()) [[likely]] {  // tabletennis-nx (2026-12-29)
+    if (const u32 at = !banjo::renut_gpu::TtAbOn(100401) ? 0 : QueueBeginHeld(device_va, primitive, count, stride, u32(bytes), u32(way >> 32))) [[likely]]
+      return at;
+    if (g_vertices_waiting[VerticesWaitingSlot(device_va)].image.load(std::memory_order_relaxed) == kWaitsHeld)
+      QueueBegun(device_va);  // (an image comes behind it)
+  }
   u8 *const device = GuestPtr<u8>(device_va);
   if (!VerticesWaitingNoneIn(VerticesWaitingSlot(device_va))) {  // (one waits: this one may join it)
     const u32 at = JoinByMarks(device_va, device, primitive, count, stride, u32(bytes));  // port 1638

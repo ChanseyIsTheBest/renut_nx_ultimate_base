@@ -77,6 +77,11 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/render/index_rules.h"  // ports 1096, 1098 (tested: tools/tests/index_rules_test.cpp)
 #include "renut_engine/gpu/render/card_group_quick.h"  // port 1610 (tested: tools/tests/card_group_quick_test.cpp)
 #include "renut_engine/gpu/render/mesh_pages.h"        // port 1832 (tested: tools/tests/mesh_pages_test.py)
+#include "cpu/card_reach.h"  // port 2092
+#include "renut_engine/gpu/render/copy_pages_rule.h"   // tabletennis-nx (tested: tools/tests/copy_pages_rule_test.cpp)
+#include "renut_engine/gpu/render/dynamic_ends.h"      // tabletennis-nx (tested: tools/tests/dynamic_ends_test.cpp)
+#include "renut_engine/gpu/render/drop_stamps.h"       // tabletennis-nx (tested: tools/tests/drop_stamps_test.cpp)
+#include "renut_engine/gpu/render/readable_blocks.h"   // tabletennis-nx (tested: tools/tests/readable_blocks_test.cpp)
 #include "renut_engine/gpu/render/card_group_spans.h"  // port 1102 (tested: tools/tests/card_group_spans_test.cpp)
 #include "renut_engine/gpu/render/blend_constant_rule.h"  // port 1104 (tested: tools/tests/blend_constant_rule_test.cpp)
 #include "renut_engine/gpu/render/tile_rules.h"  // port 546 (tested: tools/tests/tile_rules_test.cpp)
@@ -107,6 +112,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/render/pass_counts.h"  // port 1620
 #include "renut_engine/gpu/render/fetch_by_base.h"  // port 544 (tested: tools/tests/fetch_by_base_test.cpp)
 #include "renut_engine/gpu/render/pcf_gather_rule.h"  // port 1173 (tested: tools/tests/pcf_gather_rule_test.cpp)
+#include "renut_engine/gpu/render/bound_words.h"  // tt_spec_bound_entries (tested: tools/tests/bound_words_test.cpp)
 #include "renut_engine/gpu/render/own_declaration_rule.h"  // port 1183
 #include "renut_engine/gpu/render/draw_cover_rule.h"  // port 1175 (tested: tools/tests/draw_cover_rule_test.cpp)
 #include "renut_engine/gpu/render/swap_target_rule.h"  // port 1546 (tested: tools/tests/swap_target_test.py)
@@ -122,6 +128,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/render/blend_rule.h"  // port 1426 (tested: tools/tests/blend_rule_test.cpp)
 #include "renut_engine/gpu/render/draw_hash.h"  // port 1424 (tested: tools/tests/draw_hash_test.cpp)
 #include "renut_engine/gpu/render/ask_ahead.h"  // port 1831 (tested: tools/tests/ask_ahead_test.py)
+#include "renut_engine/gpu/render/fetch_words_rule.h"  // tt_fetch_words_kept (tested: tools/tests/fetch_words_test.cpp)
 #include "renut_engine/gpu/render/steady_draw_rule.h"  // port 1600 (tested: tools/tests/steady_draw_test.py)
 #include "renut_engine/gpu/render/state_object.h"      // port 1801 (tested: tools/tests/state_object_test.py)
 #include "renut_engine/gpu/render/spec_fetch_words.h"  // port 1428 (tested: tools/tests/spec_fetch_words_test.cpp)
@@ -1267,6 +1274,7 @@ FillMarks g_fill_marks;
 // report): under the fast draw's verify, epochs held or bytes standing though the long way said otherwise.
 struct SeldomCounts {
   u32 float_literals = 0, mesh_apart = 0, mesh_far = 0, fill_left = 0, fill_bound = 0, fill_moved = 0, fill_differ = 0;
+  u32 fill_through = 0;  // tabletennis-nx (tt_fill_handover_short): slots answered by an entry through a depth resolve or a hand-over
 };
 SeldomCounts g_seldom;
 
@@ -1623,6 +1631,7 @@ struct PendingStreamFill {
   u8 *host = nullptr;
   StreamKey key{};   // cacheable: the g_stream_cache entry
   bool cacheable = false;
+  bool no_entry = false;  // tabletennis-nx (2026-12-29): a range object's, marked changing: it has no entry (RedeemQuietStream)
 };
 struct PendingCopy {
   const u8 *src = nullptr;
@@ -1646,6 +1655,9 @@ uint64_t g_flush_serial = 0;
 // banjo-nx (2026-10-27, #8: mesh objects): raised by every cached copy dropped and every cache entry erased; a mesh
 // object of an older generation answers nothing (MeshObjectHit).
 uint64_t g_mesh_gen = 1;
+// tabletennis-nx (2026-12-29): the same for the copies a range object names (RangeObject): raised when one of those goes.
+u32 g_range_gen = 1;
+drop_stamps::Drops g_mesh_drops, g_range_drops;  // tt_drop_stamps: which copies, by those numbers (drop_stamps.h)
 
 // Fetch data copies (UploadVertexFetchData) queued since the last flush, by
 // guest bytes: they all read memory at the flush, so a later draw that reads
@@ -1885,20 +1897,39 @@ const UploadAllocation *FindQueuedStream(const StreamKey &key, bool *older = nul
   return nullptr;
 }
 
+inline void FillQueuedStream(QueuedStream &q, const StreamKey &key, const UploadAllocation &alloc) {
+  q.key = key;
+  q.alloc = alloc;
+  q.generation = g_queued_generation;
+  q.made_serial = g_flush_serial + 1;  // the flush that converts it starts that interval
+  q.ring_resets = UploadRing::Resets();
+  q.checked_serial = 0;
+}
 void AddQueuedStream(const StreamKey &key, const UploadAllocation &alloc) {
   const size_t h = StreamKeyHash{}(key);
   for (uint32_t i = 0; i < kQueuedProbe; ++i) {
     QueuedStream &q = g_queued_streams[(h + i) & (kQueuedStreamSlots - 1)];
     if (!QueuedLive(q) || q.key == key) {
-      q.key = key;
-      q.alloc = alloc;
-      q.generation = g_queued_generation;
-      q.made_serial = g_flush_serial + 1;  // the flush that converts it starts that interval
-      q.ring_resets = UploadRing::Resets();
-      q.checked_serial = 0;
+      FillQueuedStream(q, key, alloc);
       return;
     }
   }
+}
+// tabletennis-nx (2026-12-29): both at once, for who looks for an upload and adds one where there is none (RangeUpload): the slot FindQueuedStream
+// ends at, which is the one AddQueuedStream fills (null: all are others'), and in 'held' whether its upload stands.
+QueuedStream *QueuedStreamSlot(const StreamKey &key, bool &held) {
+  const size_t h = StreamKeyHash{}(key);
+  held = false;
+  for (uint32_t i = 0; i < kQueuedProbe; ++i) {
+    QueuedStream &q = g_queued_streams[(h + i) & (kQueuedStreamSlots - 1)];
+    if (!QueuedLive(q))
+      return &q;
+    if (q.key == key) {
+      held = q.generation == g_queued_generation || QueuedStillHeld(q);
+      return &q;
+    }
+  }
+  return nullptr;
 }
 
 // Converted streams (and index ranges, below) kept across frames. Most are
@@ -2433,6 +2464,7 @@ struct CachedStream {
   u32 drops = 0;      // copies dropped because the guest bytes changed
   bool dynamic = false;
   bool whole = false;  // banjo-nx (2026-10-28): a whole buffer's entry (WholeStreamCopy): objects and memos may hold it
+  bool named = false;  // tabletennis-nx (2026-12-29): a range object may name its copy (g_range_gen)
   uint64_t checked_frame = UINT64_MAX;  // g_stream_cache_frame the copy was last checked in
   uint64_t exact_frame = UINT64_MAX;    // banjo-nx: g_stream_cache_frame of its last exact check (repeat count)
   // bangaio-nx (2026-10-29, v5): kicks in a row at which its bytes differed from the kick before (ForgetChangingRanges),
@@ -3083,7 +3115,13 @@ inline bool PagesClean(const u8 *data, size_t bytes, uint64_t proven) {
 // Port 1426 (host code round, 2026-12-27): PagesCleanImpl's five switches as the bits of one word of the draw switch table (each is
 // fixed within an A/B half, and the word is cleared with the table), and its card by card loop a function of its own: with
 // renut_card_groups the groups answer most ranges and never come to it.
-enum : uint64_t { kPcMade = 1, kPcVerify = 2, kPcCardGroups = 4, kPcSerialGroups = 8, kPcSerialSupers = 16, kPcQuick = 32 };
+enum : uint64_t { kPcMade = 1, kPcVerify = 2, kPcCardGroups = 4, kPcSerialGroups = 8, kPcSerialSupers = 16, kPcQuick = 32,
+                  kPcLeft = 64 /* tt_cards_left_quick */ };
+REXCVAR_DEFINE_BOOL(tt_cards_left_quick, true, "Tabletennis",
+                    "Renut's renderer, renut_card_groups: a range beside something written lately (its group of 64 pages does not stand) is "
+                    "answered by its own cards at once; one kick in 64 asks the groups to be set again first, as every check did. The same "
+                    "answers")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Host code round 2 (2026-12-27): whether this A/B half has port 1610 to 1618's part 'target' off: its own target's off half, or
 // target 1119's, which is all of them together.
 constexpr bool DrawDataAbOff(int ab, int target) { return ab == target || ab == 1119; }
@@ -3091,7 +3129,7 @@ constexpr bool DrawDataAbOff(int ab, int target) { return ab == target || ab == 
 // guest window's bases (set with the word: null before, so no pointer lies in the physical view then) and its count.
 struct alignas(64) CardQuick {
   const u8 *physical = nullptr;
-  const u8 *window = nullptr;
+  u8 *window = nullptr;
   uint64_t answered = 0;  // the 10 s line's: ranges the short form answered
 };
 CardQuick g_card_quick;
@@ -3108,7 +3146,8 @@ CardQuick g_card_quick;
 #endif
   const uint64_t w = kPcMade | (banjo::renut_gpu::StoreCardsVerifyOn() ? kPcVerify : 0u) | (CardGroupsOn() ? kPcCardGroups : 0u) |
                      (PageSerialGroupsOn() ? kPcSerialGroups : 0u) | (PageSerialSupersOn() ? kPcSerialSupers : 0u) |
-                     (quick ? kPcQuick : 0u);
+                     (quick ? kPcQuick : 0u) |
+                     (quick && REXCVAR_GET(tt_cards_left_quick) && banjo::renut_gpu::TtAbOn(100303) ? kPcLeft : 0u);
   if (::banjo::renut_gpu::DrawSwitchAllowed(::banjo::renut_gpu::kDsCardGroups))
     ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwPagesClean] = w;
   return w;
@@ -3220,12 +3259,19 @@ CardQuick g_card_quick;
                                                   (ve ? 1u << 30 : 0) | (vf ? 1u << 31 : 0);
       }
     }
-    if (!(__atomic_load_n(a, __ATOMIC_RELAXED) & __atomic_load_n(c, __ATOMIC_RELAXED) &
-          __atomic_load_n(e, __ATOMIC_RELAXED) & __atomic_load_n(f, __ATOMIC_RELAXED) & kCardClean)) {
-      CardSetClean(a);
-      CardSetClean(c);
-      CardSetClean(e);
-      CardSetClean(f);
+    // tabletennis-nx (2026-12-29): only the views found written are set (a page is mostly written through one): each set is an exclusive
+    // load and store. One written behind this look stays written, for the next check.
+    const u8 in_a = __atomic_load_n(a, __ATOMIC_RELAXED), in_c = __atomic_load_n(c, __ATOMIC_RELAXED),
+             in_e = __atomic_load_n(e, __ATOMIC_RELAXED), in_f = __atomic_load_n(f, __ATOMIC_RELAXED);
+    if (!(in_a & in_c & in_e & in_f & kCardClean)) {
+      if (!(in_a & kCardClean))
+        CardSetClean(a);
+      if (!(in_c & kCardClean))
+        CardSetClean(c);
+      if (!(in_e & kCardClean))
+        CardSetClean(e);
+      if (!(in_f & kCardClean))
+        CardSetClean(f);
       g_page_serial[page] = serial;
       g_page_serial_group[page >> 4] = serial;  // pgr4-nx (A/B 493): the group's newest (serials only grow)
       g_page_serial_super[page >> 8] = serial;  // pgr4-nx (A/B 568): the 256 pages' newest
@@ -3254,6 +3300,25 @@ CardQuick g_card_quick;
   return true;
 }
 [[gnu::noinline]] bool PagesCleanLong(const u8 *data, size_t bytes, uint64_t proven);
+// tabletennis-nx (2026-12-29): pages first..last (first: the one before the range's own) where a group does not stand: port 1610's second
+// part without the way there. The groups' own steps (CardGroupsClean) can only set a group again, at most once in 256 intervals: the
+// long form is left to do that, in one interval of 64. Half of this game's checks come here: its static meshes lie beside what it
+// writes every frame.
+constexpr u32 kCardLeftSweep = 64;  // (a power of two, below kCardGroupWait)
+[[gnu::noinline]] bool PagesCleanLeft(u32 first, u32 last, u32 proven) {
+  ++g_card_group_left;
+  const u32 serial = u32(g_flush_serial);
+  // (one pass: a written card, one check in six, had PagesCleanCards read every view's cards again, the standing groups' too)
+  const bool written = CardsTakeWhereLeft(g_card_quick.window, CardGroupBytes(), first, last, [&](u32 page) __attribute__((always_inline)) {
+    g_page_serial[page] = serial;
+    g_page_serial_group[page >> 4] = serial;
+    g_page_serial_super[page >> 8] = serial;
+  });
+  if (written && serial >= proven)
+    return false;
+  g_card_group_left_quick += !written;
+  return PageSerialsOlder(first, last, proven);
+}
 // Port 1610 (host code round 2, 2026-12-27): the usual range (1.75 MB or less, no card of its groups written since they were last
 // set, nothing found written in its 256 pages since the proof) answered here in one short way without a call or a frame:
 // four words of the groups' bytes and one serial (the long form below went through 36 code lines for it, about 170 times a
@@ -3278,6 +3343,8 @@ CardQuick g_card_quick;
         return true;
       return PageSerialsOlder(first, last, u32(proven));
     }
+    if ((pw & kPcLeft) && first - 1u < 0x1FE00u - 1u && last - first < 256u && (u32(g_flush_serial) & (kCardLeftSweep - 1u))) [[likely]]
+      return PagesCleanLeft(first, last, u32(proven));
   }
 #endif
   return PagesCleanLong(data, bytes, proven);
@@ -3472,9 +3539,10 @@ uint64_t ExactHash(const void *data, size_t size) {
 // hash finds it unchanged), and a later check rehashes only the pages found written since the copy was last proven
 // (g_page_serial, which PagesClean has just brought up to date), comparing each with its kept hash. Exact by the same
 // argument as the whole hash: a page not written since the copy was proven is the cards' proof (the rule CardsProve
-// already uses); a written page is compared with the bytes the copy was made from. The page before the range counts as
-// its first page (a store marks its first byte's page only: PagesClean's rule). Ranges outside the physical views, a
+// already uses); a written page is compared with the bytes the copy was made from. Ranges outside the physical views, a
 // copy never proven, or a table slot another range holds: the whole hash, as before.
+// tabletennis-nx (2026-12-29): a store marks its first byte's page only, so the page behind a written one is looked at too, each of them and not
+// the range's first page alone (render/copy_pages_rule.h).
 REXCVAR_DEFINE_BOOL(pgr3_renut_page_hashes, true, "Banjo/Renut",
                     "pgr3-nx: a cached vertex / index / fetch range whose store cards show a written page rehashes only "
                     "its written pages (a hash per 4 KB page kept with it) instead of the whole range. Exact. false: "
@@ -3485,11 +3553,23 @@ REXCVAR_DEFINE_BOOL(pgr3_renut_page_hashes_verify, false, "Banjo/Renut",
                     "pgr3_renut_page_hashes: each range the pages call unchanged is hashed whole as well; a difference "
                     "is logged and the copy dropped (the whole hash's answer). A check: every range hashed whole again")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_copy_page_heads, true, "Tabletennis",
+                    "pgr3_renut_page_hashes: of a page that only the page before it was written of, the first 256 bytes are hashed: a store "
+                    "reaches no further. The same answers (pgr3_renut_page_hashes_verify looks). false: the whole page")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool CopyPageHeadsOn() {  // only where the generated tree says its marks reach no further, as tt_texture_page_heads (port 2092: cpu/card_reach.h)
+#if defined(RENUT_CARD_REACH_256)
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_copy_page_heads)); }) && banjo::renut_gpu::TtAbOn(100307);
+#else
+  return false;
+#endif
+}
 struct PageHashed {
   const u8 *data = nullptr;
   size_t size = 0;
   uint64_t whole = 0;            // the whole range's hash these pages were taken from (the copy's)
-  std::vector<uint64_t> pages;   // the range's bytes within each page it touches, in order
+  std::vector<uint64_t> pages;   // the range's bytes within each page it touches, in order; behind them each page's first ones' (copy_pages_rule.h)
 };
 PageHashed g_page_hashed[8192];
 uint64_t g_page_hash_stats[4] = {};  // [0] checks by pages, [1] bytes rehashed, [2] bytes not rehashed, [3] built
@@ -3505,20 +3585,16 @@ bool SameAsProven(const u8 *data, size_t size, uint64_t proven, uint64_t hash) {
     return (size < 8192 ? SmallExactHash(data, size) : ExactHash(data, size)) == hash;  // port 760
   const uintptr_t k = (reinterpret_cast<uintptr_t>(data) >> 4) ^ (uintptr_t(size) * 0x9E3779B1u);
   PageHashed &e = g_page_hashed[(k ^ (k >> 13)) & 8191];
-  const u32 first = offset >> 12, last = u32((uint64_t(offset) + size - 1) >> 12);
-  if (e.data == data && e.size == size && e.whole == hash && e.pages.size() == last - first + 1) {
-    const u32 lo = u32(proven);
+  const size_t pages = size_t(((uint64_t(offset) + size - 1) >> 12) - (offset >> 12)) + 1;
+  if (e.data == data && e.size == size && e.whole == hash && e.pages.size() == 2 * pages) {
     size_t rehashed = 0;
-    bool same = true;
-    for (u32 page = first; page <= last && same; ++page) {
-      const bool written = g_page_serial[page] >= lo || (page == first && page != 0 && g_page_serial[page - 1] >= lo);
-      if (!written)
-        continue;
-      const size_t begin = page == first ? 0 : size_t(page) * 4096u - offset;
-      const size_t end = page == last ? size : size_t(page + 1) * 4096u - offset;
-      rehashed += end - begin;
-      same = banjo::renut_gpu::ContentHash64(data + begin, end - begin) == e.pages[page - first];
-    }
+    bool same = copy_pages::Same(
+        offset, size, CopyPageHeadsOn(), e.pages.data(), e.pages.data() + pages,
+        [&](u32 from, u32 to) { return NextPageWritten(from, to, u32(proven)); },
+        [&](size_t begin, size_t end) {
+          rehashed += end - begin;
+          return banjo::renut_gpu::ContentHash64(data + begin, end - begin);
+        });
     ++g_page_hash_stats[0];
     g_page_hash_stats[1] += rehashed;
     g_page_hash_stats[2] += size - rehashed;
@@ -3537,15 +3613,13 @@ bool SameAsProven(const u8 *data, size_t size, uint64_t proven, uint64_t hash) {
   }
   if (ExactHash(data, size) != hash)
     return false;
-  e.data = data;
   e.size = size;
   e.whole = hash;
-  e.pages.resize(last - first + 1);
-  for (u32 page = first; page <= last; ++page) {
-    const size_t begin = page == first ? 0 : size_t(page) * 4096u - offset;
-    const size_t end = page == last ? size : size_t(page + 1) * 4096u - offset;
-    e.pages[page - first] = banjo::renut_gpu::ContentHash64(data + begin, end - begin);
-  }
+  e.pages.resize(2 * pages);
+  const bool taken = copy_pages::Take(offset, size, hash, e.pages.data(), e.pages.data() + pages, [&](size_t begin, size_t end) {
+    return banjo::renut_gpu::ContentHash64(data + begin, end - begin);
+  });
+  e.data = taken ? data : nullptr;
   ++g_page_hash_stats[3];
   return true;
 }
@@ -3633,6 +3707,10 @@ private:
 };
 ContentVerifier<StreamKey, HashGuestStream> g_stream_verifier;
 
+inline void NoteDrop(const void *record) {
+  g_mesh_drops.Note(record, u32(g_mesh_gen));
+  g_range_drops.Note(record, g_range_gen);
+}
 void DropCachedCopy(CachedStream &c) {
   if (!c.copy)
     return;
@@ -3642,6 +3720,8 @@ void DropCachedCopy(CachedStream &c) {
   // console race's mesh objects missed 16,562 draws a 10 s as "of an older generation" (generation 5,555 by the end).
   if (c.whole || !::renut::gpu::host_batch::On(::renut::gpu::host_batch::kMeshGenWhole))
     ++g_mesh_gen;  // banjo-nx (2026-10-27): mesh objects may name it
+  g_range_gen += std::exchange(c.named, false);
+  NoteDrop(&c);
   g_stream_cache_bytes -= c.bytes;
   g_copy_pool.Free(c.copy);
   c.copy = {};
@@ -4025,6 +4105,11 @@ REXCVAR_DEFINE_BOOL(renut_handover_cover_quads, false, "Renut",
 inline bool CoverQuadsOn() {
   static const bool on = REXCVAR_GET(renut_handover_cover_quads);
   return on && banjo::renut_gpu::g_ab_off_plain != 635;
+}
+// What DrawCoversTargetLocked reads of the shaders' records alone (its answer 7).
+inline bool CoverRefusedByShaders(const ShaderRecord &vs, const ShaderRecord *ps) {
+  return !vs.position || vs.export_only || !ps || !ps->entry ||
+         (ps->entry->shaderFlags & (kShaderFlagPixelKill | kShaderFlagPixelDepth)) != 0;
 }
 inline int CoverShapeOf(const DrawCall &call, bool quads = CoverQuadsOn()) {
   if (call.tessellation)
@@ -8629,8 +8714,9 @@ std::string TextureAnswersReportLocal() {
   g_tex_miss_other = g_tex_miss_frame = g_tex_miss_epoch = g_tex_miss_depth = g_tex_miss_words = 0;
   out += fmt::format("; the short way (port 1612, A/B 1112): {} fills whole, {} with slots left over, {} slots, {} bound (port 1879, A/B 1287), {} entries moved "
                      "to the front, {} epochs held by the buckets raised lately, {} textures' bytes found standing in line (port 1613, "
-                     "A/B 1113; {} differ in all)",
-                     quick_whole, quick_left, quick_slots, std::exchange(g_seldom.fill_bound, 0), quick_moved, quick_held, quick_stood, g_seldom.fill_differ);
+                     "A/B 1113; {} differ in all), {} answered through a depth resolve or a target's image (tt_fill_handover_short)",
+                     quick_whole, quick_left, quick_slots, std::exchange(g_seldom.fill_bound, 0), quick_moved, quick_held, quick_stood, g_seldom.fill_differ,
+                     std::exchange(g_seldom.fill_through, 0));
   if (g_tex_slot_skips)  // banjo-nx (2026-10-28)
     out += fmt::format("; {} object slots kept (banjo_renut_texture_slot_skip)", std::exchange(g_tex_slot_skips, 0));
   if (g_tex_slot_skip_checked)
@@ -9254,10 +9340,16 @@ enum FillSwitch : uint64_t {
   kFsFilterVerify = 1u << 21,  // (with the fast draw's verify: both, compared)
   kFsCards = 1u << 22,         // port 1613: TextureStands
   kFsBinds = 1u << 23,         // port 1879: a slot to be bound anew bound from the short way
+  kFsThrough = 1u << 24,       // tt_fill_handover_short
 };
 REXCVAR_DEFINE_BOOL(renut_fill_binds_short, true, "Renut",
                     "Renut's renderer: a texture slot that no kept answer holds for is bound from the draws' short way of filling "
                     "the slots, not by the long one. The same binds in the same order. In-run A/B 1287")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_fill_handover_short, true, "Tabletennis",
+                    "A texture slot whose kept answer of this frame goes through a depth resolve or a target's image is answered in the "
+                    "draws' short way of filling the slots, not by the long one with every slot behind it. The same tests, the same words. "
+                    "false: the long way, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 [[gnu::cold, gnu::noinline]] uint64_t FillSwitchesMake() {
   using namespace banjo::renut_gpu;
@@ -9291,6 +9383,7 @@ REXCVAR_DEFINE_BOOL(renut_fill_binds_short, true, "Renut",
   bit(kFsFilter, !DrawDataAbOff(ab, 1113));  // A/B 1113
   bit(kFsFilterVerify, FastDrawVerifyOn());
   bit(kFsBinds, REXCVAR_GET(renut_fill_binds_short) && ab != 1287);
+  bit(kFsThrough, REXCVAR_GET(tt_fill_handover_short) && TtAbOn(100104));
   bit(kFsCards, TextureRefreshPlain() && (PagesCleanWordMake() & kPcQuick) && !DrawDataAbOff(ab, 1113));  // A/B 1113
   if (DrawSwitchAllowed(kDsFdlConfig))
     g_draw_switches.w[kDwFill] = w;
@@ -9829,19 +9922,43 @@ constexpr u32 &g_slot_last_stale = g_fill_marks.slot_last_stale;
 // The hub has four such slots a frame in three draws, and each draw went through FillTexturesLong for them (10 KB of code, cold, ~6 us) only to
 // come to the bind. What is left here is the bind itself, for the same entry. An entry of an earlier frame that comes here with its header and
 // epoch right is one whose check for the frame said no (RefreshBindingLocked: it would say so again, and has written nothing). One of this
-// frame through depth words or a hand-over may hold: the long way's to say. False: nothing done.
-[[gnu::noinline]] bool FillSlotMissed(SharedConstants &sc, u32 r, u32 va, const TextureFetch &fetch, const d3d::BaseTexture *header,
-                                      TextureSlotMemo *set, BindEffects *slot_fx) {
+// frame through depth words or a hand-over may hold: the long way's to say. kNothing: nothing done.
+// tabletennis-nx (2026-12-29, tt_fill_handover_short): said here. This game samples its shadow maps and targets in 47 fills a frame, a quarter of
+// them, and each went the long way with all its slots from there on (73,000 slots in 10 s). The long way's hit, test for test and step for
+// step: the header, the epoch and the depth resolves are asked already; left is the target the image is sampled from, no target of the draw.
+enum class FillMissed : u8 { kNothing, kBound, kHeld };
+[[gnu::noinline]] FillMissed FillSlotMissed(SharedConstants &sc, u32 r, u32 va, const TextureFetch &fetch, const d3d::BaseTexture *header,
+                                            TextureSlotMemo *set, BindEffects *slot_fx, bool through) {
   TextureSlotMemo *m = set;
-  if (!(m->va == va && SameBytes<24>(m->device, fetch.dword)))
+  if (!(m->va == va && SameBytes<24>(m->device, fetch.dword))) {
     m = &TextureMemoVictim4(set);
-  else if (m->frame == TextureFrameLocked() && SameBytes<24>(m->header, &header->Format) && m->epoch == BindingEpoch(m->fx, fetch, va) &&
-           !(m->fx.depth_source && m->depth_epoch != g_depth_epoch))
-    return false;
+  } else if (m->frame == TextureFrameLocked() && SameBytes<24>(m->header, &header->Format) && m->epoch == BindingEpoch(m->fx, fetch, va) &&
+             !(m->fx.depth_source && m->depth_epoch != g_depth_epoch)) {
+    if (!through) [[unlikely]]
+      return FillMissed::kNothing;
+    const BindEffects &fx = m->fx;
+    if (!(fx.handover_surface && HandOverSourceIsDrawTarget(fx.handover_surface))) [[likely]] {
+      for (HostTexture *t : fx.transition)
+        if (t && t->layout != plume::RenderTextureLayout::SHADER_READ)
+          TransitionTextureLocked(t, plume::RenderTextureLayout::SHADER_READ);
+      if (fx.float_sampled)
+        banjo::renut_gpu::CountDepthFloatSampled();
+      if (fx.handover_surface)
+        TransitionSurfaceLocked(fx.handover_surface, plume::RenderTextureLayout::SHADER_READ);
+      if (fx.handover_image)
+        TransitionDepthImageLocked(*fx.handover_image, plume::RenderTextureLayout::SHADER_READ);
+      if (fx.words_viewed)
+        banjo::renut_gpu::CountDepthWords(true);
+      SetDrawSlotWords(r, m->dim, m->index, m->sampler);
+      slot_fx[r] = fx;
+      ++g_seldom.fill_through;
+      return FillMissed::kHeld;
+    }
+  }
   FillSlotBind(sc, r, va, fetch, header, *m, nullptr, slot_fx, true, true);
   g_slot_last_stale &= ~(1u << r);
   ++g_seldom.fill_bound;
-  return true;
+  return FillMissed::kBound;
 }
 // Port 1612 (host code round 2, 2026-12-27): the fast path's fill whose slots the texture memo answers (all but four of the hub's 86 a
 // frame), in one short way: for each slot its entry by the fetch words, the entry's epoch, header and frame (or the frame's
@@ -9946,10 +10063,13 @@ constexpr u32 &g_slot_last_stale = g_fill_marks.slot_last_stale;
       return true;
     };
     if (!answered()) [[unlikely]] {
-      if (!(fs & kFsBinds) || !FillSlotMissed(sc, r, va, fetch, header, &m, slot_fx))  // port 1879
+      const FillMissed missed =
+          (fs & kFsBinds) ? FillSlotMissed(sc, r, va, fetch, header, &m, slot_fx, (fs & kFsThrough) != 0) : FillMissed::kNothing;  // port 1879
+      if (missed == FillMissed::kNothing) [[unlikely]]
         break;
       frame = TextureFrameLocked();
-      bound |= 1u << r;
+      bound |= u32(missed == FillMissed::kBound) << r;
+      of_frame_count += missed == FillMissed::kHeld;
     }
     left &= left - 1;
   }
@@ -10349,6 +10469,7 @@ struct CachedIndices {  // (no alignas(64) from e66: see CachedStream)
   u32 index_count = 0, lo = 0, max_index = 0;
   bool wide = false;
   bool whole = false;  // blur-nx (2026-11-18, #36): a whole buffer's entry (WholeIndexCopy), as CachedStream's
+  bool named = false;  // tabletennis-nx (2026-12-29): as CachedStream's
   uint64_t checked_frame = UINT64_MAX;  // frame the range was last hashed or checked in
   uint64_t exact_frame = UINT64_MAX;    // banjo-nx: g_stream_cache_frame of its last exact check (repeat count)
 };
@@ -10368,10 +10489,205 @@ void DropCachedIndices(CachedIndices &c) {
     return;
   if (c.whole || !::renut::gpu::host_batch::On(::renut::gpu::host_batch::kMeshGenWhole))  // blur-nx (2026-11-18, #36): as DropCachedCopy
     ++g_mesh_gen;  // banjo-nx (2026-10-27): mesh objects may name it
+  g_range_gen += std::exchange(c.named, false);
+  NoteDrop(&c);
   g_stream_cache_bytes -= c.bytes;
   g_copy_pool.Free(c.copy);
   c.copy = {};
   c.bytes = 0;
+}
+
+// tabletennis-nx (2026-12-29): one copy that goes voids the objects that name it, not all of them (drop_stamps.h).
+REXCVAR_DEFINE_BOOL(tt_drop_stamps, true, "Tabletennis",
+                    "Renut's renderer: when a cached copy goes, only the mesh and range objects that name it are asked again, not every object "
+                    "(some hundred draws in one frame, at a camera cut). Exact. false: all of them, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_drop_stamps_verify, false, "Tabletennis",
+                    "tt_drop_stamps: each copy an object keeps past another copy's drop is looked for in the caches; one that is not there as the "
+                    "object has it is logged and counted (the 10 s report's range objects)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool DropStampsVerifyOn() {
+  static std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_drop_stamps_verify)); });
+}
+u32 g_drop_verified = 0, g_drop_differ = 0;  // the 10 s report's
+// Whether 'record' is in its cache still, with the span an object has of it ('buffer' null: the object has none).
+[[gnu::cold, gnu::noinline]] bool DropStampsVerify(const void *record, const plume::RenderBuffer *buffer, u32 offset, u32 bytes) {
+  struct Span {
+    const plume::RenderBuffer *buffer;
+    uint64_t offset;
+    u32 bytes;
+  };
+  static std::unordered_map<const void *, Span> alive;
+  static uint64_t mesh_gen = 0;
+  static u32 range_gen = 0;
+  if (mesh_gen != g_mesh_gen || range_gen != g_range_gen) {
+    mesh_gen = g_mesh_gen, range_gen = g_range_gen;
+    alive.clear();
+    const auto add = [](const auto &cache) {
+      for (const auto &entry : cache)
+        if (entry.second.copy)
+          alive[&entry.second] = {entry.second.copy.buffer, entry.second.copy.offset, entry.second.bytes};
+    };
+    add(g_stream_cache);
+    add(g_index_cache);
+  }
+  ++g_drop_verified;
+  const auto it = alive.find(record);
+  if (it != alive.end() && (!buffer || (it->second.buffer == buffer && it->second.offset == offset && it->second.bytes == bytes)))
+    return true;
+  ++g_drop_differ;
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 32))
+    RGPU_WARN("[renut] tt_drop_stamps_verify: a copy an object kept is {} ({} bytes at {})", it == alive.end() ? "gone" : "another one", bytes, offset);
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// tabletennis-nx (2026-12-29; tt_range_objects): range objects. Half of this game's draws read a buffer some part of which is rewritten each
+// frame: they never have whole buffers and take their ranges. For each the index buffer's header, the index memo, its entry and its copy, a
+// guest header, a memo and an entry a stream, the sightings or the queue, and the cards of every copy were asked one after the other: a
+// dozen lines of as many tables, again in every pass. A range object keeps what all that came to for one draw, under the words it came from (a
+// mesh object's key and the primitive): the index copy with its range of vertices, and for each stream its copy, or that its bytes are new at
+// every kick (RangeSightings' mark): then the upload of this interval, or a new one.
+// Exact: the same key gives the same parts (MeshObject's rule); a copy is proven once an interval by its record's rule (the cards since the
+// object's own interval, else the record's proof with its hash); a copy that goes retires the objects (g_range_gen). What is not kept (a
+// stream still counted toward a copy, a stride of 0, an index list without one) is asked as before, that part alone.
+// ---------------------------------------------------------------------------
+REXCVAR_DEFINE_BOOL(tt_range_objects, true, "Tabletennis",
+                    "Renut's renderer: what a draw from vertex ranges found for its index buffer and its streams is kept with the words it was "
+                    "found by, and a later draw of the same words takes it, its copies proven once a kick by the store cards as before. Exact. "
+                    "false: every table asked at every draw")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_range_objects_verify, false, "Tabletennis",
+                    "tt_range_objects: each part taken from an object is asked the old way too and compared, and the bytes behind clean cards are "
+                    "hashed; a difference is logged and counted (the 10 s report's range objects). Not together with "
+                    "banjo_renut_store_cards_verify: that one takes the long way, where there are no range objects")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tabletennis-nx (2026-12-29): a draw outside the gate of the rewritten buffers' ends that finds no whole buffers (its index buffer written lately,
+// a stream that changed too often, a gate that ran out) was tried whole at every draw, through some 20 KB of code, to take its ranges after all.
+// Its range object keeps how long not to try: 2 kicks after the first miss, twice as many after each one behind it, 256 at most.
+REXCVAR_DEFINE_BOOL(tt_whole_prove_here, true, "Tabletennis",
+                    "Renut's renderer: a whole-buffer copy with a page written since its last proof is hashed in the draw's short way, not after "
+                    "the long way has read its cards two times more. The same proof. false: the long way, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_whole_wait, true, "Tabletennis",
+                    "Renut's renderer: a draw that found no whole-buffer copies takes its vertex ranges for 2 kicks before it is tried whole again, "
+                    "and for twice as many after each further miss, up to 256. The same vertices from another copy (needs tt_range_objects). "
+                    "false: tried at every draw")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_range_two_sets, true, "Tabletennis",
+                    "Renut's renderer: a range object has a second set to lie in where its first is full (some ten a frame put each other out and "
+                    "were made again), and none is made for a draw seen the first time. false: one set, made at once")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tabletennis-nx (2026-12-29): of the streams the range objects asked again at every draw nearly all were of two kinds: one vertex for the
+// whole draw (a stride of 0), and streams whose cache entry has no copy yet or never will (rewritten too often). Several draws a kick share
+// their upload.
+REXCVAR_DEFINE_BOOL(tt_range_uploads, true, "Tabletennis",
+                    "Renut's renderer: a range object keeps its streams of one vertex, and the upload of this kick of a stream that is counted "
+                    "toward a copy or has given it up; both were asked of every table at every draw. The same bytes (needs tt_range_objects). "
+                    "false: asked, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+constexpr u32 kRangeStreams = 3;     // (kMeshStreams)
+constexpr u32 kRangeEntryBits = 12;  // sets of two; 1.5 MB
+constexpr u32 kRangeChangingKept = 4096;  // intervals (some 13 s) a changing stream is taken as one before its mark is looked at again
+// What a stream's part is: asked at every draw; its copy; an upload of its own at every kick (kRangeOne: of the one vertex of a stride of 0);
+// kRangeCounted: the upload the kick has already, else asked (its entry counts the kicks its bytes hold).
+enum RangePart : u8 { kRangeAsked = 0, kRangeCopy, kRangeChanging, kRangeOne, kRangeCounted, kRangeParts };
+// RangeObject::whole_wait: the low 24 bits of the interval the wait ends in, above the power of two it is long. 0: no miss yet.
+constexpr u32 kWholeWaitMost = 8;
+constexpr bool RangeWholeWaits(u32 word, uint64_t now) { return word && i32((word & ~0xFFu) - (u32(now) << 8)) > 0; }
+constexpr u32 RangeWholeWait(u32 word, uint64_t now) {  // after a miss in interval 'now' (one long after the last wait begins again)
+  const bool lately = word && (u32(now) << 8) - (word & ~0xFFu) < 256u << 8;
+  const u32 power = lately ? std::min((word & 0xFFu) + 1u, kWholeWaitMost) : 1u;
+  return (u32(now) + (1u << power)) << 8 | power;
+}
+struct alignas(64) RangeObject {
+  // Line 0: the key, as MeshObject's. flags: the streams, bit 8 indexed, from bit 16 the primitive.
+  uint64_t hash = 0;  // 0: empty
+  const HostVertexLayout *layout = nullptr;
+  const ShaderRecord *vs = nullptr;
+  const u32 *strides = nullptr;
+  uint64_t layout_hash = 0, vs_hash = 0;
+  u32 base = 0, count = 0, start_index = 0, flags = 0;
+  // Line 1: its words (ib's fourth: always 0).
+  u32 words[kRangeStreams][4] = {};
+  u32 ib[3] = {};
+  u32 whole_wait = 0;  // tt_whole_wait: RangeWholeWait's word
+  // Line 2: the index buffer's part, and the proof of all parts that are copies.
+  uint64_t proven = 0;  // the interval they were last proven in
+  u32 gen = 0;          // g_range_gen's
+  u32 next = 0;         // the object that came behind this one the last time, in bytes from the first; bit 0: all its lines (a hint)
+  plume::RenderBuffer *index_buffer = nullptr;  // null: asked
+  u32 index_offset = 0, index_bytes = 0, index_count = 0;
+  u32 first_vertex = 0, vertex_range = 0;  // the draw's, which its streams' parts were made for
+  u32 pages[kRangeStreams + 1] = {};       // each copy's guest pages (mesh_pages.h; the index buffer's last), 0: too many for a word
+  u8 kind[kRangeStreams] = {};             // RangePart
+  bool wide = false;                       // 32-bit host indices
+  // Line 3: the streams' spans: a copy's, or the upload made in 'upload' (g_queued_generation's low word).
+  const plume::RenderBuffer *buffer[kRangeStreams] = {};
+  u32 offset[kRangeStreams] = {}, bytes[kRangeStreams] = {}, upload[kRangeStreams] = {};
+  u32 resets = 0;  // UploadRing::Resets() of the uploads
+  // Line 4: the records of the copies and the guest ranges.
+  CachedStream *copies[kRangeStreams] = {};
+  CachedIndices *indices = nullptr;
+  const u8 *guest[kRangeStreams] = {};
+  const u8 *index_src = nullptr;
+  // Line 5: the rest of a stream's key, and the interval its changing parts were found in.
+  u32 stride[kRangeStreams] = {}, vertices[kRangeStreams] = {}, endian[kRangeStreams] = {};
+  u32 index_guest_bytes = 0;
+  u32 since = 0;
+};
+static_assert(sizeof(RangeObject) == 384 && offsetof(RangeObject, words) == 64 && offsetof(RangeObject, proven) == 128 &&
+              offsetof(RangeObject, buffer) == 192 && offsetof(RangeObject, copies) == 256 && offsetof(RangeObject, stride) == 320);
+// The draw's own, from WholeGeometryLocked (which every draw goes through first) to its binds; null: it has none.
+struct alignas(64) RangeDraw {
+  RangeObject *object = nullptr;
+  const DrawCall *call = nullptr;
+  RangeObject *table = nullptr;
+  u32 last = 0;  // the object found last, in bytes from the first
+  // The 10 s report's: objects found, proven anew, made; index parts and streams taken from them, of those uploads, new ones; streams asked.
+  u32 found = 0, proven = 0, made = 0, indices = 0, streams = 0, uploads = 0, fills = 0, asked = 0;
+};
+static_assert(sizeof(RangeDraw) == 64);
+RangeDraw g_range_draw;
+struct RangeSeldom {
+  u32 stale = 0, stood = 0, gone = 0, apart = 0, verified = 0, differ = 0, waited = 0, second = 0, first_seen = 0;
+  u32 asked[kRangeParts] = {};  // what the asked streams came to
+  u32 hashed = 0, hashed_differ = 0;  // tt_range_objects_verify: ranges hashed behind clean cards
+} g_range_seldom;
+// The object of this very draw, or null.
+[[gnu::always_inline]] inline RangeObject *RangeObjectOf(const DrawCall &call) {
+  RangeObject *const e = g_range_draw.object;
+  return e && g_range_draw.call == &call ? e : nullptr;
+}
+// Whether the copies it names are proven for the interval it is now.
+[[gnu::always_inline]] inline bool RangeObjectHeld(const RangeObject &e) { return e.proven == g_flush_serial && e.gen == g_range_gen; }
+inline u32 RangePages(const u8 *guest, u32 bytes) {
+  mesh_pages::Span span;
+  span.Add(PhysicalOf(guest), bytes);
+  return span.Word();
+}
+// The index part: the copy CachedIndexDraw just found and proved.
+[[gnu::noinline]] void RangeIndexKeep(RangeObject &e, const IndexKey &key, CachedIndices &c, const Geometry &g) {
+  if (!RangeObjectHeld(e) || c.proven_flush != g_flush_serial || !c.copy.buffer || c.copy.offset > UINT32_MAX)
+    return;
+  if (e.first_vertex != g.first_vertex || e.vertex_range != g.vertex_range) {
+    for (u8 &k : e.kind)
+      k = kRangeAsked;
+    e.first_vertex = g.first_vertex;
+    e.vertex_range = g.vertex_range;
+  }
+  e.index_src = key.src;
+  e.index_guest_bytes = key.count * (key.is32 ? 4u : 2u);
+  e.pages[kRangeStreams] = RangePages(e.index_src, e.index_guest_bytes);
+  e.indices = &c;
+  c.named = true;
+  e.index_buffer = c.copy.buffer;
+  e.index_offset = u32(c.copy.offset);
+  e.index_bytes = c.bytes;
+  e.index_count = c.index_count;
+  e.wide = c.wide;
 }
 
 // The draw's indices from the cache, if it has a copy of the guest range.
@@ -10413,6 +10729,8 @@ bool CachedIndexDraw(const IndexKey &key, const DrawCall &call, Geometry &g) {
   g.index_view = plume::RenderIndexBufferView(
       c.copy.Ref(), c.bytes,
       c.wide ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R16_UINT);
+  if (RangeObject *const e = RangeObjectOf(call))
+    RangeIndexKeep(*e, key, c, g);
   return true;
 }
 
@@ -10617,6 +10935,11 @@ UpIndices *FindUpIndices(const UpIndexKey &key, const DrawCall &call, Geometry &
 // for a quad list the ones made once. (The immediate draws, 40 to 66 a frame on the console, nearly all quad lists, went
 // through 9 KB of code for that.) The rest is the function as it was, with the same answers for these draws too.
 bool PrepareGeometryLong(const GuestDevice &device, const DrawCall &call, Geometry &g);
+bool RangeIndexVerify(const GuestDevice &device, const DrawCall &call, Geometry &g);
+[[gnu::always_inline]] inline bool RangeObjectsVerifyOn() {
+  static std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_range_objects_verify)); });
+}
 [[gnu::noinline]] bool PrepareGeometry(const GuestDevice &device, const DrawCall &call, Geometry &g) {
   const u32 count = call.count;
   if (!call.indexed && count - 1 < kMaxDrawVertices && call.primitive != kTriangleFan && call.primitive != kRectangleList) [[likely]] {
@@ -10638,7 +10961,39 @@ bool PrepareGeometryLong(const GuestDevice &device, const DrawCall &call, Geomet
       }
     }
   }
+  if (const RangeObject *const e = RangeObjectOf(call); e && e->index_buffer && RangeObjectHeld(*e)) [[likely]] {
+    g.first_vertex = e->first_vertex;
+    g.vertex_range = e->vertex_range;
+    g.indexed = true;
+    g.index_count = e->index_count;
+    g.index_view = plume::RenderIndexBufferView(plume::RenderBufferReference(e->index_buffer, e->index_offset), e->index_bytes,
+                                                e->wide ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R16_UINT);
+    ++g_range_draw.indices;
+    if (RangeObjectsVerifyOn()) [[unlikely]]
+      return RangeIndexVerify(device, call, g);
+    return true;
+  }
   return PrepareGeometryLong(device, call, g);
+}
+// tt_range_objects_verify: the index part against the way without the object, whose answer the draw then takes (asking it may drop the copy).
+[[gnu::cold, gnu::noinline]] bool RangeIndexVerify(const GuestDevice &device, const DrawCall &call, Geometry &g_out) {
+  const Geometry g = g_out;
+  RangeObject *const e = std::exchange(g_range_draw.object, nullptr);
+  Geometry &asked = g_out;
+  const bool ok = PrepareGeometryLong(device, call, asked);
+  g_range_draw.object = e;
+  ++g_range_seldom.verified;
+  if (ok && asked.first_vertex == g.first_vertex && asked.vertex_range == g.vertex_range && asked.indexed && asked.index_count == g.index_count &&
+      SameReference(asked.index_view.buffer, g.index_view.buffer) && asked.index_view.size == g.index_view.size &&
+      asked.index_view.format == g.index_view.format)
+    return true;
+  ++g_range_seldom.differ;
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 32))
+    RGPU_WARN("[renut] tt_range_objects_verify: the index part differs (primitive {}, {} indices from {}): vertices {}+{}, asked {}+{}; {} "
+              "indices, asked {}", call.primitive, call.count, call.start_index, g.first_vertex, g.vertex_range, asked.first_vertex,
+              asked.vertex_range, g.index_count, asked.index_count);
+  return ok;
 }
 [[gnu::noinline]] bool PrepareGeometryLong(const GuestDevice &device, const DrawCall &call, Geometry &g) {
   const bool expand = call.primitive == kTriangleFan || call.primitive == kQuadList;
@@ -11029,6 +11384,27 @@ struct StreamSource {
   bool held = false;         // sasrt-nx (sasrt_renut_exports_held): data is a kept export's, not guest memory
 };
 
+// tabletennis-nx (2026-12-29): a stream's stride and byte order alone, for who needs no more (DescribeBoundFetches): they hang on the strides and on
+// the fetch constant's word, not on the buffer's header, a recording's resources or an export's window. GetStreamSource takes them from here.
+struct StreamShape {
+  u32 stride = 0, endian = 0;
+};
+[[gnu::always_inline]] inline StreamShape StreamShapeOf(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+                                                        const u32 *shader_strides, u32 stream) {
+  if (stream == 0 && call.up_vertices)
+    return {call.up_stride, kUpEndian};
+  u32 stride = 0;
+  if (shader_strides)
+    stride = shader_strides[stream];
+  if (!stride)
+    stride = u32(device.U8(d3d::kDeviceOffsetStreamStrides + stream)) * 4;
+  if (!stride)
+    stride = vs.bound_strides[stream];  // SetStreamSource(..., 0): the Bind stride
+  if (!stride)
+    stride = vs.fetch_strides[stream];  // or the one the shader's vfetch encodes
+  return {stride, device.VertexFetchWord(d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream), 1) & 3u};
+}
+
 // 'shader_strides': the strides in the vertex shader's microcode when the draw
 // fetches as the shader was bound (or baked), with no declaration set on the
 // device. The GPU uses those, whatever SetStreamSource was given; D3D patches
@@ -11047,15 +11423,9 @@ StreamSource GetStreamSource(const GuestDevice &device, const DrawCall &call,
   const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream);
   const u32 w0 = device.VertexFetchWord(fetch_index, 0);
   const u32 w1 = device.VertexFetchWord(fetch_index, 1);
-  if (shader_strides)
-    src.stride = shader_strides[stream];
-  if (!src.stride)
-    src.stride = u32(device.U8(d3d::kDeviceOffsetStreamStrides + stream)) * 4;
-  if (!src.stride)
-    src.stride = vs.bound_strides[stream];  // SetStreamSource(..., 0): the Bind stride
-  if (!src.stride)
-    src.stride = vs.fetch_strides[stream];  // or the one the shader's vfetch encodes
-  src.endian = w1 & 3;
+  const StreamShape shape = StreamShapeOf(device, call, vs, shader_strides, stream);
+  src.stride = shape.stride;
+  src.endian = shape.endian;
   const u32 size = w1 & 0x3FFFFFCu;
   const u32 gpu_address = w0 & ~3u;
   src.data = gpu_address ? GuestPhysicalPtr<const u8>(gpu_address) : nullptr;
@@ -11612,19 +11982,23 @@ bool StreamSourceMemoOn_slow_() {
 }
 // pgr4-nx (A/B 252): DescribeBoundFetches' matches of the shader's bound inputs in the declaration, for one shader
 // entry and declaration record (cleared with the last sources: InvalidateFastDrawLocked, ...ForRecordLocked).
-struct BoundFetchPlan {
-  bool valid = false;
+// tabletennis-nx (2026-12-29): the words that do not hang on the stream are kept as they are written. (A plan for each of 32 pairs of a shader and a
+// declaration gained nothing on the console.)
+struct alignas(64) BoundFetchPlan {
   const ShaderCacheEntry *entry = nullptr;
   const VertexDeclarationRecord *declaration = nullptr;
   uint64_t layout_hash = 0;
   size_t elements = 0;
+  u32 gen = 0;                 // g_bound_fetch_gen's when it was made; 0: none
   u32 n = 0;
+  u32 mask = 0, entries = 0;   // the fetch constants (bit i = index 64 + i) and the inputs of them all
   struct Match {
     u8 input, stream;
-    u32 offset_words, type;
+    u32 fetch_index, offset_words, type;  // type: with the bits BoundFetchEndianOn adds but the byte order
   } m[kMaxBoundFetches];
 };
-BoundFetchPlan g_bound_fetch_plan;
+BoundFetchPlan g_bound_fetch_plan;  // the one the block's entries were described by last (FetchPlanStands)
+u32 g_bound_fetch_gen = 1;  // raised where a record goes: no plan stands
 StreamSource StreamSourceMemo(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                               const u32 *shader_strides, u32 stream) {
   if (!StreamSourceMemoOn() || stream >= kMaxVertexStreams || (stream == 0 && call.up_vertices) || g_draw_resources ||
@@ -11829,11 +12203,14 @@ bool DynamicBuffersOn_slow_() {
   static const bool on = REXCVAR_GET(renut_whole_dynamic_buffers);
   return ::banjo::renut_gpu::DrawSwitchFill(::banjo::renut_gpu::kDsDynamicBuffers, on && banjo::renut_gpu::g_ab_off_plain != 482);  // A/B 482
 }
-// A vertex fetch constant's end: its address (word 0, the type bits off) plus its size (word 1's, in bytes).
-[[gnu::always_inline]] inline u32 FetchEnd(u32 w0, u32 w1) { return (w0 & ~3u) + (w1 & 0x3FFFFFCu); }
+using dynamic_ends::FetchEnd;
+// tabletennis-nx (2026-12-29): those noted lately, as the words WholeGeometryLocked's short way compares (dynamic_ends.h).
+dynamic_ends::Live g_dynamic_live;
+static_assert(kDynamicEnds == dynamic_ends::kEnds);
 void NoteDynamicEnd(u32 end) {
   if (!end)
     return;
+  g_dynamic_live.Forget();
   DynamicEnd *slot = &g_dynamic_ends[0];
   for (DynamicEnd &e : g_dynamic_ends) {
     if (e.end == end) {
@@ -11856,6 +12233,18 @@ inline bool DynamicEndGated(u32 end) {
     if (e.end == end && RefusedRecently(e.frame, g_stream_cache_frame, kDynamicEndFrames))
       return true;
   return false;
+}
+[[gnu::noinline]] void DynamicLiveMake() {
+  dynamic_ends::MakeLive(
+      g_dynamic_live, g_stream_cache_frame, [](u32 i) { return g_dynamic_ends[i].end; },
+      [](u32 i) { return RefusedRecently(g_dynamic_ends[i].frame, g_stream_cache_frame, kDynamicEndFrames); });
+}
+// The same of a draw's streams together, by their fetch words.
+template <u32 kStreams>
+[[gnu::always_inline]] inline bool DynamicEndsGate(const u32 (&words)[kStreams][4], u32 n) {
+  if (g_dynamic_live.frame != g_stream_cache_frame) [[unlikely]]
+    DynamicLiveMake();
+  return dynamic_ends::Gated(g_dynamic_live, words, n);
 }
 
 CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) {
@@ -12125,6 +12514,7 @@ static_assert(sizeof(MeshObject) == 320 && offsetof(MeshObject, words) == 64 && 
 // banjo-nx (2026-10-28, the heap): made at the first probe (2 MB that the geometry objects, on by default, never use).
 MeshObject *g_mesh_objects = nullptr;
 uint64_t g_mesh_hits = 0, g_mesh_reproved = 0, g_mesh_kept = 0, g_mesh_stale = 0, g_mesh_misses = 0;
+uint64_t g_mesh_stood = 0;  // tt_drop_stamps: of an older generation, with all their copies
 // pgr4-nx (2026-12-05, the user's 24 h render-thread task; renut_mesh_objects_2way, A/B 251): the table as 4,096 sets
 // of two (the same 8,192 entries). Direct-mapped, two of the race's ~1,900 live meshes on one entry put each other out
 // every frame: PGR4's Quebec start made ~143 objects a frame again (39,859 a 10 s report) and those draws took the old
@@ -12306,7 +12696,20 @@ enum MeshSwitch : uint64_t {
   kMsUpQuick = 1u << 18,          // port 1619: an immediate draw's stream (BindStreams)
   kMsTwoPages = 1u << 19,         // port 1832: an index buffer's pages by a word of their own, and the pages' own serials
   kMsAskNext = 1u << 20,          // port 1804: a hit asks for the object that came behind this one the last time (the direct mode)
+  kMsEndsQuick = 1u << 21,        // tt_whole_ends_quick
+  kMsRangeObjects = 1u << 22,     // tt_range_objects
+  kMsWholeWait = 1u << 23,        // tt_whole_wait
+  kMsProveHere = 1u << 24,        // tt_whole_prove_here
+  kMsDropStamps = 1u << 25,       // tt_drop_stamps
+  kMsRangeTwoSets = 1u << 26,     // tt_range_two_sets
+  kMsRangeUploads = 1u << 27,     // tt_range_uploads
+  kMsRangeAskNext = 1u << 28,     // the range objects' asks for the next one's lines (A/B 100314)
 };
+REXCVAR_DEFINE_BOOL(tt_whole_ends_quick, true, "Tabletennis",
+                    "Renut's renderer: the short way to a draw's whole buffers is taken while a buffer rewritten each frame is noted too "
+                    "(renut_whole_dynamic_buffers), and asks itself whether one of the draw's streams ends there. The same vertices. false: "
+                    "such a frame's draws all go the long way")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 inline bool GeometryObjectsOn(int ab);
 inline bool MeshBindWordsOn();
 [[gnu::cold, gnu::noinline]] uint64_t MeshSwitchesMake() {
@@ -12343,6 +12746,17 @@ inline bool MeshBindWordsOn();
                     !g_cards_census && !::renut::gpu::host_batch::CensusOn() && !DrawDataAbOff(ab, 1111));  // A/B 1111
   bit(kMsUpQuick, REXCVAR_GET(banjo_renut_lean_diagnostics) && REXCVAR_GET(banjo_renut_diag_stream_dump_vs).empty() &&
                       !::renut::gpu::host_batch::CensusOn() && !DrawDataAbOff(ab, 1118));  // port 1619, A/B 1118
+  using ::banjo::renut_gpu::TtAbOn;
+  bit(kMsEndsQuick, REXCVAR_GET(tt_whole_ends_quick) && TtAbOn(100302));
+  // The range objects: where the short way is, with the sightings' marks, and without what looks at each stream for a diagnostic (kMsUpQuick).
+  bit(kMsRangeObjects, REXCVAR_GET(tt_range_objects) && (w & kMsQuick) && (w & kMsUpQuick) && SecondSightingOn() && ChangingFirstOn() &&
+                           !RangeCensusOn() && TtAbOn(100301));
+  bit(kMsWholeWait, REXCVAR_GET(tt_whole_wait) && (w & kMsRangeObjects) && TtAbOn(100305));
+  bit(kMsProveHere, REXCVAR_GET(tt_whole_prove_here) && TtAbOn(100306));
+  bit(kMsDropStamps, REXCVAR_GET(tt_drop_stamps) && TtAbOn(100308));
+  bit(kMsRangeTwoSets, REXCVAR_GET(tt_range_two_sets) && TtAbOn(100309));
+  bit(kMsRangeUploads, REXCVAR_GET(tt_range_uploads) && TtAbOn(100310));
+  bit(kMsRangeAskNext, TtAbOn(100314));
   if (DrawSwitchAllowed(kDsFdlConfig))
     g_draw_switches.w[kDwMesh] = w;
   return w;
@@ -12411,26 +12825,42 @@ bool MeshProbeMake(const GuestDevice &device, const DrawCall &call, const Shader
 inline void DropCopyOf(CachedStream &c) { DropCachedCopy(c); }
 inline void DropCopyOf(CachedIndices &c) { DropCachedIndices(c); }
 template <class C>
+bool HashCopyRange(const u8 *guest, size_t bytes, C &c) {  // (its second half: the cards do not prove it)
+  const bool same = SameAsProven(guest, bytes, c.proven_flush, c.hash);  // pgr3-nx
+  banjo::renut_gpu::CountExactCheck(uint64_t(bytes), !same, c.exact_frame == g_stream_cache_frame);
+  c.exact_frame = g_stream_cache_frame;
+  if (!same) {
+    DropCopyOf(c);
+    c.stable = 0;
+    c.checked_frame = UINT64_MAX;
+    c.whole_seen = UINT64_MAX;
+    c.dynamic = ++c.drops >= kMaxCacheDrops;
+    return false;
+  }
+  c.proven_flush = g_flush_serial;
+  return true;
+}
+template <class C>
 bool ProveCopyRange(const u8 *guest, size_t bytes, C &c) {
   if (!c.copy)
     return false;
-  if (c.proven_flush != g_flush_serial && CardsProve(guest, bytes, c.proven_flush, c.hash)) {
+  if (c.proven_flush != g_flush_serial && CardsProve(guest, bytes, c.proven_flush, c.hash))
     c.proven_flush = g_flush_serial;
-  } else if (c.proven_flush != g_flush_serial) {
-    const bool same = SameAsProven(guest, bytes, c.proven_flush, c.hash);  // pgr3-nx
-    banjo::renut_gpu::CountExactCheck(uint64_t(bytes), !same, c.exact_frame == g_stream_cache_frame);
-    c.exact_frame = g_stream_cache_frame;
-    if (!same) {
-      DropCopyOf(c);
-      c.stable = 0;
-      c.checked_frame = UINT64_MAX;
-      c.whole_seen = UINT64_MAX;
-      c.dynamic = ++c.drops >= kMaxCacheDrops;
-      return false;
-    }
-    c.proven_flush = g_flush_serial;
-  }
+  else if (c.proven_flush != g_flush_serial)
+    return HashCopyRange(guest, bytes, c);
   return true;
+}
+// tabletennis-nx (2026-12-29): the same for a range whose cards were read just now for interval 'asked' and did not prove it clean. A record proven
+// no later than that is not clean since its own interval either, so the cards are not read once more to say so; and they were read to the range's
+// end, so its pages' serials say which of them to hash (SameAsProven): every way out of PagesCleanImpl with a no has found all cards clean, or went
+// over every page.
+template <class C>
+[[gnu::noinline]] bool ProveWrittenCopy(const u8 *guest, size_t bytes, C &c, uint64_t asked) {
+  c.last_used = g_stream_cache_frame;
+  if (!c.copy || c.proven_flush > asked)
+    return ProveCopyRange(guest, bytes, c);
+  banjo::renut_gpu::CountCards(bytes, false);
+  return HashCopyRange(guest, bytes, c);
 }
 
 // With exports pending: none of the probe's streams nor its index buffer in an export window (WholeGeometryTry's tests).
@@ -12519,6 +12949,25 @@ inline void KeepSpan(const PoolSpan &copy, u32 bytes, plume::RenderBuffer *&buff
   kept_bytes = fits ? bytes : 0u;
 }
 
+// tt_drop_stamps: whether an object of an older generation still has all its copies; it is of this one then.
+[[gnu::noinline]] bool MeshObjectStands(MeshObject &e, uint64_t ms) {
+  if (!(ms & kMsDropStamps) || !e.hash)
+    return false;
+  const u32 gen = u32(e.gen), n = std::min<u32>(e.flags & 0xFFu, kMeshStreams);
+  const bool spans = (e.flags & kMeshSpansKept) != 0;
+  for (u32 i = 0; i < n; ++i)
+    if (e.copies[i] && (!g_mesh_drops.Stands(e.copies[i], gen) ||
+                        (DropStampsVerifyOn() && !DropStampsVerify(e.copies[i], spans ? e.bind_buffer[i] : nullptr, e.bind_offset[i], e.bind_bytes[i]))))
+      return false;
+  if ((e.flags & 0x100u) &&
+      (!e.indices || !g_mesh_drops.Stands(e.indices, gen) ||
+       (DropStampsVerifyOn() && !DropStampsVerify(e.indices, spans ? e.index_buffer : nullptr, e.index_offset, e.index_view_bytes))))
+    return false;
+  e.gen = g_mesh_gen;
+  ++g_mesh_stood;
+  return true;
+}
+
 // The draw's geometry from its mesh object, when it has one of this generation whose copies hold.
 bool MeshObjectHit(const DrawCall &call, MeshProbe &p, const HostVertexLayout &layout, uint64_t layout_hash,
                    const ShaderRecord &vs, const u32 *shader_strides, u32 base, Geometry &g,
@@ -12534,8 +12983,8 @@ bool MeshObjectHit(const DrawCall &call, MeshProbe &p, const HostVertexLayout &l
       ++g_mesh_other_way;
     } else {
       MeshObject *const first = p.entry;
-      const bool first_free = first->hash == 0 || first->gen != g_mesh_gen;
-      const bool other_free = other->hash == 0 || other->gen != g_mesh_gen;
+      const bool first_free = first->hash == 0 || (first->gen != g_mesh_gen && !MeshObjectStands(*first, ms));
+      const bool other_free = other->hash == 0 || (other->gen != g_mesh_gen && !MeshObjectStands(*other, ms));
       if (MeshFillOther(first_free, other_free, first->proven_flush, other->proven_flush))  // port 572
         p.entry = other;
       ++g_mesh_misses;
@@ -12556,7 +13005,7 @@ bool MeshObjectHit(const DrawCall &call, MeshProbe &p, const HostVertexLayout &l
     ++g_mesh_misses;
     return false;
   }
-  if (e.gen != g_mesh_gen) {
+  if (e.gen != g_mesh_gen && !MeshObjectStands(e, ms)) {
     ++g_mesh_stale;
     return false;
   }
@@ -13319,7 +13768,7 @@ bool WholeGeometryTry(const GuestDevice &device, const DrawCall &call, const Sha
   return false;
 }
 // Port 1611 (host code round 2, 2026-12-27): a mesh object's hit alone, in one short way: with the switches as they are by default
-// (kMsQuick), no export pending, no stream waiting for its whole copy and no resources of a recording, the draw's key, the
+// (kMsQuick), no export pending, no stream of a buffer rewritten each frame and no resources of a recording, the draw's key, the
 // object it names, the card groups of all its parts at once (MeshObject::pages) and what a hit takes. Anything else, a miss
 // or a part not found clean included, goes to the long way below unchanged (WholeGeometryTry), which starts over: nothing
 // was written before it but the store cards' own bookkeeping, which any check may do at any time. It answered 84 of the hub's 125
@@ -13378,17 +13827,276 @@ bool WholeGeometryTry(const GuestDevice &device, const DrawCall &call, const Sha
 }
 #endif
 
+#if defined(__SWITCH__)
+// tabletennis-nx (2026-12-29; tt_whole_prove_here): the parts of a mesh object one by one, for WholeGeometryLocked's short way. A part with a
+// written page (this game's static meshes lie beside what it rewrites: 25 such draws a frame) is proven by its copy's record and its hash here.
+// Before, the draw went the long way for it, which looked for the object again and read the same cards two times more. The same copies by the
+// same proof (MeshObjectHit's); one whose bytes changed goes, and the long way decides, as before.
+[[gnu::noinline]] bool MeshPartsProve(const MeshObject &e, u32 n, bool indexed, uint64_t ms) {
+  const uint64_t proven = e.proven_flush;
+  const bool here = (ms & kMsProveHere) != 0;
+  for (u32 i = 0; i < n; ++i)
+    if (!PagesCleanImpl(e.guest[i], e.guest_bytes[i], proven) &&
+        !(here && ProveWrittenCopy(e.guest[i], e.guest_bytes[i], *e.copies[i], proven)))
+      return false;
+  if (indexed && !PagesCleanImpl(e.index_src, e.index_bytes, proven) &&
+      !(here && ProveWrittenCopy(e.index_src, e.index_bytes, *e.indices, proven)))
+    return false;
+  ++g_seldom.mesh_apart;
+  g_seldom.mesh_far += !e.pages;
+  return true;
+}
+// ---- tt_range_objects: a draw's range object (above CachedIndexDraw), found or begun, its copies proven for this interval. ----
+static_assert(kRangeStreams == kMeshStreams);
+// Whether no page of a part was written since interval 'proven' (PagesCleanImpl's answer, from the pages the object has).
+template <class Guest>
+[[gnu::always_inline]] inline bool RangePagesStand(u32 pages, u32 proven, uint64_t pw, Guest &&asked_whole) {
+  const u32 first = pages & 0x1FFFFu, last = first + (pages >> 17);
+  if (CardGroupsStandQuick(CardGroupBytes(), first, last)) {
+    if (first >> 8 == last >> 8 && g_page_serial_super[first >> 8] < proven) [[likely]]
+      return true;
+    return PageSerialsOlder(first, last, proven);
+  }
+  // (PagesCleanImpl's own conditions for it; a word of 0 fails the first.)
+  if ((pw & kPcLeft) && first - 1u < 0x1FE00u - 1u && last - first < 256u && (u32(g_flush_serial) & (kCardLeftSweep - 1u))) [[likely]]
+    return PagesCleanLeft(first, last, proven);
+  return asked_whole();
+}
+// tt_range_objects_verify: the bytes of a part its cards call clean against the hash its copy was made with. (banjo_renut_store_cards_verify
+// does so for the long way and turns this one off.) A range with a store seen by now is another thread's of this moment: not counted.
+template <class C>
+[[gnu::cold, gnu::noinline]] void RangeBytesVerify(const u8 *guest, u32 bytes, const C &record, u32 proven) {
+  ++g_range_seldom.hashed;
+  if (banjo::renut_gpu::ContentHash64(guest, bytes) == record.hash || !PagesCleanImpl(guest, bytes, proven))
+    return;
+  ++g_range_seldom.hashed_differ;
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 32))
+    RGPU_WARN("[renut] tt_range_objects_verify: {} bytes at physical {:08X} changed under clean cards since interval {} (now {})", bytes,
+              u32(guest - GuestPhysicalPtr<const u8>(0)), proven, u32(g_flush_serial));
+}
+// The copies' proof for a new interval. A part not found clean: its record's own (ProveCopyRange); false: its bytes changed, the copy went.
+// (The guest ranges themselves, lines 4 and 5 of the object, are read only for those: a clean part needs its pages alone. They were most of
+// what this waited for.)
+[[gnu::noinline]] bool RangeObjectProve(RangeObject &e) {
+  const uint64_t pw = ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwPagesClean];
+  const u32 proven = u32(e.proven), n = e.flags & 0xFFu;
+  const uint64_t frame = g_stream_cache_frame;
+  const bool verify = RangeObjectsVerifyOn();
+  const auto prove = [&](const u8 *guest, u32 bytes, auto &record) {
+    ++g_range_seldom.apart;
+    return ProveWrittenCopy(guest, bytes, record, e.proven);
+  };
+  for (u32 part = 0; part < n; ++part) {
+    if (e.kind[part] != kRangeCopy)
+      continue;
+    const auto bytes = [&] { return e.stride[part] * e.vertices[part]; };
+    if (RangePagesStand(e.pages[part], proven, pw, [&] { return PagesCleanImpl(e.guest[part], bytes(), proven); })) {
+      if (verify) [[unlikely]]
+        RangeBytesVerify(e.guest[part], bytes(), *e.copies[part], proven);
+    } else if (!prove(e.guest[part], bytes(), *e.copies[part])) [[unlikely]] {
+      return false;
+    }
+  }
+  if (e.index_buffer) {
+    if (RangePagesStand(e.pages[kRangeStreams], proven, pw, [&] { return PagesCleanImpl(e.index_src, e.index_guest_bytes, proven); })) {
+      if (verify) [[unlikely]]
+        RangeBytesVerify(e.index_src, e.index_guest_bytes, *e.indices, proven);
+    } else if (!prove(e.index_src, e.index_guest_bytes, *e.indices)) [[unlikely]] {
+      return false;
+    }
+  }
+  // The records, a line each: only at the first proof of a block of frames, as a mesh object's (port 1611; WholeIdleFrames knows it).
+  if (e.proven <= g_stream_mark_flush) {
+    const uint64_t now = g_flush_serial;
+    for (u32 part = 0; part < n; ++part)
+      if (e.kind[part] == kRangeCopy)
+        e.copies[part]->last_used = frame, e.copies[part]->proven_flush = now;
+    if (e.index_buffer)
+      e.indices->last_used = frame, e.indices->proven_flush = now;
+  }
+  ++g_range_draw.proven;
+  return true;
+}
+// tt_drop_stamps: the parts of an object of an older generation whose copies went are asked again, the others stand.
+[[gnu::noinline]] bool RangeObjectStands(RangeObject &e) {
+  if (!(::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh] & kMsDropStamps))
+    return false;
+  u32 gone = 0;
+  for (u32 part = 0, n = e.flags & 0xFFu; part < n; ++part) {
+    if (e.kind[part] == kRangeCopy &&
+        (!g_range_drops.Stands(e.copies[part], e.gen) ||
+         (DropStampsVerifyOn() && !DropStampsVerify(e.copies[part], e.buffer[part], e.offset[part], e.bytes[part]))))
+      e.kind[part] = kRangeAsked, ++gone;
+  }
+  if (e.index_buffer && (!g_range_drops.Stands(e.indices, e.gen) ||
+                         (DropStampsVerifyOn() && !DropStampsVerify(e.indices, e.index_buffer, e.index_offset, e.index_bytes))))
+    e.index_buffer = nullptr, ++gone;
+  e.gen = g_range_gen;
+  ++g_range_seldom.stood;
+  g_range_seldom.gone += gone;
+  return true;
+}
+// Who looks for a range object: a draw that takes its ranges; one that will only do so if its object waits to be tried whole (tt_whole_wait);
+// one just tried whole in vain, whose object keeps the wait.
+enum RangeAsk : u32 { kRangeDraws, kRangeWaiting, kRangeTried };
+// Neither object of the set at 'first' has the key: the one of its second set that has it, else the place a new one takes (an empty one, else
+// the one proven longest ago). Null: none is made.
+[[gnu::noinline]] RangeObject *RangeObjectElsewhere(RangeObject *first, uint64_t hash, RangeAsk ask) {
+  const uint64_t ms = ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh];
+  RangeObject *const table = g_range_draw.table;
+  const u32 at = u32(first - table), n = (ms & kMsRangeTwoSets) ? 4u : 2u;
+  const u32 other = at ^ ((u32(hash) >> 7 & ((1u << kRangeEntryBits) - 1u)) | 2u);  // (its bits are the key's own, the set's a product of them)
+  RangeObject *const places[4] = {first, &table[at ^ 1u], &table[other], &table[other ^ 1u]};
+  for (u32 i = 2; i < n; ++i)
+    if (places[i]->hash == hash) {
+      ++g_range_seldom.second;
+      return places[i];
+    }
+  if (ask == kRangeWaiting)
+    return nullptr;
+  if (n == 4 && ask == kRangeDraws) {  // (its copies are not there yet either; many a draw is seen once)
+    static uint16_t seen[4096] = {};
+    uint16_t &s = seen[u32(hash) >> 20];
+    if (s != u16(hash)) {
+      s = u16(hash);
+      ++g_range_seldom.first_seen;
+      return nullptr;
+    }
+  }
+  const auto age = [&](const RangeObject &o) { return !o.hash || (!(ms & kMsDropStamps) && o.gen != g_range_gen) ? 0u : o.proven; };
+  RangeObject *place = first;
+  for (u32 i = 1; i < n; ++i)
+    if (age(*places[i]) < age(*place))
+      place = places[i];
+  return place;
+}
+// 'h': the key's hash up to the index buffer's words (MeshKeyStreams), which names the set; 'words': the streams' words, 'n' of them.
+// Whether the draw has its object now.
+[[gnu::noinline]] bool RangeObjectFind(const DrawCall &call, const ShaderRecord &vs, const u32 *shader_strides, const HostVertexLayout &layout,
+                                       uint64_t layout_hash, u32 base, const u32 (&words)[kMeshStreams][4], u32 n, u32 h,
+                                       const d3d::IndexBuffer *ib, RangeAsk ask) {
+  if (!g_held_exports.empty()) [[unlikely]]  // (a stream's source may be the export's own bytes: StreamSourceMemo's rule)
+    return false;
+  RangeDraw &draw = g_range_draw;
+  if (!draw.table) [[unlikely]]
+    draw.table = new RangeObject[1u << kRangeEntryBits]();
+  RangeObject *e = draw.table + draw_hash::Slot(h, kRangeEntryBits);
+  for (const u32 line : {0u, 64u, 128u, 192u})
+    __builtin_prefetch(reinterpret_cast<const char *>(e) + line);
+  u32 ib_words[3] = {};
+  if (ib) {
+    ib_words[0] = u32(ib->resource.Common);
+    ib_words[1] = u32(ib->Address);
+    ib_words[2] = u32(ib->Size);
+    h = draw_hash::Step(h, uint64_t(ib_words[0]) << 32 | ib_words[1]);
+    h = draw_hash::Step(h, ib_words[2]);
+  }
+  const uint64_t hash = h | 1;
+  const u32 flags = n | (ib ? 0x100u : 0u) | call.primitive << 16;
+  if (e->hash != hash) {
+    RangeObject *const other = &draw.table[size_t(e - draw.table) ^ 1u];
+    e = other->hash == hash ? other : RangeObjectElsewhere(e, hash, ask);
+    if (!e) [[unlikely]]
+      return false;
+  }
+  uint64_t differ = (e->hash ^ hash) | uint64_t(e->layout != &layout) | uint64_t(e->vs != &vs) | uint64_t(e->strides != shader_strides) |
+                    (e->layout_hash ^ layout_hash) | (e->vs_hash ^ vs.hash) | (e->base ^ base) | (e->count ^ call.count) |
+                    (e->start_index ^ call.start_index) | (e->flags ^ flags) | (e->ib[0] ^ ib_words[0]) | (e->ib[1] ^ ib_words[1]) |
+                    (e->ib[2] ^ ib_words[2]);
+  const auto compare = [&](const u32 *kept, const u32 *mine) __attribute__((always_inline)) {
+    uint64_t a[2], b[2];
+    std::memcpy(a, kept, sizeof(a));
+    std::memcpy(b, mine, sizeof(b));
+    differ |= (a[0] ^ b[0]) | (a[1] ^ b[1]);
+  };
+  for (u32 i = 0; i < n; ++i)
+    compare(e->words[i], words[i]);
+  if (ask == kRangeWaiting && (differ || !RangeWholeWaits(e->whole_wait, g_flush_serial)))
+    return false;
+  bool begin = differ != 0;
+  const u32 apart = g_range_seldom.apart;
+  if (begin) [[unlikely]] {
+    const u32 next = e->hash == hash ? e->next : 0u;
+    *e = RangeObject{};
+    e->next = next;
+    e->hash = hash;
+    e->layout = &layout;
+    e->vs = &vs;
+    e->strides = shader_strides;
+    e->layout_hash = layout_hash;
+    e->vs_hash = vs.hash;
+    e->base = base;
+    e->count = call.count;
+    e->start_index = call.start_index;
+    e->flags = flags;
+    std::memcpy(e->words, words, size_t(n) * sizeof(words[0]));
+    std::memcpy(e->ib, ib_words, sizeof(e->ib));
+    ++draw.made;
+  } else if (e->gen != g_range_gen && !RangeObjectStands(*e)) [[unlikely]] {
+    ++g_range_seldom.stale;
+    begin = true;
+  } else if (e->proven != g_flush_serial && !RangeObjectProve(*e)) [[unlikely]] {
+    begin = true;
+  }
+  if (begin) [[unlikely]] {  // every copy is asked again (what a changing part is does not hang on one)
+    for (u8 &k : e->kind)
+      k = k == kRangeCopy ? u8(kRangeAsked) : k;
+    e->index_buffer = nullptr;
+    e->gen = g_range_gen;
+  }
+  e->proven = g_flush_serial;
+  draw.object = e;
+  draw.call = &call;
+  ++draw.found;
+  // The object behind this one the last time, asked for (AskNextMesh). Bit 0 says that it reads its guest ranges too, lines 4 and 5: it has a
+  // part that changes at every kick, or one whose copy proved itself by its hash just now. (Four in ten: RangeUpload and RangeObjectProve
+  // waited for them.)
+  const u32 mine = u32(reinterpret_cast<char *>(e) - reinterpret_cast<char *>(draw.table));
+  u32 kinds;  // (and 'wide' behind them)
+  static_assert(kRangeStreams == 3 && kRangeAsked == 0 && kRangeCopy == 1 && std::endian::native == std::endian::little);
+  std::memcpy(&kinds, e->kind, sizeof(kinds));
+  const bool lines_far = (kinds & 0xFEFEFEu) || g_range_seldom.apart != apart;
+  const uint64_t ms = ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh];
+  if (!(ms & kMsRangeUploads) && lines_far) [[unlikely]]  // (the half of an A/B without them: what the other half kept is asked)
+    for (u8 &k : e->kind)
+      k = k > kRangeChanging ? u8(kRangeAsked) : k;
+  RangeObject &before = *reinterpret_cast<RangeObject *>(reinterpret_cast<char *>(draw.table) + draw.last);
+  draw.last = mine;
+  const u32 next = e->next;
+  if (before.next != (mine | u32(lines_far)))
+    before.next = mine | u32(lines_far);
+  if (next > 1u && (next & ~1u) != mine && (ms & kMsRangeAskNext)) {
+    const char *const at = reinterpret_cast<const char *>(draw.table) + (next & ~1u);
+    ask_ahead::Line(at);
+    ask_ahead::Line(at + 64);
+    ask_ahead::Line(at + 128);
+    ask_ahead::Line(at + 192);
+    if (next & 1u) {
+      ask_ahead::Line(at + 256);
+      ask_ahead::Line(at + 320);
+    }
+  }
+  return true;
+}
+#endif
+
 bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                          const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash, Geometry &g,
                          CachedStream *copies[kMaxVertexStreams]) {
+  g_range_draw.object = nullptr;  // tt_range_objects: this draw has none yet
 #if defined(__SWITCH__)
   const uint64_t ms = ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh];
   const auto &summary = vs.draw_summary;
-  if (!(ms & kMsQuick) || !summary.known || AnyPendingExports() || g_draw_resources || ((ms & kMsDynamic) && DynamicEndsLive()))
-    [[unlikely]] return WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies);
+  if (!(ms & kMsQuick) || !summary.known) [[unlikely]]
+    return WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies);
+  // (tabletennis-nx (2026-12-29): the kind first, as WholeGeometryTry asks it: it answers with exports pending or an end noted as well.)
   if (call.tessellation || call.up_vertices || call.up_indices || !call.count || call.primitive == kTriangleFan ||
       call.primitive == kQuadList || (summary.fast_case & kCaseSkinOnce))
     return WholeKindMiss(call, vs);
+  const bool ends = (ms & kMsDynamic) && DynamicEndsLive();
+  if (AnyPendingExports() || g_draw_resources || (ends && !(ms & kMsEndsQuick))) [[unlikely]]
+    return WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies);
   const bool indexed = call.indexed;
   const u32 base = indexed ? u32(call.base_vertex) : call.start_vertex;
   const auto *ib = indexed ? GuestPtr<const d3d::IndexBuffer>(device.U32(d3d::kDeviceOffsetIndexBuffer)) : nullptr;
@@ -13406,6 +14114,17 @@ bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const 
   static_assert(kMeshEntries == 1u << 14);
   if (i32(base) < 0 || !g_mesh_objects || (indexed && !ib)) [[unlikely]]
     return WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies);
+  // tabletennis-nx (2026-12-29): a stream of a buffer rewritten each frame: the ranges, as WholeGeometryTry says it. (It asks the last whole
+  // answer first, WholeRepeatHit: the same vertices from another copy.)
+  if (ends && DynamicEndsGate(key.words, n)) {
+    ++g_dynamic_gated;
+    g_whole_why_last = kWhyStreamWritten;
+    ++g_whole_why[kWhyStreamWritten];
+    if (ms & kMsRangeObjects) [[likely]]
+      RangeObjectFind(call, vs, shader_strides, layout, layout_hash, base, key.words, n, h, ib, kRangeDraws);
+    return false;
+  }
+  const u32 h_set = h;
   for (const u32 line : {0u, 64u, 128u, 256u})  // a hit's lines, while the index buffer's header comes in
     __builtin_prefetch(reinterpret_cast<const char *>(e) + line);
   if (indexed) {
@@ -13422,7 +14141,7 @@ bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const 
   const auto holds = [&]() __attribute__((always_inline)) {
     if (e->hash != hash || e->layout != &layout || e->vs != &vs || e->strides != shader_strides || e->layout_hash != layout_hash ||
         e->vs_hash != vs.hash || e->base != base || e->count != call.count || e->start_index != call.start_index ||
-        (e->flags & ~kMeshIs32) != (n | (indexed ? 0x100u : 0u) | kMeshSpansKept) || e->gen != g_mesh_gen)
+        (e->flags & ~kMeshIs32) != (n | (indexed ? 0x100u : 0u) | kMeshSpansKept) || (e->gen != g_mesh_gen && !MeshObjectStands(*e, ms)))
       return false;
     // The streams' words in use and the index buffer's: the rest are zeros in both (MeshProbeMake's words begin as zeros, and 'n'
     // and 'indexed' are the same).
@@ -13460,15 +14179,8 @@ bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const 
       if (!stands || !index_pages)
         break;
     }
-    if (!stands) [[unlikely]] {
-      for (u32 i = 0; i < n; ++i)
-        if (!PagesCleanImpl(e->guest[i], e->guest_bytes[i], proven))
-          return false;
-      if (indexed && !PagesCleanImpl(e->index_src, e->index_bytes, proven))
-        return false;
-      ++g_seldom.mesh_apart;
-      g_seldom.mesh_far += !e->pages;
-    }
+    if (!stands && !MeshPartsProve(*e, n, indexed, ms)) [[unlikely]]
+      return false;
     // The copies' own records (a line each, elsewhere in memory) only at the object's first proof of a block of kWholeMarkFrames
     // frames: that marks them used, for the passes that drop idle copies, which take the block off a whole copy's idle time
     // (WholeIdleFrames). The interval they are proven from then stays the block's first; whoever asks a copy by itself later
@@ -13489,8 +14201,21 @@ bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const 
     ++g_shared_marks.mesh_proven;
     return true;
   };
-  if (!holds()) [[unlikely]]
-    return WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies);
+  if (!holds()) [[unlikely]] {
+    if ((ms & kMsWholeWait) && RangeObjectFind(call, vs, shader_strides, layout, layout_hash, base, key.words, n, h_set, ib, kRangeWaiting)) {
+      ++g_range_seldom.waited;
+      g_whole_why_last = kWhyStreamWritten;
+      ++g_whole_why[kWhyStreamWritten];
+      return false;
+    }
+    if (WholeGeometryLong(device, call, vs, shader_strides, layout, layout_hash, g, copies))
+      return true;
+    if ((ms & kMsRangeObjects) && RangeObjectFind(call, vs, shader_strides, layout, layout_hash, base, key.words, n, h_set, ib, kRangeTried)) {
+      RangeObject &o = *g_range_draw.object;
+      o.whole_wait = RangeWholeWait(o.whole_wait, g_flush_serial);
+    }
+    return false;
+  }
   for (u32 i = 0; i < n; ++i) {
     const u32 stream = key.words[i][3] >> 8;
     copies[stream] = e->copies[i];
@@ -13519,6 +14244,19 @@ bool WholeGeometryLocked(const GuestDevice &device, const DrawCall &call, const 
 #endif
 }
 
+#if defined(__SWITCH__)
+// tabletennis-nx (2026-12-29; tt_range_objects): AskMeshObject's for a draw that will take the ranges: its range object's lines are asked for,
+// and no mesh object's (true).
+[[gnu::always_inline]] inline bool AskRangeObject(const u32 (&words)[kMeshStreams][4], u32 streams, u32 hash) {
+  if (!(::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh] & kMsRangeObjects) || !g_range_draw.table || !DynamicEndsLive() ||
+      !DynamicEndsGate(words, streams))
+    return false;
+  const char *const e = reinterpret_cast<const char *>(g_range_draw.table + draw_hash::Slot(hash, kRangeEntryBits));
+  for (const u32 line : {0u, 64u, 128u, 192u})
+    ask_ahead::Line(e + line);
+  return true;
+}
+#endif
 }  // namespace
 // Port 1831 (the Direct3D calls without a render thread, 2026-12-27; A/B 1260): the mesh object of the draw about to be made from
 // 'device_state', the game's own device, asked for before anything of the draw is done. Its key hangs on the vertex shader, the declaration and
@@ -13540,13 +14278,16 @@ void AskMeshObject(const u8 *device_state, const DrawCall &call) {
   if (!declaration) [[unlikely]]
     return;
   u32 words[kMeshStreams][4], hash;
-  if (MeshKeyStreams(device, call, *vs, declaration->layout, call.indexed ? u32(call.base_vertex) : call.start_vertex, words, hash) >
-      kMeshStreams) [[unlikely]]
+  const u32 streams = MeshKeyStreams(device, call, *vs, declaration->layout, call.indexed ? u32(call.base_vertex) : call.start_vertex, words, hash);
+  if (streams > kMeshStreams) [[unlikely]]
+    return;
+  ++ask_ahead::g_asks.meshes;
+  // tabletennis-nx (2026-12-29): a draw that will take the ranges: its range object's lines, not a mesh object's.
+  if (AskRangeObject(words, streams, hash))
     return;
   const char *const e = reinterpret_cast<const char *>(g_mesh_objects + draw_hash::Slot(hash, 14));
   for (const u32 line : {0u, 64u, 128u, 256u})
     ask_ahead::Line(e + line);
-  ++ask_ahead::g_asks.meshes;
 #else
   (void)device_state, (void)call;
 #endif
@@ -13760,35 +14501,36 @@ bool BindWholeStreams(const HostVertexLayout &layout, CachedStream *const copies
 // build runs with by default: no zero-stride or missing streams, no chunk places, the commands in line. BindWholeStreams asks
 // for each of those at every draw and builds each view and slot in memory for a call it does not make (17 code lines a draw);
 // this is the same comparison with the list's binding, the same command and the same words kept. Render thread.
+// (tabletennis-nx (2026-12-29): one stream's bind a function of its own: the range objects bind so too.)
+[[gnu::always_inline]] inline void BindSpanInline(u32 stream, u32 stride, const plume::RenderBuffer *buffer, uint64_t offset, u32 bytes) {
+  Bound::Stream &held = g_bound.streams[stream];
+  if (held.set && held.view.buffer.ref == buffer && held.view.buffer.offset == offset && held.view.size == bytes &&
+      held.slot.stride == stride && held.slot.classification == plume::RenderInputSlotClassification::PER_VERTEX_DATA)
+    return;
+  // (detail::SetVertexBuffer's command from the values, not from a view and a slot made in memory and read back.)
+  constexpr auto kPerVertex = plume::RenderInputSlotClassification::PER_VERTEX_DATA;
+  static_assert(offsetof(plume::RenderVertexBufferView, size) == 16 && offsetof(plume::RenderInputSlot, stride) == 4 &&
+                offsetof(plume::RenderInputSlot, classification) == 8 && sizeof(kPerVertex) == 4);
+  const auto e = banjo::renut_gpu::record::EmitBegin(banjo::renut_gpu::record::kEmitOpSetVertexBuffers, 16 + 24 + 16);
+  banjo::renut_gpu::record::PutWords(e.at, stream, 1u, 1u, 0u);
+  std::memcpy(e.at + 16, &buffer, 8);
+  std::memcpy(e.at + 24, &offset, 8);
+  banjo::renut_gpu::record::PutWords(e.at + 32, bytes, 0u, stream, stride, u32(kPerVertex));
+  held.set = 1;
+  held.view.buffer.ref = buffer;
+  held.view.buffer.offset = offset;
+  held.view.size = bytes;
+  held.slot.index = stream;
+  held.slot.stride = stride;
+  held.slot.classification = kPerVertex;
+  banjo::renut_gpu::record::EmitEnd(e);
+}
 [[gnu::noinline]] bool BindMeshStreams(plume::RenderCommandList *cmd, const HostVertexLayout &layout, u32 base) {
   for (u32 left = layout.used_mask; left; left &= left - 1) {
     const u32 stream = u32(std::countr_zero(left));
     const u32 stride = layout.streams[stream].host_stride, skip = base * stride;
     const MeshBind &b = g_mesh_binds[stream];
-    const uint64_t offset = uint64_t(b.offset) + skip;
-    const u32 bytes = b.bytes - skip;
-    Bound::Stream &held = g_bound.streams[stream];
-    if (held.set && held.view.buffer.ref == b.buffer && held.view.buffer.offset == offset && held.view.size == bytes &&
-        held.slot.stride == stride && held.slot.classification == plume::RenderInputSlotClassification::PER_VERTEX_DATA)
-      continue;
-    // (detail::SetVertexBuffer's command from the values, not from a view and a slot made in memory and read back.)
-    constexpr auto kPerVertex = plume::RenderInputSlotClassification::PER_VERTEX_DATA;
-    static_assert(offsetof(plume::RenderVertexBufferView, size) == 16 && offsetof(plume::RenderInputSlot, stride) == 4 &&
-                  offsetof(plume::RenderInputSlot, classification) == 8 && sizeof(kPerVertex) == 4);
-    const auto e = banjo::renut_gpu::record::EmitBegin(banjo::renut_gpu::record::kEmitOpSetVertexBuffers, 16 + 24 + 16);
-    const plume::RenderBuffer *const buffer = b.buffer;
-    banjo::renut_gpu::record::PutWords(e.at, stream, 1u, 1u, 0u);
-    std::memcpy(e.at + 16, &buffer, 8);
-    std::memcpy(e.at + 24, &offset, 8);
-    banjo::renut_gpu::record::PutWords(e.at + 32, bytes, 0u, stream, stride, u32(kPerVertex));
-    held.set = 1;
-    held.view.buffer.ref = buffer;
-    held.view.buffer.offset = offset;
-    held.view.size = bytes;
-    held.slot.index = stream;
-    held.slot.stride = stride;
-    held.slot.classification = kPerVertex;
-    banjo::renut_gpu::record::EmitEnd(e);
+    BindSpanInline(stream, stride, b.buffer, uint64_t(b.offset) + skip, b.bytes - skip);
   }
   return BindZeroStream(cmd, layout);
 }
@@ -13849,6 +14591,8 @@ const GpuStreams kNoGpuStreams{};
 bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                      const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
                      const Geometry &g, const GpuStreams &gpu_streams, const StreamSource *sources);
+bool BindRangeObject(RangeObject &e, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs, const u32 *shader_strides,
+                     const HostVertexLayout &layout, uint64_t layout_hash, const Geometry &g);
 [[gnu::noinline]] bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                                    const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
                                    const Geometry &g, const GpuStreams &gpu_streams, const StreamSource *sources = nullptr) {
@@ -13856,8 +14600,11 @@ bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const Shad
   const u32 first = g.first_vertex, end = call.up_vertex_count;
   if (!call.up_vertices || !(MeshSwitches() & kMsUpQuick) || layout.used_mask != 1 || !hs.used || !call.up_stride || first >= end ||
       !g.vertex_range || &gpu_streams != &kNoGpuStreams) {
-    if (&gpu_streams == &kNoGpuStreams && !sources)  // (the usual call: its own copy of the function, no stream converted on the GPU)
+    if (&gpu_streams == &kNoGpuStreams && !sources) {  // (the usual call: its own copy of the function, no stream converted on the GPU)
+      if (RangeObject *const e = RangeObjectOf(call); e && e->layout == &layout && e->vs == &vs && !g.per_instance) [[likely]]
+        return BindRangeObject(*e, device, call, vs, shader_strides, layout, layout_hash, g);
       return BindStreamsLong(device, call, vs, shader_strides, layout, layout_hash, g, kNoGpuStreams, nullptr);
+    }
     return BindStreamsLong(device, call, vs, shader_strides, layout, layout_hash, g, gpu_streams, sources);
   }
   plume::RenderCommandList *cmd = State().command_list;
@@ -13869,21 +14616,52 @@ bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const Shad
   BindStream(cmd, alloc.ref, bytes, hs.host_stride, 0, g.per_instance);
   return BindZeroStream(cmd, layout);
 }
+// tabletennis-nx (2026-12-29): a stream's elements among the fills' (g_fill_elements), as an earlier fill of this kick put them there: the same
+// layout and stream, the same elements (StreamKey's rule).
+struct FillElements {
+  uint64_t layout_hash = 0, generation = 0;
+  u32 stream = 0, first = 0;
+};
+FillElements g_fill_elements_at[8];
+[[gnu::always_inline]] inline u32 FillElementsOf(const HostVertexStream &hs, uint64_t layout_hash, u32 stream) {
+  FillElements &at = g_fill_elements_at[(layout_hash ^ stream) & 7u];
+  if (at.generation != g_queued_generation || at.layout_hash != layout_hash || at.stream != stream) {
+    at = {layout_hash, g_queued_generation, stream, u32(g_fill_elements.size())};
+    g_fill_elements.insert(g_fill_elements.end(), hs.elements.begin(), hs.elements.end());
+  }
+  return at.first;
+}
+// The conversion of a stream's range into 'alloc', made at the kick (FlushVertexFillsLocked). 'cacheable': its entry counts toward a copy.
+// (Written in its place in the list, not made on the stack and copied.)
+inline void QueueStreamFill(const HostVertexStream &hs, const StreamKey &key, const UploadAllocation &alloc, bool cacheable, bool no_entry) {
+  PendingStreamFill &fill = g_stream_fills.emplace_back();
+  fill.host_stride = hs.host_stride;
+  fill.first_element = FillElementsOf(hs, key.layout_hash, key.stream);
+  fill.element_count = u32(hs.elements.size());
+  fill.guest = key.guest;
+  fill.stride = key.stride;
+  fill.count = key.count;
+  fill.endian = key.endian;
+  fill.host = static_cast<u8 *>(alloc.cpu);
+  fill.key = key;
+  fill.cacheable = cacheable;
+  fill.no_entry = no_entry;
+}
+// What a stream's bind came to, for the draw's range object (RangeStreamKeep).
+struct StreamTaken {
+  StreamKey key{};
+  CachedStream *copy = nullptr;  // bound: its copy
+  UploadAllocation upload;       // bound: this upload, for a part of 'kind'; empty: nothing to keep
+  u8 kind = kRangeAsked;
+};
 // banjo-nx (2026-10-23, batch 6): 'sources' (or null), the used streams' sources as DrawStreamKeys made them for the
 // draw (GetStreamSource ran twice a stream).
-[[gnu::noinline]] bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+// (tabletennis-nx (2026-12-29): one stream's bind, a function of its own: BindStreamsLong's for all, and a range object's for a part that is
+// asked: 'taken'.)
+[[gnu::always_inline]] inline bool BindOneStream(plume::RenderCommandList *cmd, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                  const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
-                 const Geometry &g, const GpuStreams &gpu_streams, const StreamSource *sources) {
-  ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kBindStreams);  // blur-nx (2026-11-17)
-  plume::RenderCommandList *cmd = State().command_list;
-  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_stream_mask): the used streams by their mask, in the same order (16 checks a draw
-  // before, 1.3 % of the render thread in the second console run).
-  const bool stream_mask = RENUT_DRAW_SWITCH_LOCAL(::banjo::renut_gpu::kDsBsStreamMask, REXCVAR_GET(banjo_renut_stream_mask));  // pgr4-nx (A/B 547)
-  for (u32 left = stream_mask ? layout.used_mask : (1u << kMaxVertexStreams) - 1u; left; left &= left - 1) {
-    const u32 stream = u32(std::countr_zero(left));
+                 const Geometry &g, const GpuStreams &gpu_streams, const StreamSource *sources, u32 stream, StreamTaken *taken) {
     const HostVertexStream &hs = layout.streams[stream];
-    if (!hs.used)
-      continue;
     // Port 1427 (host code round, 2026-12-27): 'bind', the one bind of a stream, from whichever source below.
     const auto bind = [&](const plume::RenderBufferReference &ref, u32 size, u32 stride) {
       BindStream(cmd, ref, size, stride, stream, g.per_instance);
@@ -13892,7 +14670,7 @@ bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const Shad
       if (StreamDumpWanted(vs.hash)) [[unlikely]]
         StreamDumpGpuConverted(vs.hash, stream, gpu_streams.bytes[stream]);
       bind(gpu_streams.ref[stream], gpu_streams.bytes[stream], hs.host_stride);
-      continue;
+      return true;
     }
     const StreamSource src = sources ? sources[stream] : GetStreamSource(device, call, vs, shader_strides, stream);
     // A zero stride repeats one vertex for every index.
@@ -13946,7 +14724,9 @@ bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const Shad
         if (dumped) [[unlikely]]
           StreamDumpCached(stream, cached->bytes);
         bind(cached->copy.Ref(), cached->bytes, hs.host_stride);
-        continue;
+        if (taken)
+          taken->key = key, taken->copy = cached;
+        return true;
       }
     }
     bool older = false;
@@ -13977,23 +14757,178 @@ bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const Shad
           ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertUpBytes, uint64_t(count) * hs.host_stride);
         ConvertVertices(hs, guest, src.stride, count, src.endian, static_cast<u8 *>(alloc.cpu));
       } else {
-        PendingStreamFill fill;
-        fill.host_stride = hs.host_stride;
-        fill.first_element = u32(g_fill_elements.size());
-        fill.element_count = u32(hs.elements.size());
-        g_fill_elements.insert(g_fill_elements.end(), hs.elements.begin(), hs.elements.end());
-        fill.guest = guest;
-        fill.stride = src.stride;
-        fill.count = count;
-        fill.endian = src.endian;
-        fill.host = static_cast<u8 *>(alloc.cpu);
-        fill.key = key;
-        fill.cacheable = cached && !cached->dynamic;
-        g_stream_fills.push_back(fill);
+        QueueStreamFill(hs, key, alloc, cached && !cached->dynamic, false);
         AddQueuedStream(key, alloc);
       }
     }
     bind(alloc.ref, bytes, constant ? 0 : hs.host_stride);
+    if (taken && queued && !src.held) {
+      const u8 kind = constant ? kRangeOne : cached ? kRangeCounted : g_range_sightings.Changing(StreamKeyHash{}(key)) ? kRangeChanging : kRangeAsked;
+      if (kind != kRangeAsked)
+        taken->key = key, taken->upload = alloc, taken->kind = kind;
+    }
+    return true;
+}
+[[gnu::noinline]] bool BindStreamsLong(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+                 const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
+                 const Geometry &g, const GpuStreams &gpu_streams, const StreamSource *sources) {
+  ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kBindStreams);  // blur-nx (2026-11-17)
+  plume::RenderCommandList *cmd = State().command_list;
+  // banjo-nx (2026-10-20, from sa2-nx, banjo_renut_stream_mask): the used streams by their mask, in the same order (16 checks a draw
+  // before, 1.3 % of the render thread in the second console run).
+  const bool stream_mask = RENUT_DRAW_SWITCH_LOCAL(::banjo::renut_gpu::kDsBsStreamMask, REXCVAR_GET(banjo_renut_stream_mask));  // pgr4-nx (A/B 547)
+  for (u32 left = stream_mask ? layout.used_mask : (1u << kMaxVertexStreams) - 1u; left; left &= left - 1) {
+    const u32 stream = u32(std::countr_zero(left));
+    if (layout.streams[stream].used &&
+        !BindOneStream(cmd, device, call, vs, shader_strides, layout, layout_hash, g, gpu_streams, sources, stream, nullptr))
+      return false;
+  }
+  return BindZeroStream(cmd, layout);
+}
+
+// tt_range_objects: the bind of a part that is asked, and what is kept of it.
+[[gnu::noinline]] bool BindRangeAsked(RangeObject &e, u32 part, plume::RenderCommandList *cmd, const GuestDevice &device, const DrawCall &call,
+                                      const ShaderRecord &vs, const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash,
+                                      const Geometry &g, u32 stream) {
+  StreamTaken taken;
+  if (!BindOneStream(cmd, device, call, vs, shader_strides, layout, layout_hash, g, kNoGpuStreams, nullptr, stream, &taken))
+    return false;
+  ++g_range_draw.asked;
+  ++g_range_seldom.asked[taken.copy ? u8(kRangeCopy) : taken.kind];
+  e.kind[part] = kRangeAsked;
+  const StreamKey &key = taken.key;
+  if (CachedStream *const c = taken.copy) {
+    if (!RangeObjectHeld(e) || c->proven_flush != g_flush_serial || c->copy.offset > UINT32_MAX)
+      return true;
+    e.copies[part] = c;
+    c->named = true;
+    e.buffer[part] = c->copy.buffer;
+    e.offset[part] = u32(c->copy.offset);
+    e.bytes[part] = c->bytes;
+    e.pages[part] = RangePages(key.guest, key.count * key.stride);
+    e.kind[part] = kRangeCopy;
+  } else if (taken.upload && taken.upload.ref.offset <= UINT32_MAX &&
+             (taken.kind == kRangeChanging || (::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwMesh] & kMsRangeUploads))) {
+    e.buffer[part] = taken.upload.ref.ref;
+    e.offset[part] = u32(taken.upload.ref.offset);
+    e.bytes[part] = key.count * layout.streams[stream].host_stride;
+    e.upload[part] = u32(g_queued_generation);
+    e.since = u32(g_flush_serial);
+    e.kind[part] = taken.kind;
+  } else {
+    return true;
+  }
+  e.guest[part] = key.guest;
+  e.stride[part] = key.stride;
+  e.vertices[part] = key.count;
+  e.endian[part] = key.endian;
+  return true;
+}
+// The upload of a part for this interval: one queued already (by another draw, or by an earlier kick and unchanged), else ('make') a new one.
+[[gnu::noinline]] bool RangeUpload(RangeObject &e, u32 part, const HostVertexLayout &layout, u32 stream, bool make) {
+  const HostVertexStream &hs = layout.streams[stream];
+  const StreamKey key{e.guest[part], e.layout_hash, stream, e.stride[part], e.vertices[part], e.endian[part]};
+  bool held;
+  QueuedStream *const slot = QueuedStreamSlot(key, held);
+  ++g_range_draw.uploads;
+  if (!held && !make)
+    return false;
+  e.upload[part] = u32(g_queued_generation);
+  if (held) {
+    e.buffer[part] = slot->alloc.ref.ref;
+    e.offset[part] = u32(slot->alloc.ref.offset);  // (a chunk is some MB)
+    return true;
+  }
+  const UploadAllocation alloc = Video::UploadsLocked().Allocate(e.bytes[part], 16);
+  if (!alloc) [[unlikely]] {
+    e.upload[part] = 0;
+    return false;
+  }
+  QueueStreamFill(hs, key, alloc, false, true);
+  if (slot) [[likely]]
+    FillQueuedStream(*slot, key, alloc);
+  ++g_range_draw.fills;
+  e.buffer[part] = alloc.ref.ref;
+  e.offset[part] = u32(alloc.ref.offset);
+  return true;
+}
+// tt_range_objects_verify: a stream's part against its source and its tables.
+[[gnu::cold, gnu::noinline]] void RangeStreamVerify(const RangeObject &e, u32 part, const GuestDevice &device, const DrawCall &call,
+                                                    const ShaderRecord &vs, const u32 *shader_strides, const HostVertexLayout &layout,
+                                                    uint64_t layout_hash, const Geometry &g, u32 stream) {
+  const StreamSource src = GetStreamSource(device, call, vs, shader_strides, stream);
+  const bool one = e.kind[part] == kRangeOne;
+  const u32 first = one ? 0u : g.first_vertex, range = one ? 1u : g.vertex_range;
+  const u32 count = first < src.vertex_count ? std::min(range, src.vertex_count - first) : 0u;
+  const StreamKey key{src.data ? src.data + size_t(first) * src.stride : nullptr, layout_hash, stream, src.stride, count, src.endian};
+  const StreamKey kept{e.guest[part], e.layout_hash, stream, e.stride[part], e.vertices[part], e.endian[part]};
+  bool same = key == kept && !src.held && (src.stride == 0) == one && count, record = true, bytes = true;
+  if (same && e.kind[part] == kRangeCopy) {
+    const auto it = g_stream_cache.find(key);
+    record = it != g_stream_cache.end() && &it->second == e.copies[part] && it->second.copy.buffer == e.buffer[part] &&
+             it->second.copy.offset == e.offset[part] && it->second.bytes == e.bytes[part];
+    // (Bytes that differ and a page written meanwhile: the game's own store of this moment, found at the next kick.)
+    const size_t size = size_t(key.count) * key.stride;
+    bytes = !record || HashGuestStream(key) == it->second.hash || !PagesCleanImpl(key.guest, size, g_flush_serial);
+  } else if (same) {
+    const UploadAllocation *const queued = FindQueuedStream(key);
+    record = queued && queued->ref.ref == e.buffer[part] && queued->ref.offset == e.offset[part] && queued->size == e.bytes[part];
+  }
+  ++g_range_seldom.verified;
+  if (same && record && bytes)
+    return;
+  ++g_range_seldom.differ;
+  static uint32_t logged = 0;
+  if (LogLimited(logged, 32))
+    RGPU_WARN("[renut] tt_range_objects_verify: stream {} differs ({}; key {}, record {}, bytes {}): kept {} vertices of {} at {}, asked {} of {} "
+              "at {} (VS {:016X})", stream, e.kind[part] == kRangeCopy ? "a copy" : "an upload", same, record, bytes, kept.count, kept.stride,
+              static_cast<const void *>(kept.guest), key.count, key.stride, static_cast<const void *>(key.guest), vs.hash);
+}
+// BindStreamsLong for a draw that has its range object: each stream's span as the object has it, else asked.
+[[gnu::noinline]] bool BindRangeObject(RangeObject &e, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+                                       const u32 *shader_strides, const HostVertexLayout &layout, uint64_t layout_hash, const Geometry &g) {
+  plume::RenderCommandList *const cmd = State().command_list;
+  if (e.first_vertex != g.first_vertex || e.vertex_range != g.vertex_range) {  // (other vertices than its parts are of)
+    for (u8 &k : e.kind)
+      k = kRangeAsked;
+    e.first_vertex = g.first_vertex;
+    e.vertex_range = g.vertex_range;
+  }
+  if (const u32 resets = u32(UploadRing::Resets()); e.resets != resets) {
+    e.resets = resets;
+    for (u32 &u : e.upload)
+      u = 0;
+  }
+  const bool held = RangeObjectHeld(e), in_line = OpsInline(cmd);
+  const u32 generation = u32(g_queued_generation), n = e.flags & 0xFFu;
+  for (u32 part = 0; part < n; ++part) {
+    const u32 stream = e.words[part][3] >> 8;
+    const u8 kind = e.kind[part];
+    bool ready = kind == kRangeCopy ? held : kind != kRangeAsked;
+    if (kind > kRangeCopy && e.upload[part] != generation) {
+      const bool make = kind != kRangeCounted;
+      ready = !make || u32(g_flush_serial) - e.since < kRangeChangingKept;
+      if (ready && !RangeUpload(e, part, layout, stream, make)) {
+        if (make) [[unlikely]]
+          return false;
+        ready = false;  // (the first draw of the kick to read it)
+      }
+    }
+    if (!ready) {
+      if (!BindRangeAsked(e, part, cmd, device, call, vs, shader_strides, layout, layout_hash, g, stream))
+        return false;
+      continue;
+    }
+    ++g_range_draw.streams;
+    const u32 stride = kind == kRangeOne ? 0u : layout.streams[stream].host_stride;
+#if defined(PLUME_DEKO3D)
+    if (in_line) [[likely]]
+      BindSpanInline(stream, stride, e.buffer[part], e.offset[part], e.bytes[part]);
+    else
+#endif
+      BindStream(cmd, plume::RenderBufferReference(e.buffer[part], e.offset[part]), e.bytes[part], stride, stream, false);
+    if (RangeObjectsVerifyOn()) [[unlikely]]
+      RangeStreamVerify(e, part, device, call, vs, shader_strides, layout, layout_hash, g, stream);
   }
   return BindZeroStream(cmd, layout);
 }
@@ -14079,6 +15014,36 @@ void CheckBoundFetchEndians(SharedConstants &sc, u32 bound_entries) {
   }
 }
 
+// DescribeBoundFetches' plan of a shader entry and a declaration.
+[[gnu::noinline]] void BoundPlanMake(BoundFetchPlan &plan, const ShaderRecord &vs, const VertexDeclarationRecord &declaration) {
+  const ShaderVertexInput *inputs = g_activeShaderVertexInputs + vs.entry->vertexInputOffset;
+  const u32 count = std::min<u32>(vs.entry->vertexInputCount, kMaxBoundFetches);
+  plan.n = plan.mask = plan.entries = 0;
+  for (u32 i = 0; i < count; ++i) {
+    if (!(inputs[i].flags & kVertexInputBoundFetch))
+      continue;
+    for (const GuestVertexElement &e : declaration.elements) {
+      if (e.Usage != inputs[i].usage || e.UsageIndex != inputs[i].usageIndex)
+        continue;
+      if (u32(e.Stream) < kMaxVertexStreams) {
+        const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(u32(e.Stream));
+        u32 type = BoundDeclType(u32(e.Type)) & 0x3FFFFFu;
+        if (BoundFetchEndianOn() && fetch_index >= 64u && fetch_index - 64u < 32u)
+          type |= (1u << 24) | (1u << 30) | ((fetch_index - 64u) << 25);
+        plan.m[plan.n++] = {u8(i), u8(e.Stream), fetch_index, u32(e.Offset) / 4, type};
+        plan.mask |= 1u << (fetch_index - 64);
+        plan.entries |= 1u << i;
+      }
+      break;
+    }
+  }
+  plan.entry = vs.entry;
+  plan.declaration = &declaration;
+  plan.layout_hash = declaration.layout_hash;
+  plan.elements = declaration.elements.size();
+  plan.gen = g_bound_fetch_gen;
+}
+
 // The vertex inputs the shader reads from its declaration by an index other
 // than the vertex index (vfetchBound): each described from the declaration's
 // element for it. Returns the fetch constants (bit i = index 64 + i) whose
@@ -14094,46 +15059,30 @@ u32 DescribeBoundFetches(const GuestDevice &device, const DrawCall &call, const 
   // bound input against every element at every draw before: 13 % of the function's samples on the elements' walk).
   // The record's own words decide the match, and a dropped record clears it (InvalidateFastDraw*).
   if (StreamSourceMemoOn()) {
+    // (tabletennis-nx (2026-12-29): of each stream only what the words take, its stride and byte order, once for the inputs in a row that share it. It was
+    // the whole source for every input, through the last sources and the buffer's guest header: the same two values.)
     BoundFetchPlan &plan = g_bound_fetch_plan;
-    if (!(plan.valid && plan.entry == vs.entry && plan.declaration == &declaration &&
-          plan.layout_hash == declaration.layout_hash && plan.elements == declaration.elements.size())) {
-      const ShaderVertexInput *inputs = g_activeShaderVertexInputs + vs.entry->vertexInputOffset;
-      const u32 count = std::min<u32>(vs.entry->vertexInputCount, kMaxBoundFetches);
-      plan.n = 0;
-      for (u32 i = 0; i < count; ++i) {
-        if (!(inputs[i].flags & kVertexInputBoundFetch))
-          continue;
-        for (const GuestVertexElement &e : declaration.elements) {
-          if (e.Usage != inputs[i].usage || e.UsageIndex != inputs[i].usageIndex)
-            continue;
-          if (u32(e.Stream) < kMaxVertexStreams)
-            plan.m[plan.n++] = {u8(i), u8(e.Stream), u32(e.Offset) / 4, BoundDeclType(u32(e.Type)) & 0x3FFFFFu};
-          break;
-        }
-      }
-      plan.entry = vs.entry;
-      plan.declaration = &declaration;
-      plan.layout_hash = declaration.layout_hash;
-      plan.elements = declaration.elements.size();
-      plan.valid = true;
-    }
-    u32 mask = 0;
+    if (!(plan.gen == g_bound_fetch_gen && plan.entry == vs.entry && plan.declaration == &declaration &&
+          plan.layout_hash == declaration.layout_hash && plan.elements == declaration.elements.size())) [[unlikely]]
+      BoundPlanMake(plan, vs, declaration);
+    u32 last = UINT32_MAX, stride_words = 0, endian = 0;
     for (u32 k = 0; k < plan.n; ++k) {
       const BoundFetchPlan::Match &m = plan.m[k];
-      const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(m.stream);
-      const StreamSource src = StreamSourceMemo(device, call, vs, shader_strides, m.stream);
+      if (m.stream != last) {
+        last = m.stream;
+        const StreamShape shape = StreamShapeOf(device, call, vs, shader_strides, last);
+        stride_words = shape.stride / 4;
+        endian = (shape.endian & 3u) << 22;
+      }
       u32 *const f = sc.bound_fetch[m.input];
-      f[0] = fetch_index;
+      f[0] = m.fetch_index;
       f[1] = m.offset_words;
-      f[2] = src.stride / 4;
-      f[3] = m.type;
-      if (BoundFetchEndianOn() && fetch_index >= 64u && fetch_index - 64u < 32u)
-        f[3] |= (1u << 24) | ((src.endian & 3u) << 22) | (1u << 30) | ((fetch_index - 64u) << 25);
-      mask |= 1u << (fetch_index - 64);
-      if (entries)
-        *entries |= 1u << m.input;
+      f[2] = stride_words;
+      f[3] = m.type | ((m.type & (1u << 24)) ? endian : 0u);
     }
-    return mask;
+    if (entries)
+      *entries |= plan.entries;
+    return plan.mask;
   }
   const ShaderVertexInput *inputs = g_activeShaderVertexInputs + vs.entry->vertexInputOffset;
   const u32 count = std::min<u32>(vs.entry->vertexInputCount, kMaxBoundFetches);
@@ -14893,33 +15842,42 @@ REXCVAR_DEFINE_BOOL(ssasr_gpu_vfetch_types_hi, true, "SSASR/GPU",
 // The words, for bound fetch entries this draw set (fetch index 64-95; others stay read at run time). Exact: the index
 // (the slot word's place 576 + 4 * index), offset and stride below 256 dwords, the slot's bits 0-1 and the type word,
 // each as the shader reads it from this draw's constants.
+// (bound_words::How; 0: none, as off deko3d. ssasr-nx (2026-11-30): A/B 316, the whole of batch 1 off at once.)
+[[gnu::always_inline]] inline u32 BoundHowOf(int ab_off) {
+  static const u32 on = !IsDeko3DSw() ? 0u  // the deko3d GLSL's passes
+                                      : (REXCVAR_GET(ssasr_gpu_vfetch_index) ? u32(bound_words::kIndex) : 0u) |
+                                            (REXCVAR_GET(ssasr_gpu_vfetch_layout) ? u32(bound_words::kLayout) : 0u) |
+                                            (REXCVAR_GET(ssasr_gpu_vfetch_order) ? u32(bound_words::kOrder) : 0u) |
+                                            (REXCVAR_GET(ssasr_gpu_vfetch_order_select) ? u32(bound_words::kSelect) : 0u) |
+                                            (REXCVAR_GET(ssasr_gpu_vfetch_types_hi) ? u32(bound_words::kTypes) : 0u);
+  if (ab_off == 0) [[likely]]
+    return on;
+  return ab_off == 316   ? 0u
+         : ab_off == 308 ? on & ~u32(bound_words::kIndex)
+         : ab_off == 309 ? on & ~u32(bound_words::kLayout)
+         : ab_off == 310 ? on & ~u32(bound_words::kOrder)
+         : ab_off == 311 ? on & ~u32(bound_words::kTypes)
+         : ab_off == 315 ? on & ~u32(bound_words::kSelect)
+                         : on;
+}
+// tabletennis-nx (2026-12-29): the entries the block has: the draws' own block knows them (the others are zero), any other is looked through.
+[[gnu::always_inline]] inline u32 BoundEntriesOf(const SharedConstants &sc) {
+  return &sc == &g_draw_sc ? g_draw_sc_track.bound_entries : 0xFFFFu;
+}
 [[gnu::noinline]] void BoundSpecWords(const SharedConstants &sc, int ab_off, u32 bound[16], u32 types_hi[12]) {
-  static const bool index_on = REXCVAR_GET(ssasr_gpu_vfetch_index), layout_on = REXCVAR_GET(ssasr_gpu_vfetch_layout),
-                    order_on = REXCVAR_GET(ssasr_gpu_vfetch_order), types_on = REXCVAR_GET(ssasr_gpu_vfetch_types_hi),
-                    select_on = REXCVAR_GET(ssasr_gpu_vfetch_order_select);
-  if (!IsDeko3DSw())  // the deko3d GLSL's passes
-    return;
-  // ssasr-nx (2026-11-30): A/B 316, the whole of batch 1 off at once
-  const bool batch = ab_off != 316;
-  const bool i_on = batch && index_on && ab_off != 308, l_on = batch && layout_on && ab_off != 309,
-             o_on = batch && order_on && ab_off != 310, t_on = batch && types_on && ab_off != 311,
-             s_on = batch && select_on && ab_off != 315;
-  static_assert(kMaxBoundFetches == 16);
-  for (u32 k = 0; k < kMaxBoundFetches; ++k) {
-    const u32 *e = sc.bound_fetch[k];
-    if (e[0] < 64 || e[0] > 95)
-      continue;
-    u32 w = 0;
-    if (i_on)
-      w |= 32u | (e[0] - 64);
-    if (l_on && e[1] < 256 && e[2] < 256)
-      w |= 64u | (e[1] << 8) | (e[2] << 16);
-    if (o_on)
-      w |= 128u | ((sc.vertex_fetch_slots[e[0]] & 3u) << 24) | (s_on ? 1u << 27 : 0u);
-    bound[k] = w;
-    if (k >= 4 && t_on)
-      types_hi[k - 4] = e[3] + 1;
-  }
+  static_assert(kMaxBoundFetches == bound_words::kEntries);
+  if (const u32 how = BoundHowOf(ab_off))
+    bound_words::Words(sc.bound_fetch, sc.vertex_fetch_slots, BoundEntriesOf(sc), how, bound, types_hi);
+}
+// The bound fetches whose types FetchSpecWords gives whatever they are; 0: those of no draw like this one.
+[[gnu::always_inline]] inline u32 TypedFetchesOf(bool per_instance, int ab_off) {
+  if (!banjo::renut_gpu::FetchSpecOn() || ab_off == 83)  // A/B 83 here (69 in vivapinata-nx)
+    return 0;
+  static const bool round_on = REXCVAR_GET(vivapinata_shader_round);
+  if (!per_instance && (!round_on || ab_off == 150 || !IsDeko3DSw()))  // deko3d's GLSL has the types (pass fetchspec); Vulkan's not
+    return 0;
+  static const u32 slots = u32(std::clamp(REXCVAR_GET(renut_fetch_spec_slots), 4, 9));  // port 419
+  return slots;
 }
 // vivapinata-nx (2026-11-12, the shader round; A/B 150): with vivapinata_shader_round the types for every draw whose vertex
 // shader has bound fetches, not only the tessellated ones (DescribeBoundFetches wrote them before both key paths call
@@ -14929,16 +15887,13 @@ FetchSpec FetchSpecWords(const SharedConstants &sc, const ShaderRecord &vs, bool
   FetchSpec s{};
   if (DrawSummaryOf(vs).bound_fetches)  // ssasr-nx (2026-11-30): apart from banjo_gpu_fetch_spec's switches below
     BoundSpecWords(sc, ab_off, s.bound, s.types_hi);
-  if (!banjo::renut_gpu::FetchSpecOn() || ab_off == 83)  // A/B 83 here (69 in vivapinata-nx)
+  const u32 typed = TypedFetchesOf(per_instance, ab_off);
+  if (!typed)
     return s;
-  static const bool round_on = REXCVAR_GET(vivapinata_shader_round);
   if (per_instance)
     s.kind = sc.tessellation[0] + 1;
-  else if (!round_on || ab_off == 150 || !IsDeko3DSw())  // deko3d's GLSL has the types (pass fetchspec); Vulkan's not
-    return s;
   if (DrawSummaryOf(vs).bound_fetches) {
-    static const u32 slots = u32(std::clamp(REXCVAR_GET(renut_fetch_spec_slots), 4, 9));  // port 419
-    for (u32 k = 0; k < slots; ++k)
+    for (u32 k = 0; k < typed; ++k)
       (k < 4 ? s.types[k] : s.types_hi[k - 4]) = sc.bound_fetch[k][3] + 1;  // port 461: 4-8 in types_hi
   }
   return s;
@@ -15404,6 +16359,7 @@ struct alignas(64) SpecKeep {
   u32 plain = 0, clip = 0;  // answers
   u32 used = 0;  // port 1826: g_spec_uses when it was last taken from the table or made in it
   uint16_t made_frame = 0;  // port 1895: ... and the one it was last made in
+  uint16_t bound_entries = 0;  // tt_spec_bound_entries: the block's bound fetch entries 'fetch' was made of
   // (192) The kept words of the 2D fetches are whole, the compares take kSpecTextureBits of them; those of the cube words and
   // the samplers their own bits alone.
   mutable spec_fetch::KeptQuad quads[8];
@@ -15412,6 +16368,12 @@ struct alignas(64) SpecKeep {
   u32 slots[32] = {};
 };
 static_assert(offsetof(SpecKeep, fetches) == 64 && offsetof(SpecKeep, quads) == 192, "SpecKeep: the lines a found answer's test reads");
+// tabletennis-nx (2026-12-29): the A/B half as kept things name it (the spec answers, the pipelines' entries, the state objects' world): 0 for this
+// port's own targets (TtAbOn), which change no answer. With halves of 8 frames all of it was made again at each change, in both.
+[[gnu::always_inline]] inline int AbOfKept() {
+  const int off = banjo::renut_gpu::g_ab_off_plain;
+  return off < 100000 ? off : 0;
+}
 // pgr4-nx (2026-12-07, A/B 491): the keeps, the current one a pointer into them (one keep when renut_spec_keeps is off:
 // the first, as the single g_spec_keep was).
 uint64_t g_spec_answers_seq = 0;  // pgr4-nx (A/B 559): SpecKeep::answers_gen's source
@@ -15441,6 +16403,11 @@ bool SpecCensusOn_slow_() {
 }
 uint64_t g_spec_why[6] = {}, g_spec_pool_dims_only = 0, g_spec_dims_moves = 0, g_spec_dims_last = 0;
 uint64_t g_spec_word_why[26] = {};  // SpecWordsWhy's bits
+constexpr const char *kSpecWordNames[26] = {
+    "texture bits", "3D words", "sampler bits", "fetch byte order", "tessellation", "bound type 0", "bound type 1",
+    "bound type 2", "bound type 3", "bound type 4", "bound type 5", "bound type 6", "bound type 7", "bound type 8",
+    "clip x", "clip y", "clip z", "clip w", "resolution scale", "screen space", "depth remap", "origin x", "origin y",
+    "base index", "bound words", "texel steps"};
 std::string SpecCensusReport() {
   if (!SpecCensusOn())
     return {};
@@ -15451,15 +16418,10 @@ std::string SpecCensusReport() {
                                 g_spec_pool_dims_only, g_spec_dims_moves);
   std::fill(std::begin(g_spec_why), std::end(g_spec_why), 0);
   g_spec_pool_dims_only = g_spec_dims_moves = 0;
-  static constexpr const char *kWord[26] = {
-      "texture bits", "3D words", "sampler bits", "fetch byte order", "tessellation", "bound type 0", "bound type 1",
-      "bound type 2", "bound type 3", "bound type 4", "bound type 5", "bound type 6", "bound type 7", "bound type 8",
-      "clip x", "clip y", "clip z", "clip w", "resolution scale", "screen space", "depth remap", "origin x", "origin y",
-      "base index", "bound words", "texel steps"};
   out += "; words that differed:";
   for (u32 b = 0; b < 26; ++b)
     if (g_spec_word_why[b])
-      out += fmt::format(" {} {},", kWord[b], g_spec_word_why[b]);
+      out += fmt::format(" {} {},", kSpecWordNames[b], g_spec_word_why[b]);
   std::fill(std::begin(g_spec_word_why), std::end(g_spec_word_why), 0);
   return out;
 }
@@ -15601,6 +16563,22 @@ REXCVAR_DEFINE_BOOL(renut_state_clip_volume, true, "Renut",
   static const bool on = REXCVAR_GET(renut_state_clip_volume);
   return on && banjo::renut_gpu::g_ab_off_plain != 1320;
 }
+// tabletennis-nx (2026-12-29): of the base vertex (tessellation[3]) the answers read only whether it is 0 (SasrtSpecWordsOf's [35] bit 0): that is
+// what is compared, not its number, or a mesh at another place of a shared vertex buffer has its answers made again and its state's object refused.
+[[gnu::always_inline]] inline u32 SpecBaseWord(u32 base) {
+  return u32(base != 0);
+}
+// The base vertex put into the block. Its line holds bound fetch words too, so that each new base had the spec answers' scalars and those words
+// gathered and compared again: a base that is as little 0 as the one before leaves the line out of theirs (g_sc_spec_exempt; it is pushed).
+[[gnu::always_inline]] inline void SetBaseVertex(SharedConstants &sc, u32 base) {
+  const u32 was = sc.tessellation[3];
+  if (was == base)
+    return;
+  const u32 line = SharedLinesOf(offsetof(SharedConstants, tessellation) + 12, 4) & ~g_sc_dirty;
+  SetShared(sc, sc.tessellation[3], base);
+  if (SpecBaseWord(was) == SpecBaseWord(base))
+    g_sc_spec_exempt |= line;
+}
 [[gnu::always_inline]] inline void SpecScalarsOf(const SharedConstants &sc, u32 out[kSpecScalars]) {
   out[0] = sc.tessellation[0];
   for (u32 k = 0; k < 9; ++k)  // port 450: every slot FetchSpecWords reads (renut_fetch_spec_slots at most 9)
@@ -15613,7 +16591,7 @@ REXCVAR_DEFINE_BOOL(renut_state_clip_volume, true, "Renut",
   out[15] = sc.screen_space;
   std::memcpy(out + 16, &sc.depth_remap[0], 4);
   std::memcpy(out + 17, sc.pixel_origin, 8);  // ssasr-nx (2026-11-30, ssasr_gpu_pixel_origin_spec)
-  out[19] = sc.tessellation[3];               // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec)
+  out[19] = SpecBaseWord(sc.tessellation[3]);  // ssasr-nx (2026-11-30, ssasr_gpu_base_index_spec)
 }
 // pgr4-nx (2026-12-09, renut_step_inputs_kept, A/B 551): the texel step words made again only when their inputs moved.
 // A kept spec answer whose texture lines were written made the step words again to compare them with its own
@@ -15743,6 +16721,7 @@ inline bool SpecShortCompareOn() {
   }
   SpecScalarsOf(sc, k.scalars);
   k.scalars_no = 0;  // port 1878
+  k.bound_entries = uint16_t(BoundEntriesOf(sc));
   k.step_use = (k.words.w[35] & 12u) && k.ps_entry;
   k.step_fetches = k.ps_entry ? k.ps_entry->textureFetchMask & 0xFFFFu : 0u;
   k.step_bits = SpecShortCompareOn() ? k.words.w[35] >> 16 : ~0u;  // port 1878
@@ -15782,7 +16761,7 @@ rex::MadeAtStart<TexelStepMemo> g_texel_step_memo[256];
   return false;
 #endif
 }
-void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {
+[[gnu::noinline]] void SsasrTexelStepWordsAny(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {
   u32 heights;
   std::memcpy(&heights, &sc.pad_1352[1], 4);  // the internal heights word (InternalHeightsWord)
   // pgr4-nx (2026-12-08, A/B 503): at scale code 0 the answer is the slot's sizes' test alone, kept with them.
@@ -15806,6 +16785,32 @@ void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) 
     out1 |= (word3d == none ? none_known : u32(known(word3d))) << r;
   }
   out[0] = out0, out[1] = out1 & g_known3d_mask;
+}
+// tabletennis-nx (2026-12-29): the usual words, every one at scale code 0 and no volume texture among them, in one loop without a call: a bit
+// of the sizes' table each, and the null texture's for all of the 3D ones. Any other goes the way above, whose answers these are.
+void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {
+#if defined(PLUME_DEKO3D)
+  constexpr u32 kNone = kDefaultTextureWords[1];
+  static_assert(((kNone >> 26) & 7u) == 0);
+  const u32 fetches = ps_fetches & 0xFFFFu;
+  if (g_slot_sizes_ok.count && DrawSmallKeepsOn() && banjo::renut_gpu::g_ab_off_plain != 503) [[likely]] {
+    const uint64_t *const ok = g_slot_sizes_ok.ok;
+    const u32 count = g_slot_sizes_ok.count;
+    const auto fits = [&](u32 slot) { return slot < count ? u32(ok[slot / 64] >> (slot % 64)) & 1u : 0u; };
+    u32 other = 0, sizes = 0;
+    for (u32 bits = fetches; bits; bits &= bits - 1) {
+      const u32 r = u32(std::countr_zero(bits)), word = sc.texture_indices[0][r];
+      other |= (word & 7u << 26) | (sc.texture_indices[1][r] ^ kNone);
+      sizes |= fits(word & 0xFFFFFu) << r;
+    }
+    if (!other) [[likely]] {
+      out[0] = sizes;
+      out[1] = fits(kNone & 0xFFFFFu) ? fetches & g_known3d_mask : 0u;
+      return;
+    }
+  }
+#endif
+  SsasrTexelStepWordsAny(sc, ps_fetches, out);
 }
 // pgr4-nx (2026-12-07, renut_spec_census, diagnostics): which of the words SpecInputsSame compares differ, as a mask:
 // bit 0 the texture words' bits, 1 the 3D words, 2 the sampler bits, 3 the memory fetches' byte order, 4 + j scalar j
@@ -15877,16 +16882,49 @@ void SpecScalarsNumbersForget();  // every keep's number (below, with the keeps'
     k.scalars_no = g_shared_marks.scalars_no;
   return d;
 }
+// tabletennis-nx (2026-12-29): whether the keep's bound fetch words are the block's. FetchSpecWords gives the entries 4-8 a type word of 1 where the
+// draw has none (renut_fetch_spec_slots), and the words made here to compare had 0: the answers of a vertex shader with bound fetches never
+// stood. Table Tennis's players and rooms are drawn by such shaders: their answers were made again and their states' objects refused at every
+// draw (30,000 a 10 s). Now one rule makes and compares (bound_words.h), over the entries the draw has. (Entries 0-8's types are scalars too.)
+REXCVAR_DEFINE_BOOL(tt_spec_bound_entries, true, "Tabletennis",
+                    "Renut's renderer: the kept spec answers of a vertex shader with bound fetches are compared by the rule that made them, so they "
+                    "stand. The same answers (banjo_renut_fast_draw_verify compares). false: made again at nearly every such draw, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool SpecBoundSame(const SpecKeep &k, const SharedConstants &sc) {
+  static constinit std::atomic<int8_t> slot{0};
+  if (::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_spec_bound_entries)); }) && banjo::renut_gpu::TtAbOn(100209)) [[likely]]
+    return bound_words::Same(sc.bound_fetch, sc.vertex_fetch_slots, BoundEntriesOf(sc), k.bound_entries, BoundHowOf(k.ab),
+                             TypedFetchesOf(k.per_instance, k.ab), k.fetch.bound, k.fetch.types_hi);
+  u32 bound[16] = {}, types_hi[12] = {};
+  BoundSpecWords(sc, k.ab, bound, types_hi);
+  return SameBytes<sizeof(bound)>(bound, k.fetch.bound) && SameBytes<sizeof(types_hi)>(types_hi, k.fetch.types_hi);
+}
+// tabletennis-nx (2026-12-29): a 3D word was compared whole, its slot's number too, so that a state drawn with one volume or stacked texture after
+// another had its answers made again each time. They read of it the flags (bits 20-31), whether it is the null texture's, and its slot's sizes
+// (SpecSizeWords), not the number.
+REXCVAR_DEFINE_BOOL(tt_spec_3d_slots, true, "Tabletennis",
+                    "Renut's renderer: the kept spec answers stand when a volume or stacked texture is another one, with the same flags and the same "
+                    "answers from its size. The same answers (banjo_renut_fast_draw_verify compares). false: made again, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline bool Spec3dSlotsOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_spec_3d_slots)); }) && banjo::renut_gpu::TtAbOn(100212);
+}
+// 'a' and 'b' are the same, or name two textures with the same flags.
+[[gnu::always_inline]] inline bool Spec3dAlike(u32 a, u32 b) {
+  return a == b || ((a ^ b) >> 20 == 0 && a != kDefaultTextureWords[1] && b != kDefaultTextureWords[1]);
+}
+bool Spec3dSlotsHold(const SpecKeep &k, const SharedConstants &sc);  // (below SpecSizesStand)
 // ('sc': the draws' block, whose marks say what was written. Whoever takes g_spec_lines_seen's lines away has compared a keep with them
 // here before, so that the scalars' number is of now, or says it to scalars_seen: FastDrawLocked, where it makes the answers.)
 [[gnu::noinline]] u32 SpecInputsCompare(const SpecKeep &k, const SharedConstants &sc, u32 lines) {
   // pgr4-nx (A/B 498): 'lines', the lines written since the answers were last found to hold (all: every group).
-  u32 d = 0;
+  u32 d = 0, textures = 0;
   const bool texture_lines = (lines & kSpecTextureLines) != 0, slot_lines = (lines & kSpecSlotLines) != 0;
   u32 moved = ~0u;  // (port 1609) the step words' 2D words
   if (texture_lines)  // (port 1420: four fetch constants at a time; spec_fetch_words.h)
-    d = spec_fetch::Differ({sc.texture_indices[0], sc.texture_indices[1], sc.texture_indices[2], sc.sampler_indices}, k.quads, k.fetches,
-                           kSpecTextureBits, kSpecSamplerBits, k.step_fetches, moved);
+    textures = spec_fetch::Differ({sc.texture_indices[0], sc.texture_indices[1], sc.texture_indices[2], sc.sampler_indices}, k.quads, k.fetches,
+                                  kSpecTextureBits, kSpecSamplerBits, k.step_fetches, moved);
   for (u32 bits = slot_lines ? k.memory_fetches : 0u; bits; bits &= bits - 1) {
     const u32 i = u32(std::countr_zero(bits));
     d |= (sc.vertex_fetch_slots[64 + i] & 3u) ^ k.slots[i];
@@ -15897,18 +16935,14 @@ void SpecScalarsNumbersForget();  // every keep's number (below, with the keeps'
     if (moved || k.scalars_no != m.scalars_no || banjo::renut_gpu::g_ab_off_plain == 1286) [[unlikely]]
       d |= SpecScalarsDiffer(k, sc, moved);
   }
-  if (d != 0)
+  if (d != 0 || (textures != 0 && !Spec3dSlotsHold(k, sc)))
     return kSpecDiffer;
   // (Port 1420: and when the heights word's line was: the step words read it at the scale codes 4 and 6. The next draw with
   // another texture used to bring them here; its line now stays out when only the slot changed.)
   if ((lines & (kSpecTextureLines | kSpecHeightsLine)) && k.step_use && !StepWordsHold(k, sc, moved == 0))  // pgr4-nx (A/B 551)
     return kSpecDiffer;
-  if (k.bound_fetches && (lines & (kSpecBoundLines | kSpecSlotLines))) {
-    u32 bound[16] = {}, types_hi[12] = {};
-    BoundSpecWords(sc, k.ab, bound, types_hi);
-    if (!SameBytes<sizeof(bound)>(bound, k.fetch.bound) || !SameBytes<sizeof(types_hi)>(types_hi, k.fetch.types_hi))
-      return kSpecBoundOnly;
-  }
+  if (k.bound_fetches && (lines & (kSpecBoundLines | kSpecSlotLines)) && !SpecBoundSame(k, sc))
+    return kSpecBoundOnly;
   return kSpecSame;
 }
 // Every word the kept answers read is the block's. (Port 1420: SpecInputsCompare with every line; it was a second copy of it.)
@@ -15934,7 +16968,7 @@ u32 SpecWordsWhy(const SpecKeep &k, const SharedConstants &sc) {
     const spec_fetch::KeptQuad &q = k.quads[r / 4];
     if (((sc.texture_indices[0][r] ^ q.tex2d[r % 4]) | (sc.texture_indices[2][r] ^ q.cube[r % 4])) & kSpecTextureBits)
       why |= 1u;
-    if (sc.texture_indices[1][r] != q.tex3d[r % 4])
+    if (Spec3dSlotsOn() ? !Spec3dAlike(sc.texture_indices[1][r], q.tex3d[r % 4]) : sc.texture_indices[1][r] != q.tex3d[r % 4])
       why |= 2u;
     if ((sc.sampler_indices[r] & kSpecSamplerBits) != q.samplers[r % 4])
       why |= 4u;
@@ -15949,12 +16983,8 @@ u32 SpecWordsWhy(const SpecKeep &k, const SharedConstants &sc) {
   for (u32 j = 0; j < kSpecScalars; ++j)
     if (now[j] != k.scalars[j])
       why |= 16u << j;
-  if (k.bound_fetches) {
-    u32 bound[16] = {}, types_hi[12] = {};
-    BoundSpecWords(sc, k.ab, bound, types_hi);
-    if (!SameBytes<sizeof(bound)>(bound, k.fetch.bound) || !SameBytes<sizeof(types_hi)>(types_hi, k.fetch.types_hi))
-      why |= 1u << 24;
-  }
+  if (k.bound_fetches && !SpecBoundSame(k, sc))
+    why |= 1u << 24;
   if ((k.words.w[35] & 12u) && k.ps_entry) {
     u32 known[2];
     SsasrTexelStepWords(sc, k.ps_entry->textureFetchMask, known);
@@ -18537,11 +19567,32 @@ REXCVAR_DEFINE_BOOL(renut_readable_memo_chunks, true, "Renut",
                     "so a decommit, release or protect in another chunk keeps the answer (needs sasrt_rt2_readable_memo). "
                     "The same answers. false: the process's generation, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tabletennis-nx (2026-12-29): the answers kept in front of all that, by the host address: 64 blocks of 64 KB, asked whole where the block is
+// readable (a third of the ranges were asked of the heap, page by page under its lock: two of one block put each other out), and kept while no
+// page of the process has lost read access (g_page_access_generation, the first rule above: whoever takes access raises it).
+REXCVAR_DEFINE_BOOL(tt_readable_blocks, true, "Tabletennis",
+                    "Renut's renderer: whether guest bytes are readable is asked of the heap by whole blocks of 64 KB where they are, and the last "
+                    "answers are looked at first. The same answers. false: each range by itself, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+static readable_blocks::Kept g_readable_blocks;
+static bool GuestBytesReadableAsk(const u8 *p, size_t len, bool memo, bool blocks, uint64_t process);
 static bool GuestBytesReadable(const u8 *p, size_t len, bool memo = true) {
   if (!p || !len)
     return true;
 #if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && defined(__aarch64__))
   return true;  // heaps with host offsets there: a guest pointer is not a plain sum
+#else
+  const uint64_t process = rex::memory::g_page_access_generation.load(std::memory_order_acquire);
+  const bool half = banjo::renut_gpu::TtAbOn(100311);
+  if (memo && half && g_readable_blocks.Has(reinterpret_cast<uintptr_t>(p), len, process)) [[likely]]
+    return true;
+  static const bool on = REXCVAR_GET(tt_readable_blocks);
+  return GuestBytesReadableAsk(p, len, memo, memo && on && half, process);
+#endif
+}
+[[gnu::noinline]] static bool GuestBytesReadableAsk(const u8 *p, size_t len, bool memo, bool blocks, uint64_t process) {
+#if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && defined(__aarch64__))
+  return true;
 #else
   rex::memory::Memory *memory = REX_KERNEL_MEMORY();
   const u8 *pbase = detail::GuestPhysicalBase();
@@ -18570,6 +19621,20 @@ static bool GuestBytesReadable(const u8 *p, size_t len, bool memo = true) {
   }
   if (!heap || address + len - 1 > 0xFFFFFFFFull)
     return false;
+  const auto keep = [&](uint32_t before, uint32_t behind) {
+    if (blocks)
+      g_readable_blocks.Keep(reinterpret_cast<uintptr_t>(p), len, before, behind, process);
+  };
+  if (blocks) {
+    const bool physical = p >= pbase && uint64_t(p - pbase) < 0x20000000ull;
+    const auto around = readable_blocks::AroundOf(uint64_t(p - (physical ? pbase : vbase)), address, len);
+    if (uint32_t(heap->QueryRangeAccess(uint32_t(address - around.before), uint32_t(address + len - 1 + around.behind))) &
+        uint32_t(rex::memory::PageAccess::kReadOnly)) {
+      sasrt::gpu_round::Count(sasrt::gpu_round::kRt2ReadableMemo, 1, 1);
+      keep(around.before, around.behind);
+      return true;
+    }
+  }
   // sasrt-nx (2026-11-20, sasrt_rt2_readable_memo; the second render-thread round's #29): ranges found readable, 64 of
   // them by their first 64 KB, kept while no page anywhere has lost read access since (g_page_access_generation: each
   // query takes the heap's recursive mutex, which the game's allocations hold too, and walks the page table). Two
@@ -18596,6 +19661,7 @@ static bool GuestBytesReadable(const u8 *p, size_t len, bool memo = true) {
   ReadableMemo &m = kept[(lo >> 16) & 63u];
   if (memo_on && m.heap == heap && m.kind == kind && m.generation == generation && m.lo <= lo && hi <= m.hi) {
     sasrt::gpu_round::Count(sasrt::gpu_round::kRt2ReadableMemo);
+    keep(0, 0);
     return true;
   }
   const bool readable = uint32_t(heap->QueryRangeAccess(lo, hi)) & uint32_t(rex::memory::PageAccess::kReadOnly);
@@ -18608,6 +19674,7 @@ static bool GuestBytesReadable(const u8 *p, size_t len, bool memo = true) {
     } else {
       m = {heap, lo, hi, generation, kind};
     }
+    keep(0, 0);
   }
   return readable;
 #endif
@@ -19264,7 +20331,7 @@ static void FlushVertexFillsWithWork() {
           continue;  // (not tracked, as below)
         if (f.cacheable)
           TrackConvertedStream(f);
-        else if (redeem && f.stride)
+        else if (redeem && f.stride && !f.no_entry)
           RedeemQuietStream(f);
       }
       // (#139: copied in one allocation, not swapped: the swap left the render thread's vector without room at every kick.)
@@ -20293,6 +21360,7 @@ struct FastState {
   u8 steady_restate = 0;            // port 1801: whether a draw behind the kept one may take its state's object (kRestateAsk: not asked yet)
   bool steady_timed = false;        // the GPU profile times this list
   bool steady_up = false;           // port 1608: the kept draw had vertices of its own
+  bool steady_fetch = false;        // tt_steady_fetch: the vertex shader reads a buffer by address (FetchSectionLocked at each draw)
   bool declaration_from_va = false;  // the device's declaration (not the shader's own), kept while kFieldDecl is not set
   // Round 4 (stages 1-2's ARM pass): whether the kept shaders are ones the fast path draws (no exports, composite,
   // skin-once or fur), checked when they change.
@@ -20345,6 +21413,8 @@ struct FastState {
   // banjo-nx (2026-10-27, banjo_renut_fetch_cache): the kept data was the fetch cache's pool (proven for the kick: kept
   // for the same kick whatever the upload chunk is now).
   bool fetch_kept_pool = false;
+  fetch_words::Kept fetch_kept_words;  // tt_fetch_words_kept: the words the kept data was made of
+  uint64_t fetch_kept_data = 0;        // ... and its address, for that key's verify
   // pgr4-nx (2026-12-09): the arrays last (~3.4 KB), so the fields above, most of them read at every draw, are
   // contiguous (they were three groups split by these).
   // pgr4-nx (2026-12-07, renut_texture_slot_chunks, A/B 483): the device bytes of the slots the last fill sampled
@@ -20932,6 +22002,7 @@ inline int FastMiss(u32 why) {
 // shader (kCaseHooked) now, and what follows such a draw. Render thread.
 static bool HookedFastLocked(const ShaderRecord &ps);
 static void HookedDrawnLocked(const ShaderRecord &ps, const Targets &targets);
+static bool AnotherStripLocked(const u8 *device_state);
 #if defined(PLUME_DEKO3D)
 namespace {
 void StateObjectNoteLocked();  // port 1897 (render/state_objects.inl)
@@ -21033,7 +22104,7 @@ void InvalidateFastDrawLocked(bool keep_pipelines) {
   ++g_packet_epoch;  // banjo-nx (2026-10-28, host packets)
   for (LastStreamSource &l : g_last_stream_sources)  // banjo-nx (2026-10-27): they name the shader record
     l.valid = false;
-  g_bound_fetch_plan.valid = false;  // pgr4-nx (A/B 252)
+  ++g_bound_fetch_gen;  // pgr4-nx (A/B 252)
 }
 bool LastDrawShadersLocked(const ShaderRecord *&vs, const ShaderRecord *&ps) {  // (port 1603)
   const FastState &f = g_fast_single;
@@ -21054,7 +22125,7 @@ void InvalidateFastDrawForRecordLocked(const void *record) {
     Fast().valid = false;
   for (LastStreamSource &l : g_last_stream_sources)
     l.valid = false;
-  g_bound_fetch_plan.valid = false;  // pgr4-nx (A/B 252)
+  ++g_bound_fetch_gen;  // pgr4-nx (A/B 252)
   ++g_fast_record_drops;
   ++g_packet_epoch;  // banjo-nx (2026-10-28, host packets): a packet may name the record (a few a 10 s in the city)
 }
@@ -21399,13 +22470,13 @@ uint64_t g_tex_slots_kept = 0, g_tex_slots_kept_draws = 0, g_tex_slots_kept_diff
 // After a fill of the fast path: the sampled slots' device bytes, for the next draws' compare (A/B 483). Slots 24-25's
 // fetch chunk holds the vertex fetch constants and slots 0-1's texture words share theirs with the stream words, so a
 // changed chunk is then asked byte by byte.
-inline void KeepTextureBytes(FastState &f, const u8 *device_state, u32 texture_mask) {
-  const u32 mask = texture_mask & ((1u << d3d::kTextureFetchSlots) - 1u);
-  for (u32 bits = mask; bits; bits &= bits - 1) {
-    const u32 r = u32(std::countr_zero(bits));
-    std::memcpy(f.tex_fetch_bytes[r], device_state + kTextureFetchDeviceOffset + 24 * r, 24);
-    std::memcpy(&f.tex_word_bytes[r], device_state + d3d::kDeviceOffsetTextures + 4 * r, 4);
-  }
+// tabletennis-nx (2026-12-29): a fill keeps the bytes of the slots it filled, where it reads them (RefillTexturesLocked); the kept slots' are the
+// same by the compare that kept them. The rest is this.
+[[gnu::always_inline]] inline void KeepSlotBytes(FastState &f, const u8 *device_state, u32 r) {
+  std::memcpy(f.tex_fetch_bytes[r], device_state + kTextureFetchDeviceOffset + 24 * r, 24);
+  std::memcpy(&f.tex_word_bytes[r], device_state + d3d::kDeviceOffsetTextures + 4 * r, 4);
+}
+[[gnu::always_inline]] inline void KeepTextureBytes(FastState &f, u32 mask) {
   f.tex_bytes_mask = mask;
   f.tex_3d_mask = g_fetch_3d_mask & mask;  // port 1803
   f.tex_cube_mask = g_draw_cube_mask & mask;
@@ -21689,7 +22760,6 @@ enum FdlBit : u32 {
   kFwNoTexturesSkip,        // not A/B 31's off half
   kFwTexSlotsKept,          // TexSlotsKeptOn, not A/B 492's off half
   kFwSpecLinesNarrow,       // SpecLinesNarrowOn
-  kFwLinesAtSection,        // DrawRound3KeepsOn, not A/B 561's off half
   kFwFetchNone,             // FetchNoneKeptOn
   kFwFetchSame,             // FetchSameKeptOn, not A/B 36's off half
   kFwFetchKept,             // not A/B 36's off half
@@ -21772,7 +22842,6 @@ constexpr uint64_t FwBit(FdlBit b) { return uint64_t(1) << b; }
   bit(kFwNoTexturesSkip, ab != 31);
   bit(kFwTexSlotsKept, TexSlotsKeptOn() && ab != 492);
   bit(kFwSpecLinesNarrow, SpecLinesNarrowOn());
-  bit(kFwLinesAtSection, ab != 561 && round3);
   bit(kFwFetchNone, FetchNoneKeptOn());
   bit(kFwFetchSame, FetchSameKeptOn() && ab != 36);
   bit(kFwFetchKept, ab != 36);
@@ -21849,6 +22918,7 @@ enum FdlTailBit : u32 {
   kFtStatePasses,      // renut_state_passes, with the one above (port 1892; not A/B 1296's off half)
   kFtStatePassShaders, // renut_state_pass_shaders, with the two above (port 1896; not A/B 1294's off half)
   kFtStateBeforeHook,  // renut_state_before_hook, with renut_state_passes (port 1897; not A/B 1294's off half)
+  kFtSteadyFetch,      // tt_steady_fetch, with renut_steady_draw
   kFtViewportNumber,   // renut_viewport_number_again (port 1893; not A/B 1297's off half)
   kFtNotesQuick,       // not A/B 1250's off half (port 1742)
   kFtPipelineAsks,     // A/B 1251's off half (port 1743)
@@ -21870,7 +22940,7 @@ constexpr uint64_t kFwUsualOn =
     FwBit(kFwMade) | FwBit(kFwOn) | FwBit(kFwPointFast) | FwBit(kFwTargetWords) | FwBit(kFwIbPrefetch) | FwBit(kFwShaderPrefetch) |
     FwBit(kFwBaseDraw) | FwBit(kFwKeptUnhanded) | FwBit(kFwFetch3DKept) | FwBit(kFwTexSlotChunks) | FwBit(kFwPushConstants) |
     FwBit(kFwClipPlaneKept) | FwBit(kFwNoTexturesSkip) | FwBit(kFwTexSlotsKept) | FwBit(kFwSpecLinesNarrow) |
-    FwBit(kFwLinesAtSection) | FwBit(kFwFetchNone) | FwBit(kFwFetchSame) | FwBit(kFwFetchKept) | FwBit(kFwMemexportKept) |
+    FwBit(kFwFetchNone) | FwBit(kFwFetchSame) | FwBit(kFwFetchKept) | FwBit(kFwMemexportKept) |
     FwBit(kFwRsKeyWords) | FwBit(kFwSpecWrittenTargets) | FwBit(kFwSpecKeep) | FwBit(kFwSpecHeld) | FwBit(kFwSpecBoundOnly) |
     FwBit(kFwSpecTable) | FwBit(kFwKeySpecByKeep) | FwBit(kFwKeySpecKept) | FwBit(kFwSpecStamp) | FwBit(kFwViewportSkip) |
     FwBit(kFwDepthBiasKept) | FwBit(kFwVsTextureKept) | FwBit(kFwWholeIndexPlace) | FwBit(kFwPipelineTwoWay);
@@ -21982,6 +23052,18 @@ bool SteadyUpWanted() {
   static const bool on = REXCVAR_GET(renut_steady_up);
   return on && banjo::renut_gpu::g_ab_off_plain != 1106;
 }
+// tabletennis-nx (2026-12-29): half of a match's draws (188,000 of 382,000 in 10 s) are of vertex shaders that read a buffer by address: a
+// character's bones. None of them was steady, no state object was made of one, and none was taken behind one, so all of them and the draws
+// behind them asked FastDrawLocked for everything. What they have more than others is FetchSectionLocked's: made here too.
+REXCVAR_DEFINE_BOOL(tt_steady_fetch, true, "Tabletennis",
+                    "Renut's renderer: draws whose vertex shader reads a buffer by address (skinned characters) take the steady draws' and the "
+                    "state objects' short way too. The same commands (banjo_renut_fast_draw_verify compares). false: all of them through "
+                    "the fast path's whole list of tests")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SteadyFetchWanted() {
+  static const bool on = REXCVAR_GET(tt_steady_fetch);
+  return on && banjo::renut_gpu::TtAbOn(100203);  // (asked for the switch word alone, which each half makes again)
+}
 // What looks at every draw, or stands between the kept answers and the draw: with any of it on no draw is steady.
 bool SteadyDrawWanted(uint64_t fw) {
   static const bool on = REXCVAR_GET(renut_steady_draw);
@@ -22045,6 +23127,7 @@ bool SteadyDrawWanted(uint64_t fw) {
   bit(kFtUsual, FdlUsual(fw ? fw : FdlWordMake(), w));
   // Port 1801: with the usual switches (or those and the verify), and all a steady draw with other textures needs.
   constexpr uint64_t kObjectNeeds = FtBit(kFtSteady) | FtBit(kFtSteadyTextures) | FtBit(kFtSharedQuick);
+  bit(kFtSteadyFetch, SteadyFetchWanted() && (w & kObjectNeeds) == kObjectNeeds && FdlUsual((fw ? fw : FdlWordMake()) & ~FwBit(kFwVerify), w));
   bit(kFtStateObjects, StateObjectsWanted() && !frame_objects::g_ahead && (w & kObjectNeeds) == kObjectNeeds &&
                            FdlUsual((fw ? fw : FdlWordMake()) & ~FwBit(kFwVerify), w));
   bit(kFtStatePasses, Ft(w, kFtStateObjects) && StatePassesWanted());
@@ -22224,21 +23307,47 @@ REXCVAR_DEFINE_BOOL(renut_spec_sizes_kept, true, "Renut",
                     "with ones made anew). false: made anew, and the draws' state objects with them, as before. In-run A/B 1285")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 u32 g_spec_sizes_kept = 0;  // the 10 s line's
+u32 g_spec_3d_slots = 0;    // ... tt_spec_3d_slots: answers that stood with another volume or stacked texture
 // (Asked only when a size has moved.)
 inline bool SpecSizesKeptOn() {
   static constinit std::atomic<int8_t> slot{0};
   return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(renut_spec_sizes_kept)); }) && banjo::renut_gpu::g_ab_off_plain != 1285;
 }
-// 'k' was made for this draw but for the sizes: whether it stands with those of now, for the block's words as they are ('sc'). Then it is of now.
-[[gnu::noinline]] bool SpecSizesStand(SpecKeep &k, const SharedConstants &sc) {
-  if (!SpecSizesKeptOn())
-    return false;
+// tabletennis-nx (2026-12-29): what they read of the sizes, a function of its own.
+[[gnu::noinline]] static bool SpecSizesSame(const SpecKeep &k, const SharedConstants &sc) {
   SasrtSpecWords now{};
   if (const uint64_t sw = SpecSwitches(); k.ps_entry && (sw & kSsDeko3D))
     SpecSizeWords(now, sc, *k.ps_entry, sw);
   for (const SpecSizeWord &w : kSpecSizeWords)
     if ((now.w[w.at] ^ k.words.w[w.at]) & (w.at == 7 ? w.bits & g_known3d_mask << spec_word7::kKnown3dShift : w.bits))  // port 2005
       return false;
+  return true;
+}
+// tt_spec_3d_slots, asked where a texture's word is not the kept one ('k' made for this draw but for the words): whether each such word is a 3D
+// one that names another texture with the same flags, and what is read of the sizes is as it was. Then the keep has the words of now.
+[[gnu::noinline]] bool Spec3dSlotsHold(const SpecKeep &k, const SharedConstants &sc) {
+  if (!Spec3dSlotsOn())
+    return false;
+  for (u32 bits = k.fetches; bits; bits &= bits - 1) {
+    const u32 r = u32(std::countr_zero(bits)), i = r % 4;
+    const spec_fetch::KeptQuad &q = k.quads[r / 4];
+    if (((((sc.texture_indices[0][r] ^ q.tex2d[i]) | (sc.texture_indices[2][r] ^ q.cube[i])) & kSpecTextureBits) |
+         ((sc.sampler_indices[r] ^ q.samplers[i]) & kSpecSamplerBits)) != 0 || !Spec3dAlike(sc.texture_indices[1][r], q.tex3d[i]))
+      return false;
+  }
+  if (!SpecSizesSame(k, sc))
+    return false;
+  for (u32 bits = k.fetches; bits; bits &= bits - 1) {
+    const u32 r = u32(std::countr_zero(bits));
+    k.quads[r / 4].tex3d[r % 4] = sc.texture_indices[1][r];
+  }
+  ++g_spec_3d_slots;
+  return true;
+}
+// 'k' was made for this draw but for the sizes: whether it stands with those of now, for the block's words as they are ('sc'). Then it is of now.
+[[gnu::noinline]] bool SpecSizesStand(SpecKeep &k, const SharedConstants &sc) {
+  if (!SpecSizesKeptOn() || !SpecSizesSame(k, sc))
+    return false;
   if (SpecInputsCompare(k, sc, ~0u) != kSpecSame)
     return false;
   StepInputsKeep(k, sc);  // (the words the step words are of: ones noted before may name a slot of another size now)
@@ -22534,10 +23643,17 @@ void FastKeyMake(PipelineKey &key, const FastKeyAsk &a) {
   PipelineKey key;
   FastKeyMake(key, a);
   plume::RenderPipeline *made = GetPipelineLocked(key, {a.host_vs, a.host_ps, &a.declaration->layout});
-  if (std::memcmp(&key, f.kp, sizeof(key)) == 0 && made == f.pipeline)
+  const bool same_key = std::memcmp(&key, f.kp, sizeof(key)) == 0;
+  if (same_key && made == f.pipeline)
     return;
-  static uint32_t logged = 0;
-  if (logged++ < 32) {
+  static uint32_t logged = 0, swapped = 0;
+  // tabletennis-nx (2026-12-29): the draw had the stand-in of a pipeline being built, and a worker built one between its look and this one (its own
+  // first look queues the job). That is no kept answer gone wrong: under this key a stand-in answers only in the epoch the draw began in ('fresh').
+  if (same_key && !f.pipeline_settled && PrebuildEpochLocked() != a.prebuild_epoch) {
+    if (swapped++ < 8)
+      RGPU_INFO("banjo_renut_fast_draw_verify: a pipeline was built between a draw's look and the check, the draw had its stand-in (VS {:016X}, PS {:016X}; #{})",
+                a.vs->hash, a.ps ? a.ps->hash : 0ull, swapped);
+  } else if (logged++ < 32) {
     // Port 434 (2026-11-30; Theft4-NX's U18 MAX): where the keys differ (the first byte; the reserved word: the
     // targets' gamma and bias bits, the clip bit), 32 lines instead of 8.
     const auto *x = reinterpret_cast<const uint8_t *>(&key), *y = reinterpret_cast<const uint8_t *>(f.kp);
@@ -22926,12 +24042,15 @@ template <bool kUsual>
     // word, KeepTextureBytes), the same header, no texture binding, frame, epoch or depth epoch moved since, no depth
     // source, hand-over or stacked 3D sampling. The console's Tokyo race changed texture inputs at 28 % of its draws, a
     // fill of every sampled slot at ~1 us a slot; three quarters of the slots were their last answer.
-    u32 keep_mask = 0;
+    // tabletennis-nx (2026-12-29): one pass over the kept slots and one over the filled ones (five over all of them before); a kept slot's address,
+    // header and bytes are in 'f' already. (Slots through a depth resolve or a hand-over kept too, a fifth of the fills had one: no gain, A/B 100105.)
+    const u32 slots = texture_mask & ((1u << d3d::kTextureFetchSlots) - 1u);
+    u32 keep_mask = 0, float_sampled = 0, words_viewed = 0;
     if (f.textures_valid && f.tex_bytes_valid && !tex_objects && Fw(fw, kFwTexSlotsKept) &&
         f.texture_frame == TextureFrameLocked() && f.texture_epoch == g_texture_epoch &&
         f.depth_epoch == g_depth_epoch && f.texture_bind_gen == g_texture_bind_gen) {
-      const u32 candidates = texture_mask & f.tex_bytes_mask & ~SlotsOfAnotherKind(f) & ((1u << d3d::kTextureFetchSlots) - 1u) & same_bytes;
-      for (u32 bits = candidates; bits; bits &= bits - 1) {
+      const bool layouts_moved = f.layout_epoch != g_layout_epoch;
+      for (u32 bits = slots & f.tex_bytes_mask & ~SlotsOfAnotherKind(f) & same_bytes; bits; bits &= bits - 1) {
         const u32 r = u32(std::countr_zero(bits));
         const BindEffects &fx = f.fx[r];
         if (fx.depth_source || fx.handover_surface || fx.handover_image)
@@ -22942,26 +24061,29 @@ template <bool kUsual>
         if (!header || !SameBytes<24>(f.texture_header[r], &header->Format))
           continue;
         keep_mask |= 1u << r;
+        // Its transitions when a layout changed since they last held (as the slot's last answer does), and its counts.
+        if (layouts_moved)
+          for (HostTexture *tex : fx.transition)
+            if (tex && tex->layout != plume::RenderTextureLayout::SHADER_READ)
+              TransitionTextureLocked(tex, plume::RenderTextureLayout::SHADER_READ);
+        f.texture_obj[r] = nullptr;
+        if (fx.float_sampled) {
+          banjo::renut_gpu::CountDepthFloatSampled();
+          ++float_sampled;
+        }
+        if (fx.words_viewed) {
+          banjo::renut_gpu::CountDepthWords(true);
+          ++words_viewed;
+        }
       }
       if (keep_mask) {
-        // Their transitions when a layout changed since they last held (as the slot's last answer does), and counts.
-        for (u32 bits = keep_mask; bits; bits &= bits - 1) {
-          const BindEffects &fx = f.fx[std::countr_zero(bits)];
-          if (f.layout_epoch != g_layout_epoch)
-            for (HostTexture *tex : fx.transition)
-              if (tex && tex->layout != plume::RenderTextureLayout::SHADER_READ)
-                TransitionTextureLocked(tex, plume::RenderTextureLayout::SHADER_READ);
-          if (fx.float_sampled)
-            banjo::renut_gpu::CountDepthFloatSampled();
-          if (fx.words_viewed)
-            banjo::renut_gpu::CountDepthWords(true);
-        }
         g_tex_slots_kept += uint64_t(std::popcount(keep_mask));
         ++g_tex_slots_kept_draws;
       }
     }
+    const u32 fill = slots & ~keep_mask;
     if (kUsual) {  // (port 1606: only the slots that are filled; they were converted for every slot)
-      for (u32 bits = texture_mask & ~keep_mask; bits; bits &= bits - 1) {
+      for (u32 bits = fill; bits; bits &= bits - 1) {
         const u32 r = u32(std::countr_zero(bits));
         fetches[r] = DeviceTextureFetch(device.dev(), r);
       }
@@ -22977,13 +24099,12 @@ template <bool kUsual>
     const uint64_t fill_t0 = fill_census ? SteadyTicks() : 0;
     const uint64_t fill_last0 = g_tex_last, fill_memo0 = g_tex_memo, fill_bind0 = g_tex_bind;
     g_fill_prefetched = early_prefetch;  // pgr4-nx (A/B 516): the texture section above asked for every slot's lines
-    FillTextures(device, texture_mask & ~keep_mask, sc, f.fx, &all_memo, fetches, nullptr, nullptr, keep_mask);
+    FillTextures(device, fill, sc, f.fx, &all_memo, fetches, nullptr, nullptr, keep_mask);
     g_fill_prefetched = false;
     if (fill_census) [[unlikely]] {
       g_fill_timing = false;
       const u32 binds = u32(g_tex_bind - fill_bind0), memos = u32(g_tex_memo - fill_memo0);
-      const u32 left = texture_mask & ~keep_mask & ((1u << d3d::kTextureFetchSlots) - 1u);
-      const u32 k = binds ? 0 : memos ? 1 : left ? 2 : 9;
+      const u32 k = binds ? 0 : memos ? 1 : fill ? 2 : 9;
       SteadyCase(k, fill_t0, binds + memos + u32(g_tex_last - fill_last0));
       for (u32 i = 0; i < 6; ++i)
         g_steady_census.fill_parts[k == 9 ? 3 : k][i] += g_fill_t[i];
@@ -23000,8 +24121,14 @@ template <bool kUsual>
     if (steady_on) [[unlikely]]
       steady_sub[2] += SteadyTicks() - steady_sub_t2;
     uint64_t steady_sub_t3 = steady_on ? SteadyTicks() : 0;  // renut_steady_census: after the fill
-    for (u32 bits = texture_mask & ((1u << d3d::kTextureFetchSlots) - 1u); bits && all_memo; bits &= bits - 1) {
+    for (u32 bits = fill; bits; bits &= bits - 1) {
       const u32 r = u32(std::countr_zero(bits));
+      const BindEffects &fx = f.fx[r];
+      float_sampled += fx.float_sampled;
+      words_viewed += fx.words_viewed;
+      KeepSlotBytes(f, device_state, r);  // pgr4-nx (A/B 483): the bytes this fill read
+      if (!all_memo) [[unlikely]]
+        continue;
       const u32 va = SlotTextureVa(device, r);
       f.texture_va[r] = va;
       f.texture_obj[r] = tex_objects ? g_draw_resources->slot[r] : nullptr;  // banjo-nx (2026-10-27, Phase A)
@@ -23014,16 +24141,12 @@ template <bool kUsual>
         f.textures_valid = false;
     }
     f.texture_mask = texture_mask;
-    KeepTextureBytes(f, device_state, texture_mask);  // pgr4-nx (A/B 483): the bytes this fill read
+    KeepTextureBytes(f, slots);
     f.texture_frame = TextureFrameLocked();
     f.texture_epoch = g_texture_epoch;
     f.depth_epoch = g_depth_epoch;
-    f.fx_float_sampled = f.fx_words_viewed = 0;
-    for (u32 bits = texture_mask & ((1u << d3d::kTextureFetchSlots) - 1u); bits; bits &= bits - 1) {
-      const BindEffects &fx = f.fx[std::countr_zero(bits)];
-      f.fx_float_sampled += fx.float_sampled;
-      f.fx_words_viewed += fx.words_viewed;
-    }
+    f.fx_float_sampled = float_sampled;
+    f.fx_words_viewed = words_viewed;
     f.layout_epoch = g_layout_epoch;
     if (steady_on) [[unlikely]]
       steady_sub[3] += SteadyTicks() - steady_sub_t3;
@@ -23044,6 +24167,266 @@ template <bool kUsual>
   }
 }
 #endif
+// tabletennis-nx (2026-12-29): see render/fetch_words_rule.h.
+REXCVAR_DEFINE_BOOL(tt_fetch_words_kept, true, "Tabletennis",
+                    "Renut's renderer: a draw keeps the draw before's buffers read by address (a character's bones) when the words that name "
+                    "them are the same, though another stream was set. Exact: the rule of renut_fetch_upload_memo, with nothing bound or "
+                    "written again. false: kept only when no stream and no fetch constant was set")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_fetch_words_kept_verify, false, "Tabletennis",
+                    "tt_fetch_words_kept: everything made and bound all the same, and compared with what would have been kept (the 10 s "
+                    "line's differ count). Diagnostics")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool FetchWordsKeptOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_fetch_words_kept)); }) && banjo::renut_gpu::TtAbOn(100204);
+}
+bool FetchWordsVerifyOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_fetch_words_kept_verify)); });
+}
+uint64_t g_fetch_words_all = 0, g_fetch_words_data = 0, g_fetch_words_verified = 0, g_fetch_words_differ = 0;  // the 10 s line's
+// tabletennis-nx (2026-12-29): FastDrawLocked's fetch data, in a function of its own: what the vertex shader reads by address (the bound
+// fetch entries, the fetch slots, the data's place and its binding), or its words put back when it reads nothing and the draw before did.
+// Whether the data the draw before bound is still there, for a draw whose words name the same.
+[[gnu::always_inline]] inline bool FetchIntervalStands(const FastState &f, const VideoState &s, const DrawCall &call, uint64_t fw) {
+  return f.fetch_kept && !call.up_vertices &&
+         (f.fetch_kept_pool || f.fetch_kept_chunk == Video::UploadsLocked().CurrentBuffer()) &&
+         f.fetch_kept_flush == g_flush_serial && f.fetch_kept_resets == UploadRing::Resets() &&
+         f.fetch_kept_list == s.list_generation && f.fetch_kept_export == g_export_generation && Fw(fw, kFwFetchKept);
+}
+// The fields the words are of: none of them marked, the words are the draw before's without a look at them.
+constexpr u32 kFetchFields = kFieldFetch | kFieldVertexFetch | kFieldStreams | kFieldDecl;
+[[gnu::always_inline]] inline fetch_words::Stands FetchWordsAsk(const FastState &f, const u8 *device) {
+  return fetch_words::Ask(f.fetch_kept_words, device + offsetof(d3d::Device, m_Constants) + 64 * 8, device + d3d::kDeviceOffsetStreamStrides,
+                          f.fetch_kept_mask);
+}
+// Whether the entries described for the draw before are this declaration's (DescribeBoundFetches' own test).
+[[gnu::always_inline]] inline bool FetchPlanStands(const ShaderRecord &vs, const VertexDeclarationRecord &declaration) {
+  const BoundFetchPlan &p = g_bound_fetch_plan;
+  return !DrawSummaryOf(vs).bound_fetches || (p.gen == g_bound_fetch_gen && p.entry == vs.entry && p.declaration == &declaration &&
+                                              p.layout_hash == declaration.layout_hash && p.elements == declaration.elements.size());
+}
+// A steady draw's (the kept shader, declaration and strides): nothing of the section is to be done.
+[[gnu::always_inline]] inline bool FetchAllStandsLocked(const FastState &f, const VideoState &s, const u8 *device, const DrawCall &call,
+                                                        u32 fields, uint64_t fw) {
+  if (!f.fetch_kept_mask || !Fw(fw, kFwFetchSame) || !FetchIntervalStands(f, s, call, fw))
+    return false;
+  if (!(fields & kFetchFields))
+    return true;
+  if (FetchWordsAsk(f, device) != fetch_words::kAll || !FetchPlanStands(*f.vs, *f.declaration) || FetchWordsVerifyOn())
+    return false;
+  ++g_fetch_words_all;
+  return true;
+}
+// Whether the shared constants name something read by address: the draw before's, to be put back by one that reads nothing.
+[[gnu::always_inline]] inline bool FetchWordsLeft() {
+  const SharedConstants &sc = DrawSharedLocked();
+  return !g_draw_sc_track.NoFetches() || (sc.vertex_fetch_data | sc.vertex_fetch_bytes) != 0;
+}
+struct FetchDone {
+  u32 mask = 0;       // the fetch constants the draw reads (bit i: 64 + i)
+  bool kept = false;  // the draw before's data
+};
+// tt_fetch_words_kept_verify: the section made and bound all of it; against the words before it (FdlVerifyFetchBegin).
+[[gnu::cold, gnu::noinline]] void FetchWordsVerify(const FastState &f, const SharedConstants &sc, u32 would, u32 kept_mask, uint64_t kept_data,
+                                                   u32 fetch_mask, uint64_t vs_hash) {
+  if (would != fetch_words::kAll && fetch_mask != kept_mask)
+    return;  // (another shader that reads other buffers: nothing would have been kept)
+  const FdlFetchWords &w = g_fdl_fetch_words;
+  ++g_fetch_words_verified;
+  const bool entries = would != fetch_words::kAll ||
+                       (std::memcmp(w.bound, sc.bound_fetch, sizeof(w.bound)) == 0 && w.entries == g_draw_sc_track.bound_entries);
+  const bool data = fetch_mask == kept_mask && f.fetch_kept && f.fetch_kept_data == kept_data && w.data == sc.vertex_fetch_data &&
+                    w.bytes == sc.vertex_fetch_bytes && std::memcmp(w.slots, &sc.vertex_fetch_slots[64], sizeof(w.slots)) == 0;
+  if (entries && data) [[likely]]
+    return;
+  ++g_fetch_words_differ;
+  static uint32_t logged = 0;
+  if (logged++ < 16)
+    RGPU_WARN("[renut] tt_fetch_words_kept: other {} than the kept ones (mask {:08X} against {:08X}, data {:X} against {:X}; VS {:016X})",
+              entries ? "data" : "entries", fetch_mask, kept_mask, f.fetch_kept_data, kept_data, vs_hash);
+}
+// 'same_layout': the declaration and strides are the draw before's too. false: no room for the data.
+[[gnu::noinline]] bool FetchSectionLocked(FastState &f, VideoState &s, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+                                          const VertexDeclarationRecord &declaration, const u32 *shader_strides, u32 fields,
+                                          bool entries_changed, bool same_layout, uint64_t fw, FetchDone &done) {
+  SharedConstants &sc = DrawSharedLocked();
+  const bool verify = Fw(fw, kFwVerify);
+  u32 &fetch_mask = done.mask;
+  bool &keep_fetch = done.kept;
+  // Round 4: the bound fetch entries and the fetch data's words marked only where they changed (marking them all sent
+  // their lines to the GPU again at every draw): the last draw's entries kept, zeroed, described again, compared.
+  constexpr u32 kBoundEntries = sizeof(SharedConstants::bound_fetch) / sizeof(SharedConstants::bound_fetch[0]);
+  static_assert(kBoundEntries <= 32);
+  // pgr4-nx (2026-12-08, renut_fetch_same_kept, A/B 523): the whole section is the draw before's (see the switch).
+  // Port 1422: the test both this and the section's own keep (keep_fetch) make, once: whether the fetch data the draw before
+  // left stands for these inputs. Describing the bound fetches between the two reads streams, it uploads nothing.
+  bool fetch_stands = !entries_changed && !(fields & kFetchFields) && FetchIntervalStands(f, s, call, fw);
+  bool fetch_same = fetch_stands && f.fetch_kept_mask && same_layout && !call.tessellation && Fw(fw, kFwFetchSame);
+  // tt_fetch_words_kept: or by the words themselves.
+  u32 words_would = fetch_words::kNone;  // the verify's: what would have been kept
+  const u32 words_mask = f.fetch_kept_mask;
+  const uint64_t words_data = f.fetch_kept_data;
+  if (!fetch_stands && f.fetch_kept_words.named && !call.tessellation && FetchIntervalStands(f, s, call, fw)) {
+    if (const fetch_words::Stands stands = FetchWordsAsk(f, reinterpret_cast<const u8 *>(&device.dev())); stands != fetch_words::kNone) {
+      const bool all = stands == fetch_words::kAll && same_layout && &vs == f.vs && Fw(fw, kFwFetchSame) && FetchPlanStands(vs, declaration);
+      if (FetchWordsVerifyOn()) [[unlikely]] {
+        words_would = all ? fetch_words::kAll : fetch_words::kData;
+        FdlVerifyFetchBegin(sc);
+      } else {
+        fetch_stands = true;
+        fetch_same = all;
+        ++(all ? g_fetch_words_all : g_fetch_words_data);
+      }
+    }
+  }
+  if (fetch_same && verify) [[unlikely]]
+    FdlVerifyFetchBegin(sc);
+  if (fetch_same && !verify) {
+    keep_fetch = true;
+    fetch_mask = f.fetch_kept_mask;
+    ++g_fetch_kept_draws;
+    ++g_fetch_same_kept;
+    return true;
+  }
+  // pgr4-nx (2026-12-08, A/B 498): the fetch slots 64-95 and screen_space before what follows, and the lines then
+  // written, to tell a write of the copies' offsets and byte count alone (below).
+  const bool lines_narrow = Fw(fw, kFwSpecLinesNarrow);
+  const u32 spec_dirty_before = g_sc_dirty, spec_screen_space_before = sc.screen_space;
+  u32 spec_slots_before[32];
+  if (lines_narrow)
+    std::memcpy(spec_slots_before, &sc.vertex_fetch_slots[64], sizeof(spec_slots_before));
+  const u32 old_entries = g_draw_sc_track.bound_entries;
+  u32 old_bound[kBoundEntries][sizeof(sc.bound_fetch[0]) / 4];
+  for (u32 bits = old_entries; bits; bits &= bits - 1) {
+    const u32 i = u32(std::countr_zero(bits));
+    std::memcpy(old_bound[i], sc.bound_fetch[i], sizeof(old_bound[i]));
+    std::memset(sc.bound_fetch[i], 0, sizeof(sc.bound_fetch[0]));
+  }
+  u32 bound_entries = 0;
+  fetch_mask = DrawSummaryOf(vs).memory_fetches |
+               DescribeBoundFetches(device, call, vs, declaration, shader_strides, sc, &bound_entries);
+  g_draw_sc_track.bound_entries = bound_entries;
+  for (u32 bits = old_entries | bound_entries; bits; bits &= bits - 1) {
+    const u32 i = u32(std::countr_zero(bits));
+    static constexpr u32 kZeroEntry[sizeof(sc.bound_fetch[0]) / 4] = {};
+    const void *was = ((old_entries >> i) & 1) ? static_cast<const void *>(old_bound[i]) : kZeroEntry;
+    if (!SameBytes<sizeof(sc.bound_fetch[0])>(was, sc.bound_fetch[i]))
+      MarkShared(sc, sc.bound_fetch[i], sizeof(sc.bound_fetch[0]));
+  }
+  for (u32 bits = g_draw_sc_track.fetch_slots & ~fetch_mask; bits; bits &= bits - 1)
+    SetShared(sc, sc.vertex_fetch_slots[64 + std::countr_zero(bits)], 0u);
+  g_draw_sc_track.fetch_slots = fetch_mask;
+  keep_fetch = fetch_stands && fetch_mask && fetch_mask == f.fetch_kept_mask;
+  if (keep_fetch) {
+    ++g_fetch_kept_draws;  // banjo-nx (2026-10-27): the words and the binding the draw before left
+    if (f.fetch_kept_words.named)  // (the entries are of these strides now)
+      fetch_words::Take(f.fetch_kept_words, reinterpret_cast<const u8 *>(&device.dev()) + offsetof(d3d::Device, m_Constants) + 64 * 8,
+                        reinterpret_cast<const u8 *>(&device.dev()) + d3d::kDeviceOffsetStreamStrides, fetch_mask);
+  } else if (fetch_mask == 0) {
+    f.fetch_kept = false;
+    g_fetch_record.count = 0;
+    g_fetch_record.unusable = call.up_vertices != nullptr;
+    SetShared(sc, sc.vertex_fetch_data, uint64_t(0));
+    SetShared(sc, sc.vertex_fetch_bytes, 0u);
+  } else {
+    // Round 4: the words UploadVertexFetchData writes, kept to mark only those it changed.
+    u32 old_slots[32];
+    for (u32 bits = fetch_mask; bits; bits &= bits - 1) {
+      const u32 i = u32(std::countr_zero(bits));
+      old_slots[i] = sc.vertex_fetch_slots[64 + i];
+    }
+    const uint64_t old_data = sc.vertex_fetch_data;
+    const u32 old_bytes = sc.vertex_fetch_bytes;
+    if (FetchCensusOn()) [[unlikely]]
+      g_fetch_census_vs = vs.hash;  // pgr4-nx (renut_fetch_copy_census)
+    if (ReuseCensusOn()) [[unlikely]]
+      ReuseCensusFetch(device, call, fetch_mask);  // pgr4-nx (renut_reuse_census)
+    // pgr4-nx (renut_fetch_upload_memo, A/B 536): or an earlier upload of this kick interval with the same words.
+    const UploadAllocation fetch_alloc = FetchUploadMemoOn()
+                                             ? UploadVertexFetchDataMemo(device, call, fetch_mask, sc, s.list_generation,
+                                                                         g_export_generation)
+                                             : UploadVertexFetchData(device, call, fetch_mask, sc);
+    if (!fetch_alloc)
+      return false;
+    f.fetch_kept = !g_fetch_record.unusable;  // not through an export window or with Draw*UP data
+    f.fetch_kept_mask = fetch_mask;
+    f.fetch_kept_chunk = fetch_alloc.ref.ref;
+    f.fetch_kept_pool = g_fetch_from_pool;
+    f.fetch_kept_flush = g_flush_serial;
+    f.fetch_kept_resets = UploadRing::Resets();
+    f.fetch_kept_list = s.list_generation;
+    f.fetch_kept_export = g_export_generation;
+    f.fetch_kept_words.named = false;
+    if (f.fetch_kept && !call.tessellation && FetchUploadMemoOn() && FetchWordsKeptOn())  // (the memo's rule)
+      fetch_words::Take(f.fetch_kept_words, reinterpret_cast<const u8 *>(&device.dev()) + offsetof(d3d::Device, m_Constants) + 64 * 8,
+                        reinterpret_cast<const u8 *>(&device.dev()) + d3d::kDeviceOffsetStreamStrides, fetch_mask);
+    f.fetch_kept_data = sc.vertex_fetch_data;
+    for (u32 bits = fetch_mask; bits; bits &= bits - 1) {
+      const u32 i = u32(std::countr_zero(bits));
+      if (sc.vertex_fetch_slots[64 + i] != old_slots[i])
+        MarkShared(sc, &sc.vertex_fetch_slots[64 + i], 4);
+    }
+    if (sc.vertex_fetch_bytes != old_bytes)
+      MarkShared(sc, &sc.vertex_fetch_bytes, sizeof(sc.vertex_fetch_bytes));
+#if defined(PLUME_DEKO3D)
+    if (sc.vertex_fetch_data) {
+      const uint64_t address = sc.vertex_fetch_data;
+      const uint64_t base = address & ~uint64_t(0xFF);
+      banjo::renut_gpu::record::BindFetchData(s.command_list, base, u32(address - base) + sc.vertex_fetch_bytes);
+      sc.vertex_fetch_data = old_data;  // the word as it was, so that SetShared marks its line only if it changes
+      SetShared(sc, sc.vertex_fetch_data, address - base);
+    } else if (old_data != 0) {
+      MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
+    }
+#else
+    if (sc.vertex_fetch_data != old_data)
+      MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
+#endif
+  }
+  CheckBoundFetchEndians(sc, bound_entries);  // pgr3-nx (2026-12-02)
+  if (words_would) [[unlikely]]
+    FetchWordsVerify(f, sc, words_would, words_mask, words_data, fetch_mask, vs.hash);
+  if (fetch_same && verify) [[unlikely]]
+    FdlVerifyFetchEnd(sc, keep_fetch, fetch_mask, f.fetch_kept_mask, vs.hash);  // pgr4-nx (A/B 523)
+  // pgr4-nx (2026-12-08, renut_spec_lines_narrow, A/B 498): the lines this section wrote that hold nothing the spec answers
+  // read that changed: the slots 64-95 when no slot's byte order (bits 0-1) moved, the byte count's line when
+  // screen_space did not (and neither was written before in this draw). Left out of the spec answers' lines at the
+  // push (g_sc_spec_exempt; a later write to them takes them back).
+  if (lines_narrow) {
+    const u32 new_lines = g_sc_dirty & ~spec_dirty_before;
+    u32 exempt = 0;
+    if (new_lines & kSpecSlotLines) {
+      u32 order = 0;
+      for (u32 i = 0; i < 32; ++i)
+        order |= (spec_slots_before[i] ^ sc.vertex_fetch_slots[64 + i]) & 3u;
+      if (!order && (new_lines & kSpecSlotLines) == (g_sc_dirty & kSpecSlotLines))
+        exempt |= new_lines & kSpecSlotLines;
+    }
+    if ((new_lines & kFetchBytesLine) && sc.screen_space == spec_screen_space_before)
+      exempt |= kFetchBytesLine;
+    g_sc_spec_exempt |= exempt;
+    g_spec_lines_exempted += exempt != 0;
+  }
+  return true;
+}
+// tabletennis-nx (2026-12-29): a draw over a target that holds a resolve goes the full way for DrawCoversTargetLocked's proof. Table Tennis's
+// passes (9 a frame, one vertex shader for nearly all) are refused there each time for their shaders, before anything of the draw is looked
+// at: that part of the proof is asked here, of the same records, and such a draw stays on the fast path.
+REXCVAR_DEFINE_BOOL(tt_cover_refused_fast, true, "Tabletennis",
+                    "Renut's renderer: a draw over a target holding a resolve takes the fast path when its shaders alone rule out "
+                    "renut_handover_cover_proof's proof. The same picture. false: the full path, which asks and is refused")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+u32 g_cover_refused_fast = 0;  // the 10 s line's
+[[gnu::noinline]] bool CoverRefusedFast(const ShaderRecord &vs, const ShaderRecord *ps) {
+  static constinit std::atomic<int8_t> slot{0};
+  if (!::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_cover_refused_fast)); }) || !banjo::renut_gpu::TtAbOn(100202) ||
+      !CoverRefusedByShaders(vs, ps))
+    return false;
+  ++g_cover_refused_fast;
+  return true;
+}
 template <bool kUsual>
 [[gnu::noinline]] int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay,
                                      const MadeGeometry *made, uint64_t fw_word, uint64_t ft_word) {
@@ -23370,9 +24753,11 @@ template <bool kUsual>
   // ssasr-nx (2026-11-28, ssasr_handover_pingpong): a colour target holding a resolve left in its image goes the full way,
   // whose HandOverBeforeDrawLocked may take the image at a covering draw (here BindTargets would draw the resolve).
   // Port 1175: and one that may be proven to cover it (CoverTakeLocked).
+  // tabletennis-nx (2026-12-29): not where the proof is known to say no (CoverRefusedFast): HandOverBeforeDrawLocked draws the resolve
+  // out below, as the full way does behind a proof that says no.
   if (!unhanded && targets.color_count && targets.colors[0] && targets.colors[0]->handed &&
       (SsasrPingPongOn() || Pgr3PostHandOverOn() || targets.colors[0] == g_pgr3_pending_surface ||
-       (CoverProofOn() && CoverShapeOf(call) >= 0))) [[unlikely]]
+       (CoverProofOn() && CoverShapeOf(call) >= 0 && !CoverRefusedFast(*vs, device_ps)))) [[unlikely]]
     return FastMiss(kFastHandedTarget);
   if (Fw(fw, kFwCopyDraws) && device_ps && (device_ps->copies_fetch >= 0 ||  // port 1533: the target need not hold a resolve
                                             (CoverShapeOf(call, true) >= 0 && device_ps->unseen))) [[unlikely]]  // port 1538
@@ -23560,7 +24945,7 @@ template <bool kUsual>
                     early_prefetch)) {
     const ShaderCacheEntry *const guess_ps = depth_only ? nullptr : (device_ps ? device_ps->entry : nullptr);
     const u32 guess_misc = call.primitive | u32(geometry.per_instance) << 8 | f.alpha_test_func << 9 |
-                           u32(ab) << 16;
+                           u32(AbOfKept()) << 16;
     const u32 guess = FastPipelineIndex(f.rs_epoch, vs->entry, guess_ps, declaration->layout_hash, guess_misc);
     const char *const c = reinterpret_cast<const char *>(&g_fast_pipelines[guess]);
     __builtin_prefetch(c);
@@ -23658,7 +25043,7 @@ template <bool kUsual>
   if (skip_textures) {
     f.textures_valid = true;
     f.texture_mask = 0;
-    KeepTextureBytes(f, device_state, 0);  // pgr4-nx (A/B 483)
+    KeepTextureBytes(f, 0);  // pgr4-nx (A/B 483)
     f.texture_frame = TextureFrameLocked();
     f.texture_epoch = g_texture_epoch;
     f.depth_epoch = g_depth_epoch;
@@ -23830,28 +25215,14 @@ template <bool kUsual>
     ++g_fast_seldom.ranges;  // (port 1744: g_range_draws, g_whole_draws, g_base_draws)
   else if (!base_draw)
     ++g_fast_seldom.base_less;
-  const u32 tessellation[4] = {0, 0, 0, whole ? (base_draw ? 0u : geometry.whole_base) : geometry.first_vertex};
-  SetShared(sc, sc.tessellation, tessellation);
-  // Round 4: the bound fetch entries and the fetch data's words marked only where they changed (marking them all sent
-  // their lines to the GPU again at every draw): the last draw's entries kept, zeroed, described again, compared.
-  constexpr u32 kBoundEntries = sizeof(SharedConstants::bound_fetch) / sizeof(SharedConstants::bound_fetch[0]);
-  static_assert(kBoundEntries <= 32);
-  uint64_t steady_sub_t6 = steady_on ? SteadyTicks() : 0;  // renut_steady_census: fetch data
-  // pgr4-nx (2026-12-08, A/B 498): the fetch slots 64-95 and screen_space before this section, and the lines then
-  // written, to tell a write of the copies' offsets and byte count alone (below). Taken where the section starts: not
-  // when it is skipped (A/B 500, ~60 % of the race's draws), which writes nothing.
-  const bool lines_narrow = Fw(fw, kFwSpecLinesNarrow);
-  u32 spec_slots_before[32];
-  bool spec_slots_kept = false;
-  // pgr4-nx (2026-12-09, A/B 561): taken where the section below starts, and only when it runs (it is skipped at ~88 %
-  // of the line bench's draws: none, or kept whole); a skipped section writes nothing, so the narrowing after it has
-  // no line to exempt. A/B 561's off half takes them here at every draw and runs the narrowing, as before.
-  const bool lines_at_section = Fw(fw, kFwLinesAtSection);  // (port 659)
-  u32 spec_dirty_before = 0, spec_screen_space_before = 0;
-  if (!lines_at_section) {
-    spec_dirty_before = g_sc_dirty;
-    spec_screen_space_before = sc.screen_space;
+  const u32 base_vertex = whole ? (base_draw ? 0u : geometry.whole_base) : geometry.first_vertex;
+  if ((sc.tessellation[0] | sc.tessellation[1] | sc.tessellation[2]) == 0) [[likely]] {
+    SetBaseVertex(sc, base_vertex);
+  } else {  // (behind a tessellated draw)
+    const u32 tessellation[4] = {0, 0, 0, base_vertex};
+    SetShared(sc, sc.tessellation, tessellation);
   }
+  uint64_t steady_sub_t6 = steady_on ? SteadyTicks() : 0;  // renut_steady_census: fetch data
   // pgr4-nx (2026-12-08, renut_fetch_none_kept, A/B 500): a vertex shader that fetches nothing by address after a draw
   // that left no fetch words in the block (no bound entry, no fetch slot, no fetch data): the section below would find
   // nothing to describe, upload, put back or mark (the console's Tokyo race: ~450k such draws a 10 s, "fetch data none").
@@ -23866,143 +25237,14 @@ template <bool kUsual>
     ++g_fast_seldom.fetches;  // (port 1744: g_fetch_none_kept)
   }
   plume::RenderCommandList *cmd = s.command_list;
-  bool keep_fetch = false;
-  u32 fetch_mask = 0;
-  // pgr4-nx (2026-12-08, renut_fetch_same_kept, A/B 523): the whole section is the draw before's (see the switch).
-  // Port 1422: the test both this and the section's own keep (keep_fetch) make, once: whether the fetch data the draw before
-  // left stands for these inputs. Describing the bound fetches between the two reads streams, it uploads nothing.
-  const bool fetch_stands =
-      !fetch_none && f.fetch_kept && !entries_changed &&
-      !(fields & (kFieldFetch | kFieldVertexFetch | kFieldStreams | kFieldDecl)) && !call.up_vertices &&
-      (f.fetch_kept_pool || f.fetch_kept_chunk == Video::UploadsLocked().CurrentBuffer()) &&
-      f.fetch_kept_flush == g_flush_serial && f.fetch_kept_resets == UploadRing::Resets() &&
-      f.fetch_kept_list == s.list_generation && f.fetch_kept_export == g_export_generation && Fw(fw, kFwFetchKept);
-  const bool fetch_same = fetch_stands && f.fetch_kept_mask && declaration == f.declaration &&
-                          shader_strides == f.shader_strides && !call.tessellation && Fw(fw, kFwFetchSame);
-  if (fetch_same && verify) [[unlikely]]
-    FdlVerifyFetchBegin(sc);
-  if (fetch_same && !verify) {
-    keep_fetch = true;
-    fetch_mask = f.fetch_kept_mask;
-    ++g_fetch_kept_draws;
-    ++g_fetch_same_kept;
-  }
-  const bool fetch_section_runs = !fetch_none && !(fetch_same && !verify);
-  if (fetch_section_runs) {
-  if (lines_at_section) {  // pgr4-nx (A/B 561)
-    spec_dirty_before = g_sc_dirty;
-    spec_screen_space_before = sc.screen_space;
-  }
-  if (lines_narrow) {
-    std::memcpy(spec_slots_before, &sc.vertex_fetch_slots[64], sizeof(spec_slots_before));
-    spec_slots_kept = true;
-  }
-  const u32 old_entries = g_draw_sc_track.bound_entries;
-  u32 old_bound[kBoundEntries][sizeof(sc.bound_fetch[0]) / 4];
-  for (u32 bits = old_entries; bits; bits &= bits - 1) {
-    const u32 i = u32(std::countr_zero(bits));
-    std::memcpy(old_bound[i], sc.bound_fetch[i], sizeof(old_bound[i]));
-    std::memset(sc.bound_fetch[i], 0, sizeof(sc.bound_fetch[0]));
-  }
-  u32 bound_entries = 0;
-  fetch_mask = DrawSummaryOf(*vs).memory_fetches |
-               DescribeBoundFetches(device, call, *vs, *declaration, shader_strides, sc, &bound_entries);
-  g_draw_sc_track.bound_entries = bound_entries;
-  for (u32 bits = old_entries | bound_entries; bits; bits &= bits - 1) {
-    const u32 i = u32(std::countr_zero(bits));
-    static constexpr u32 kZeroEntry[sizeof(sc.bound_fetch[0]) / 4] = {};
-    const void *was = ((old_entries >> i) & 1) ? static_cast<const void *>(old_bound[i]) : kZeroEntry;
-    if (!SameBytes<sizeof(sc.bound_fetch[0])>(was, sc.bound_fetch[i]))
-      MarkShared(sc, sc.bound_fetch[i], sizeof(sc.bound_fetch[0]));
-  }
-  for (u32 bits = g_draw_sc_track.fetch_slots & ~fetch_mask; bits; bits &= bits - 1)
-    SetShared(sc, sc.vertex_fetch_slots[64 + std::countr_zero(bits)], 0u);
-  g_draw_sc_track.fetch_slots = fetch_mask;
-  keep_fetch = fetch_stands && fetch_mask && fetch_mask == f.fetch_kept_mask;
-  if (keep_fetch) {
-    ++g_fetch_kept_draws;  // banjo-nx (2026-10-27): the words and the binding the draw before left
-  } else if (fetch_mask == 0) {
-    f.fetch_kept = false;
-    g_fetch_record.count = 0;
-    g_fetch_record.unusable = call.up_vertices != nullptr;
-    SetShared(sc, sc.vertex_fetch_data, uint64_t(0));
-    SetShared(sc, sc.vertex_fetch_bytes, 0u);
-  } else {
-    // Round 4: the words UploadVertexFetchData writes, kept to mark only those it changed.
-    u32 old_slots[32];
-    for (u32 bits = fetch_mask; bits; bits &= bits - 1) {
-      const u32 i = u32(std::countr_zero(bits));
-      old_slots[i] = sc.vertex_fetch_slots[64 + i];
-    }
-    const uint64_t old_data = sc.vertex_fetch_data;
-    const u32 old_bytes = sc.vertex_fetch_bytes;
-    if (FetchCensusOn()) [[unlikely]]
-      g_fetch_census_vs = vs->hash;  // pgr4-nx (renut_fetch_copy_census)
-    if (ReuseCensusOn()) [[unlikely]]
-      ReuseCensusFetch(device, call, fetch_mask);  // pgr4-nx (renut_reuse_census)
-    // pgr4-nx (renut_fetch_upload_memo, A/B 536): or an earlier upload of this kick interval with the same words.
-    const UploadAllocation fetch_alloc = FetchUploadMemoOn()
-                                             ? UploadVertexFetchDataMemo(device, call, fetch_mask, sc, s.list_generation,
-                                                                         g_export_generation)
-                                             : UploadVertexFetchData(device, call, fetch_mask, sc);
-    if (!fetch_alloc)
-      return -1;
-    f.fetch_kept = !g_fetch_record.unusable;  // not through an export window or with Draw*UP data
-    f.fetch_kept_mask = fetch_mask;
-    f.fetch_kept_chunk = fetch_alloc.ref.ref;
-    f.fetch_kept_pool = g_fetch_from_pool;
-    f.fetch_kept_flush = g_flush_serial;
-    f.fetch_kept_resets = UploadRing::Resets();
-    f.fetch_kept_list = s.list_generation;
-    f.fetch_kept_export = g_export_generation;
-    for (u32 bits = fetch_mask; bits; bits &= bits - 1) {
-      const u32 i = u32(std::countr_zero(bits));
-      if (sc.vertex_fetch_slots[64 + i] != old_slots[i])
-        MarkShared(sc, &sc.vertex_fetch_slots[64 + i], 4);
-    }
-    if (sc.vertex_fetch_bytes != old_bytes)
-      MarkShared(sc, &sc.vertex_fetch_bytes, sizeof(sc.vertex_fetch_bytes));
-#if defined(PLUME_DEKO3D)
-    if (sc.vertex_fetch_data) {
-      const uint64_t address = sc.vertex_fetch_data;
-      const uint64_t base = address & ~uint64_t(0xFF);
-      banjo::renut_gpu::record::BindFetchData(cmd, base, u32(address - base) + sc.vertex_fetch_bytes);
-      sc.vertex_fetch_data = old_data;  // the word as it was, so that SetShared marks its line only if it changes
-      SetShared(sc, sc.vertex_fetch_data, address - base);
-    } else if (old_data != 0) {
-      MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
-    }
-#else
-    if (sc.vertex_fetch_data != old_data)
-      MarkShared(sc, &sc.vertex_fetch_data, sizeof(sc.vertex_fetch_data));
-#endif
-  }
-  CheckBoundFetchEndians(sc, bound_entries);  // pgr3-nx (2026-12-02)
-  if (fetch_same && verify) [[unlikely]]
-    FdlVerifyFetchEnd(sc, keep_fetch, fetch_mask, f.fetch_kept_mask, vs->hash);  // pgr4-nx (A/B 523)
-  }  // (pgr4-nx, A/B 500: the section)
-  // pgr4-nx (2026-12-08, renut_spec_lines_narrow, A/B 498): the lines this section wrote that hold nothing the spec answers
-  // read that changed: the slots 64-95 when no slot's byte order (bits 0-1) moved, the byte count's line when
-  // screen_space did not (and neither was written before in this draw). Left out of the spec answers' lines at the
-  // push (g_sc_spec_exempt; a later write to them takes them back).
-  if (lines_narrow && (fetch_section_runs || !lines_at_section)) {  // (A/B 561: only after a section that ran)
-    const u32 new_lines = g_sc_dirty & ~spec_dirty_before;
-    u32 exempt = 0;
-    if ((new_lines & kSpecSlotLines) && spec_slots_kept) {
-      u32 order = 0;
-      for (u32 i = 0; i < 32; ++i)
-        order |= (spec_slots_before[i] ^ sc.vertex_fetch_slots[64 + i]) & 3u;
-      if (!order && (new_lines & kSpecSlotLines) == (g_sc_dirty & kSpecSlotLines))
-        exempt |= new_lines & kSpecSlotLines;
-    }
-    if ((new_lines & kFetchBytesLine) && sc.screen_space == spec_screen_space_before)
-      exempt |= kFetchBytesLine;
-    g_sc_spec_exempt |= exempt;
-    g_spec_lines_exempted += exempt != 0;
-  }
+  FetchDone fetched;
+  if (!fetch_none && !FetchSectionLocked(f, s, device, call, *vs, *declaration, shader_strides, fields, entries_changed,
+                                         declaration == f.declaration && shader_strides == f.shader_strides, fw, fetched))
+    return -1;
+  const bool lines_narrow = Fw(fw, kFwSpecLinesNarrow);
   if (steady_on) [[unlikely]] {
     steady_sub[6] += SteadyTicks() - steady_sub_t6;
-    SteadyCase(keep_fetch ? 7 : fetch_mask == 0 ? 6 : 8, steady_sub_t6);  // none, kept, uploaded
+    SteadyCase(fetched.kept ? 7 : fetched.mask == 0 ? 6 : 8, steady_sub_t6);  // none, kept, uploaded
   }
 
   // The float constants (the groups the recording says changed), then the shared constants' marked lines.
@@ -24074,7 +25316,7 @@ template <bool kUsual>
   // The pipeline key and the pipeline: the draw before's when nothing MakeKey reads changed; else from the pipeline
   // cache (FastPipeline) by the render state's epoch and the rest of the key's inputs; else made and looked up.
   uint64_t steady_sub_t9 = steady_on ? SteadyTicks() : 0;  // renut_steady_census: render state
-  const int ab_off = ab;
+  const int ab_off = AbOfKept();
   bool rs_new = targets_changed;  // the key reads the targets' formats and samples
   const bool rs_key_words = Fw(fw, kFwRsKeyWords);  // deadpool-nx (deadpool_rs_key_words)
   const bool rs_was_valid = f.rs_valid;
@@ -24205,6 +25447,7 @@ template <bool kUsual>
                                                                     : kSpecDiffer;
     if (cmp == kSpecBoundOnly) {
       sk_ptr->fetch = FetchSpecWords(sc, *vs, geometry.per_instance, ab_off);
+      sk_ptr->bound_entries = uint16_t(BoundEntriesOf(sc));
       sk_ptr->answers_gen = ++g_spec_answers_seq;  // pgr4-nx (A/B 559)
       ++g_spec_gen;
       ++g_spec_bound_only;
@@ -24671,14 +25914,15 @@ template <bool kUsual>
   // Port 1600: whether the next draw may be a steady one (SteadyDrawLocked): what this draw kept answers for everything but the
   // geometry and the constants. Port 1608: here only what this function alone knows is noted, on lines it writes anyway; the rest
   // of the tests and of the state is made at the first draw that asks for it (SteadyMakeLocked): most draws have none behind them.
-  const bool can = Ft(ft, kFtSteady) && fetch_none && !exports_pending && !tex_objects;
+  const bool can = Ft(ft, kFtSteady) && (fetch_none || Ft(ft, kFtSteadyFetch)) && !exports_pending && !tex_objects;
+  f.steady_fetch = !fetch_none && (DrawSummaryOf(*vs).memory_fetches != 0 || DrawSummaryOf(*vs).bound_fetches || !g_draw_sc_track.NoFetches());
   f.steady_seq = can ? chain.seq : 0;
   if (!can) [[unlikely]]  // (port 1802: no line of its own for adding nothing)
     ++f.steady_none;
   f.steady_ft = ft;
   f.steady_packet_key = chain.packet_key;
   f.steady_bound[0] = g_bound.generation;
-  f.steady_vertex = tessellation[3];
+  f.steady_vertex = base_vertex;
   f.steady_primitive = u8(call.primitive);
   f.steady_headers = kSteadyNotMade;
   f.steady_restate = kRestateAsk;
@@ -24901,6 +26145,7 @@ struct alignas(64) SteadyCounts {
   uint64_t draws = 0, base_draws = 0, float_sampled = 0, words_viewed = 0, packets = 0;
   u32 range_draws = 0, base_less = 0, skipped_pushes = 0, target_words = 0, texture_words = 0, refills = 0;  // (refills: port 1606)
   u32 restated = 0, restated_fills = 0, spec_words = 0;  // port 1801; spec_words: those whose spec answers were compared by their words
+  u32 fetches = 0;  // tt_steady_fetch: draws that asked FetchSectionLocked, or whose data stood
 };
 SteadyCounts g_steady_counts;        // since the last fold (SteadyFoldLocked)
 u32 g_restated_fills = 0;            // port 1801, for StateObjectsReport
@@ -25045,34 +26290,84 @@ struct Restate {
   // Port 1892: something else than a draw stands between the kept draw and this one (RestateBehindPassLocked); the targets are others
   // than the kept draw's; the draw is a composite's, its earlier shader's or a final copy's (HookedDrawnLocked behind it).
   bool behind_pass = false, targets = false, hooked = false;
+  bool other_fetches = false;  // tt_steady_fetch: another vertex shader, declaration or strides than the kept draw's
+  SpecKeep *keep = nullptr;    // the object's spec answers
 };
+// tt_steady_fetch: a draw of the kept state for FetchSectionLocked; null: it reads nothing by address, nor did the draw before.
+struct SteadyFetch {
+  const DrawCall *call = nullptr;
+  u32 fields = 0;
+  bool others = false;  // Restate::other_fetches
+};
+[[gnu::noinline]] bool SteadyFetchLocked(FastState &f, const u8 *device_state, const SteadyFetch &a, uint64_t fw) {
+  FetchDone done;
+  ++g_steady_counts.fetches;
+  if (!FetchSectionLocked(f, State(), GuestDevice(device_state), *a.call, *f.vs, *f.declaration, f.shader_strides, a.fields, a.others, !a.others,
+                          fw, done)) [[unlikely]]
+    return false;
+  g_held_fetch_slots_zero = false;  // (port 458: as behind FastDrawLocked's push)
+  return f.steady_seq != 0;         // (else the upload went on to another chunk, or something ended the kept state)
+}
 bool RestateTexturesLocked(FastState &f, const u8 *device_state, const ChainHint &chain, u32 &same_bytes);
-bool RestateSettleLocked(FastState &f, const StateObject &o, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill,
-                         bool behind_pass);
-u32 RestateBehindPassLocked(FastState &f, const Restate &r, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill);  // port 1892
+bool RestateSettleLocked(FastState &f, SpecKeep &keep, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill,
+                         bool behind_pass, const SteadyFetch &fetch);
+u32 RestateBehindPassLocked(FastState &f, const Restate &r, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill,
+                            const SteadyFetch &fetch);  // port 1892
 void RestateBindsLocked(plume::RenderCommandList *cmd, FastState &f, const u8 *device_state, u32 primitive, u32 fields, uint64_t ft);
-void SteadyVerifyBegin(bool textures, const Restate *restate);
+bool SteadyRebindsOn();  // tt_steady_rebinds
+bool SteadyRebindLocked(FastState &f, const Restate *restate, const u8 *device_state, const DrawCall &call, u32 vertex, u32 fields, uint64_t fw,
+                        uint64_t ft, u32 same_bytes, bool filled, bool refill, const SteadyFetch &fetch);
+void SteadyVerifyBegin(bool textures, const Restate *restate, bool fetches, bool rebinds = false);
 bool SteadyMakeLocked(FastState &f, uint64_t ew, bool object = false);  // port 1608, below
+// tabletennis-nx (2026-12-29): what sent a draw away behind the fill of its textures, for the 10 s line ("target or texture words" was all it said):
+// asked only where one is sent away.
+enum WordsWhy : u32 { kWwFill, kWwFetch, kWwSizes, kWwWords, kWwCount };
+constexpr const char *kWordsWhy[kWwCount] = {"the fill or the buffers ended the state", "the buffers read by address", "a texture's size", "the answers' words"};
+u32 g_words_why[kWwCount] = {}, g_words_bits[26] = {};
+u32 g_steady_rebinds = 0, g_steady_vertices = 0;  // tt_steady_rebinds, the 10 s line's: draws bound again; steady ones with another base vertex
+[[gnu::cold, gnu::noinline]] bool WordsRefused(WordsWhy why, const SpecKeep *k, const SharedConstants &sc) {
+  u32 bits = k ? SpecWordsWhy(*k, sc) & ((1u << 26) - 1) : 0u;
+  ++g_words_why[k && !bits ? kWwSizes : why];
+  for (; bits; bits &= bits - 1)
+    ++g_words_bits[std::countr_zero(bits)];
+  return false;
+}
+std::string WordsRefusedReport() {
+  std::string out;
+  for (u32 i = 0; i < kWwCount; ++i)
+    if (const u32 n = std::exchange(g_words_why[i], 0u))
+      out += fmt::format("{} {} {}", out.empty() ? " (the words:" : ",", kWordsWhy[i], n);
+  for (u32 b = 0; b < 26; ++b)
+    if (const u32 n = std::exchange(g_words_bits[b], 0u))
+      out += fmt::format(" [{} {}]", kSpecWordNames[b], n);
+  return out.empty() ? out : out + "),";
+}
 // Port 1606 (host code speed round, 2026-12-27): a draw that is the draw before's but for its geometry, its constants and its textures: of the
 // hub's 121 fast draws a frame 37 (the console's run of port 1600), each of which asked everything again. Its slots are filled as
 // FastDrawLocked fills them, the block's changed lines pushed; the pipeline stands when the words its spec constants are made of are the
 // same. false: something else follows from these textures (another pipeline, a layout, a hand-over): FastDrawLocked goes on from here, its
 // textures the draw before's.
-[[gnu::noinline]] bool SteadyRetextureLocked(FastState &f, const u8 *device_state, uint64_t fw, u32 same_bytes) {
-  if (f.seq != f.steady_armed)
-    SteadyRunCount();  // (its draws had the textures of before, and their counts)
+// (tt_steady_fetch: or, without 'refill', one whose buffers read by address are to be asked for.)
+[[gnu::noinline]] bool SteadyRetextureLocked(FastState &f, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill, const SteadyFetch &fetch) {
   SharedConstants &sc = DrawSharedLocked();
-  RefillTexturesLocked<true>(device_state, sc, f.targets, f.draw_texture_mask, same_bytes, true, fw, false, nullptr, nullptr, 0);
-  f.steady_headers = kSteadyNotListed;
-  if (!f.steady_seq || f.bind_layout_epoch != g_layout_epoch) [[unlikely]]
-    return false;
-  // (port 1547: the alpha test's proof reads the textures and their fetch words: asked again for these, and by the draws behind them)
-  if (f.steady_ps && f.alpha_test_func != 7)
-    f.steady_alpha = true;
+  if (refill) {
+    if (f.seq != f.steady_armed)
+      SteadyRunCount();  // (its draws had the textures of before, and their counts)
+    RefillTexturesLocked<true>(device_state, sc, f.targets, f.draw_texture_mask, same_bytes, true, fw, false, nullptr, nullptr, 0);
+    f.steady_headers = kSteadyNotListed;
+    if (!f.steady_seq || f.bind_layout_epoch != g_layout_epoch) [[unlikely]]
+      return f.steady_seq && SteadyRebindsOn() ? false : WordsRefused(kWwFill, nullptr, sc);
+    // (port 1547: the alpha test's proof reads the textures and their fetch words: asked again for these, and by the draws behind them)
+    if (f.steady_ps && f.alpha_test_func != 7)
+      f.steady_alpha = true;
+  }
+  if (fetch.call && !SteadyFetchLocked(f, device_state, fetch, fw)) [[unlikely]]
+    return WordsRefused(kWwFetch, nullptr, sc);
   const u32 lines = g_spec_lines_seen | (g_sc_dirty & ~g_sc_spec_exempt);
   if (lines & kSpecLines) {
-    if (!f.spec_held_keep || SpecInputsCompare(*static_cast<const SpecKeep *>(f.spec_held_keep), sc, lines) != kSpecSame)
-      return false;
+    const SpecKeep *const keep = static_cast<const SpecKeep *>(f.spec_held_keep);
+    if (!keep || SpecInputsCompare(*keep, sc, lines) != kSpecSame)
+      return WordsRefused(kWwWords, keep, sc);
     ++g_steady_counts.spec_words;
     g_spec_lines_seen = 0;
   } else {
@@ -25101,7 +26396,7 @@ bool SteadyMakeLocked(FastState &f, uint64_t ew, bool object = false);  // port 
   if (((call.primitive ^ f.steady_primitive) | u32(call.tessellation)) != 0 ||
       chain.packet_key != f.steady_packet_key || !device.valid()) [[unlikely]]
     return NotSteady(kStCall);
-  if (call.up_vertices && !Ft(ft, kFtSteadyUp)) [[unlikely]]  // port 1607
+  if (call.up_vertices && !Ft(ft, kFtSteadyUp)) [[unlikely]]  // port 1607 (with a shader that reads by address: from the call, FetchSectionLocked)
     return NotSteady(kStCall);
   bool refill = false;  // port 1606
   u32 same_bytes = 0;
@@ -25133,20 +26428,31 @@ bool SteadyMakeLocked(FastState &f, uint64_t ew, bool object = false);  // port 
   // Behind it: the geometry may have opened a list, retired a copy or moved a target.
   auto &s = State();
   u32 why = kStWhyCount;
+  // tt_steady_fetch: what the vertex shader reads by address, asked for behind the textures; a steady draw's whose data stands, not at all.
+  SteadyFetch fetch;
   bool filled = !refill;
+  if (f.steady_fetch || (restate && FetchWordsLeft())) [[unlikely]] {
+    fetch = {&call, chain.fields, restate && restate->other_fetches};
+    if (!restate && !refill && FetchAllStandsLocked(f, s, device_state, call, chain.fields, fw))
+      ++g_steady_counts.fetches;
+    else
+      filled = false;
+  }
+  bool headers = !refill;  // whether the sampled headers are to be looked at
+  bool rebound = false;    // tt_steady_rebinds
   if (restate) [[unlikely]] {  // port 1801
     filled = false;
     f.steady_vertex = whole ? (base_draw ? 0u : geometry.whole_base) : geometry.first_vertex;
     SharedConstants &sc = DrawSharedLocked();
-    SetShared(sc, sc.tessellation[3], f.steady_vertex);
+    SetBaseVertex(sc, f.steady_vertex);
     if (restate->behind_pass) [[unlikely]] {  // port 1892: made good first, then asked as every other draw is
       if (!Fw(fw, kFwVerify)) {
         filled = true;
-        why = RestateBehindPassLocked(f, *restate, device_state, fw, same_bytes, refill);
+        why = RestateBehindPassLocked(f, *restate, device_state, fw, same_bytes, refill, fetch);
       }
       if (why != kStWhyCount || !filled) {
         if (why == kStWhyCount)
-          SteadyVerifyBegin(refill, restate);
+          SteadyVerifyBegin(refill, restate, fetch.call != nullptr);
         else
           NotSteady(why);
         made = KeepMadeGeometry(geometry, copies, whole, mesh_binds);
@@ -25175,7 +26481,8 @@ again:
                                       geometry.zero_stride_mask, f.fx, DrawSharedLocked(), f.targets.depth}) !=
                  ((f.key_misc >> 9) & 7u)) [[unlikely]] {
     why = kStAlpha;
-  } else if (!refill) [[likely]] {
+  } else if (headers) [[likely]] {
+    headers = false;
     for (const SteadyHeader *h = g_steady_headers, *const end = h + f.steady_headers; h != end; ++h) {
       if (!SameBytes<24>(h->words, h->header)) [[unlikely]] {
         why = kStHeaders;
@@ -25188,8 +26495,8 @@ again:
   if (!filled && why == kStWhyCount && !Fw(fw, kFwVerify)) [[unlikely]] {
     filled = true;
     if (g_bound.pushed_shared_valid && banjo::renut_gpu::record::InlineOps(s.command_list) &&
-        (restate ? RestateSettleLocked(f, *restate->object, device_state, fw, same_bytes, refill, false)
-                 : SteadyRetextureLocked(f, device_state, fw, same_bytes))) [[likely]]
+        (restate ? RestateSettleLocked(f, *restate->keep, device_state, fw, same_bytes, refill, false, fetch)
+                 : SteadyRetextureLocked(f, device_state, fw, same_bytes, refill, fetch))) [[likely]]
       goto again;
     why = kStWords;
   }
@@ -25197,8 +26504,19 @@ again:
   if ((refill || restate) && f.steady_alpha && why == kStWhyCount && filled)
     f.steady_alpha = f.steady_ps->draw_summary.alpha_source >= kAlphaConstant || g_alpha_proof_moves;
   if (why != kStWhyCount || Fw(fw, kFwVerify)) [[unlikely]] {
-    if (why == kStWhyCount) {
-      SteadyVerifyBegin(refill, restate);
+    // tt_steady_rebinds: the geometry or the fill moved what is bound, or the vertices begin elsewhere: made good once, and all asked again.
+    if ((why == kStBound || why == kStWords) && !rebound && !Fw(fw, kFwVerify) && SteadyRebindsOn()) {
+      rebound = true;
+      if (SteadyRebindLocked(f, restate, device_state, call, whole ? (base_draw ? 0u : geometry.whole_base) : geometry.first_vertex, chain.fields, fw,
+                             ft, same_bytes, filled, refill, why == kStWords || !filled ? fetch : SteadyFetch{})) {
+        filled = true;
+        why = kStWhyCount;
+        goto again;
+      }
+    }
+    const bool rebinds = why == kStBound && restate && SteadyRebindsOn() && s.list_open && g_bound.generation == s.list_generation;
+    if (why == kStWhyCount || (rebinds && Fw(fw, kFwVerify))) {
+      SteadyVerifyBegin(refill || !filled, restate, fetch.call && !filled, rebinds);
       made = KeepMadeGeometry(geometry, copies, whole, mesh_binds);
       return 0;
     }
@@ -25287,6 +26605,7 @@ struct SteadyVerify {
   bool armed = false, textures = false;  // textures: a draw SteadyRetextureLocked would have filled (port 1606)
   bool restated = false, depth_readonly = false;  // port 1801: a draw of its state's object; g_handover_depth_readonly
   bool behind_pass = false;                       // port 1892: one that binds again what a pass before it left unbound
+  bool fetches = false;                           // tt_steady_fetch: one that asks FetchSectionLocked itself, for the same words
   const SpecKeep *keep = nullptr;                 // ... the object's spec answers, and their number then
   uint64_t answers = 0;
   uint64_t seq = 0;
@@ -25328,13 +26647,14 @@ bool SteadyVerifyArmed() { return g_steady_verify && g_steady_verify->armed; }  
   v.depth_readonly = g_handover_depth_readonly;
 }
 const SpecKeep *StateObjectKeep(const StateObject &o, uint64_t &answers);  // port 1801
-[[gnu::cold, gnu::noinline]] void SteadyVerifyBegin(bool textures, const Restate *restate) {
+[[gnu::cold, gnu::noinline]] void SteadyVerifyBegin(bool textures, const Restate *restate, bool fetches, bool rebinds) {
   if (!g_steady_verify)
     g_steady_verify = std::make_unique<SteadyVerify>();
   g_steady_verify->seq = g_chain_hint.seq;
   g_steady_verify->textures = textures || restate;
   g_steady_verify->restated = restate != nullptr;
-  g_steady_verify->behind_pass = restate && restate->behind_pass;
+  g_steady_verify->behind_pass = rebinds || (restate && restate->behind_pass);  // (tt_steady_rebinds: made good as behind one)
+  g_steady_verify->fetches = fetches;
   g_steady_verify->keep = restate ? StateObjectKeep(*restate->object, g_steady_verify->answers) : nullptr;
   SteadyVerifyTake(*g_steady_verify);
   g_steady_verify->armed = true;
@@ -25367,6 +26687,7 @@ const SpecKeep *StateObjectKeep(const StateObject &o, uint64_t &answers);  // po
       {!restated && std::memcmp(a.steady_bound, b.steady_bound, sizeof(a.steady_bound)) != 0, "the kept bound state"},
       {a.steady_depth_writes != b.steady_depth_writes, "the kept depth writes"},
       {a.vs_texture_fetch != b.vs_texture_fetch, "the kept vertex texture fetch"},
+      {a.steady_fetch != b.steady_fetch, "whether it reads by address"},
       {std::memcmp(&a.kp_hot, &b.kp_hot, sizeof(a.kp_hot)) != 0, "the kept entry's draw-time fields"},
   };
   for (const auto &answer : answers)
@@ -25401,6 +26722,10 @@ const SpecKeep *StateObjectKeep(const StateObject &o, uint64_t &answers);  // po
     return;
   static std::unique_ptr<SteadyVerify> now_kept = std::make_unique<SteadyVerify>();
   SteadyVerify &was = *g_steady_verify, &now = *now_kept;
+  // tt_steady_rebinds: a fill that ended the pass its draw was to be in: the object's way makes that good as behind a pass, and is compared as there.
+  if (was.restated && !was.behind_pass && was.f.layout_epoch != g_layout_epoch && g_fast_single.textures_valid && SteadyRebindsOn() &&
+      SampledLayoutsHold(g_fast_single))
+    was.behind_pass = true;
   if (g_fast_single.steady_seq && g_fast_single.steady_headers == kSteadyNotMade) {
     // (Behind a pass the object's way looks at the layouts itself and says that they stand, RestateBehindPassLocked; the way this draw went leaves
     // that to the next one, whose state is then no steady one. The same look here, or the check calls that a difference: a blur's draws, each of
@@ -25441,6 +26766,13 @@ const SpecKeep *StateObjectKeep(const StateObject &o, uint64_t &answers);  // po
   // (Port 1892: behind a pass the export buffer's address is the frame's to say, and the draw sets it itself, RestateBehindPassLocked.)
   if (was.behind_pass)
     was.sc.memexport_address = now.sc.memexport_address;
+  // (tt_steady_fetch: the short way asks the same function, behind this look; nor has the object's way asked the block for them yet.)
+  if (was.fetches) {
+    std::memcpy(was.sc.bound_fetch, now.sc.bound_fetch, sizeof(was.sc.bound_fetch));
+    std::memcpy(was.sc.vertex_fetch_slots, now.sc.vertex_fetch_slots, sizeof(was.sc.vertex_fetch_slots));
+    was.sc.vertex_fetch_data = now.sc.vertex_fetch_data;
+    was.sc.vertex_fetch_bytes = now.sc.vertex_fetch_bytes;
+  }
   const u8 *const old_block = reinterpret_cast<const u8 *>(&was.sc), *const new_block = reinterpret_cast<const u8 *>(&now.sc);
   const bool same_block = std::memcmp(old_block + from, new_block + from, sizeof(was.sc) - from) == 0;
   if (static u32 told = 0; !same_block && told < 8) {
@@ -25505,6 +26837,9 @@ std::string SteadyReport() {
   for (u32 i = 0; i < kStWhyCount; ++i)
     if (const uint64_t n = std::exchange(g_steady_why[i], 0))
       out += fmt::format(" {} {},", kWhy[i], n);
+  out += WordsRefusedReport();
+  if (const u32 bound = std::exchange(g_steady_rebinds, 0u), moved = std::exchange(g_steady_vertices, 0u); bound | moved)
+    out += fmt::format(" ({} bound again behind their own textures or geometry, {} steady ones with another base vertex: tt_steady_rebinds),", bound, moved);
   FastState &f = g_fast_single;
   out += fmt::format(" other fields {} ({} of them the packets' or bools' alone), and {} behind which none can be,", std::exchange(f.steady_others, 0u),
                      std::exchange(f.steady_packets, 0u), std::exchange(f.steady_none, 0u));
@@ -25556,7 +26891,7 @@ void SteadyFoldLocked() {
   g_sasrt_order_draws += c.draws;
   g_kept_unhanded += c.draws;
   g_clip_kept += c.draws;
-  g_fetch_none_kept += c.draws;
+  g_fetch_none_kept += c.draws - std::min<uint64_t>(c.draws, c.fetches);
   g_spec_held += c.draws;
   g_spec_kept += c.draws;
   g_key_spec_kept += c.draws;
@@ -25650,7 +26985,7 @@ void StoreFastStateLocked(const DrawCall &call, ShaderRecord *vs, ShaderRecord *
   f.key_rs_epoch = 0;  // the next fast draw takes its key from the cache or makes it
   f.key_misc = call.primitive | u32(per_instance) << 8 |
                (key.alpha_func ? key.alpha_func - 1u : alpha_test_func) << 9 |  // port 1212: the key's own function
-               u32(banjo::renut_gpu::g_ab_off_plain) << 16 |
+               u32(AbOfKept()) << 16 |
                u32((key.sasrt_words[kEarlyDepthWord] & kEarlyDepthWordBit) != 0) << 30 |  // port 751
                ((key.sasrt_words[kDepthTestWord] & kLateDepthTestBit) ? kFastMiscLateDepthTest : 0u);  // port 1253
   f.pipeline = pipeline;
@@ -25959,6 +27294,8 @@ std::string FastDrawReport() {
   g_fast_draws = g_full_draws = 0;
   if (const uint64_t n = std::exchange(g_hooked_fast, 0))
     out += fmt::format(" composites, the shader before them and final copies the fast way {} (renut_fast_composite),", n);
+  if (const u32 n = std::exchange(g_cover_refused_fast, 0u))
+    out += fmt::format(" over a target holding a resolve that their shaders cannot be proven to cover {} (tt_cover_refused_fast),", n);
   if (const uint64_t n = std::exchange(g_fast_behind_hooks, 0))
     out += fmt::format(" passes of a hook behind which the kept state stayed {} (renut_fast_after_hook, A/B 1298),", n);
   if (const FastParts p = std::exchange(g_fast_parts, FastParts{}); p.shaders_same + p.shaders_new + p.viewport_kept + p.viewport_made)
@@ -26060,9 +27397,9 @@ std::string FastDrawReport() {
   out += fmt::format(" clip planes kept {} (renut_clip_plane_kept, A/B 514; verify: {} differ),",
                      std::exchange(g_clip_kept, 0), std::exchange(g_clip_kept_differ, 0));
   // banjo-nx (2026-11-21): the spec answers kept (A/B 172)
-  out += fmt::format(" spec answers kept {} of {} ({} by their words, {} over another texture slot's size: renut_spec_sizes_kept; their scalars' number "
+  out += fmt::format(" spec answers kept {} of {} ({} by their words, {} over another texture slot's size: renut_spec_sizes_kept, {} with another volume texture: tt_spec_3d_slots; their scalars' number "
                      "taken {} times: renut_spec_short_compare){},",
-                     g_spec_kept + g_spec_by_words, g_spec_kept + g_spec_by_words + g_spec_made, g_spec_by_words, std::exchange(g_spec_sizes_kept, 0u),
+                     g_spec_kept + g_spec_by_words, g_spec_kept + g_spec_by_words + g_spec_made, g_spec_by_words, std::exchange(g_spec_sizes_kept, 0u), std::exchange(g_spec_3d_slots, 0u),
                      std::exchange(g_spec_scalars_looked, 0u),
                      g_spec_verify_differ ? fmt::format(" (verify: {} differ)", g_spec_verify_differ) : std::string());
   out += VerifyReport();  // port 1805
@@ -28346,8 +29683,7 @@ int DrawCoversTargetLocked(const GuestDevice &device, const DrawCall &call, cons
   if (shape < 0 || !c || c->depth || !c->texture || c->samples != plume::RenderSampleCount::COUNT_1 || (g_tiles.size() >= 2 && !ask.stencil) ||
       c == g_pgr3_pending_surface)
     return 6;
-  if (!vs.position || vs.export_only || !declaration || !ps || !ps->entry ||
-      (ps->entry->shaderFlags & (kShaderFlagPixelKill | kShaderFlagPixelDepth)))
+  if (CoverRefusedByShaders(vs, ps) || !declaration)
     return 7;
   const d3d::Device &dev = device.dev();
   const d3d::ControlPacket &cp = dev.m_ControlPacket;
@@ -29706,6 +31042,31 @@ struct SmaaStrips {
   uint64_t frame = 0;
   bool scale = false, smaa = false, fxaa = false, taa = false;
 } g_smaa_strips;
+// tabletennis-nx (2026-12-29): every frame ends its composite here, and InvalidateFastDrawLocked threw away far more than SMAA touches: all
+// fast pipelines, all spec answers and all state objects, made again in the next frame (83 pipeline keys, 97 spec answers, 18 objects).
+// The hook behind a composite of one draw never did that (HookedDrawnLocked, port 1894): the same steps now. And a strip itself leaves
+// nothing behind (SMAA waits), so the seven strips after it need not be whole draws either.
+REXCVAR_DEFINE_BOOL(tt_strips_keep_state, true, "Tabletennis",
+                    "Renut's renderer: SMAA behind a composite drawn in strips (renut_smaa_after_last_strip) keeps the fast draw's pipelines, "
+                    "spec answers and state objects, and the draw after a strip may take the fast path. The same picture. false: all "
+                    "made again after each frame's composite")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool StripsKeepStateOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_strips_keep_state)); }) && banjo::renut_gpu::TtAbOn(100201);
+}
+}  // namespace
+static void StripsPassedLocked();  // behind HookPassedLocked
+// tabletennis-nx (2026-12-29): whether the draw at hand is another strip of the composite whose SMAA waits: SmaaAfterStripsLocked has nothing to
+// do before it, so it may be drawn by its state's object.
+[[gnu::cold, gnu::noinline]] static bool AnotherStripLocked(const u8 *device_state) {
+  const GuestDevice device(device_state);
+  if (!StripsKeepStateOn() || g_smaa_strips.frame != TextureFrameLocked() || !device.valid())
+    return false;
+  const ShaderRecord *ps = FindShaderLocked(device.U32(d3d::kDeviceOffsetPixelShader), RecordKind::PixelShader);
+  return ps && DrawSummaryOf(*ps).composite;
+}
+namespace {
 [[gnu::cold, gnu::noinline]] void SmaaAfterStripsLocked(const u8 *device_state) {
   if (g_smaa_strips.frame != TextureFrameLocked()) {
     g_smaa_strips.target = nullptr;
@@ -29720,6 +31081,8 @@ struct SmaaStrips {
   HostSurface *target = std::exchange(g_smaa_strips.target, nullptr);
   if (CompositeHookRunLocked(target, g_smaa_strips.smaa, g_smaa_strips.fxaa, !g_smaa_strips.scale, g_smaa_strips.taa) || g_smaa_strips.taa ||
       Fsr3Chosen()) {
+    if (StripsKeepStateOn())
+      return StripsPassedLocked();
     CompositeHookUnbind();
     InvalidateFastDrawLocked();
   }
@@ -30818,13 +32181,14 @@ static bool FastAfterCompositeOn() {
     const bool smaa_after = !fsr3_after && turn != AaTurn::kWait && SmaaAfterPs(ps.hash);
     const bool fxaa_after = !fsr3_after && !smaa_after && FxaaAfterPs(ps.hash);
     // (FSR 3.1 writes the scene's own image only where that has the display's size; else it reads it, as the other upscalers do)
-    if (targets.colors[0]->handed && (smaa_after || fxaa_after || taa_after || (Fsr3Chosen() && targets.colors[0]->scale == UiScale())))
+    const bool drawn_out = targets.colors[0]->handed && (smaa_after || fxaa_after || taa_after || (Fsr3Chosen() && targets.colors[0]->scale == UiScale()));
+    if (drawn_out)
       DepthHandOverBeforeBindLocked(targets.colors[0], nullptr, 0);
     const bool smaa_only = DrawSummaryOf(ps).smaa_only;
     static std::atomic<int8_t> after_last_slot{0};
     if (::rex::LatchedFlag(after_last_slot, [] { return bool(REXCVAR_GET(renut_smaa_after_last_strip)); })) [[unlikely]] {
       g_smaa_strips = {targets.colors[0], TextureFrameLocked(), !smaa_only, smaa_after, fxaa_after, taa_after};  // port 1571
-      return true;
+      return drawn_out || !StripsKeepStateOn();  // tabletennis-nx (2026-12-29): nothing is recorded here: the passes run before a later draw
     }
     const bool upscale = !smaa_only && (targets.colors[0]->scale != UiScale() || UiRedirectedLocked());  // (or may)
     if (CompositeHookRunLocked(targets.colors[0], smaa_after, fxaa_after, smaa_only, taa_after) || taa_after || Fsr3Chosen())  // (port 1341: one refused late may have moved the targets' layouts)
@@ -30867,8 +32231,8 @@ static bool FastBehindHookOn() {
   return on && banjo::renut_gpu::g_ab_off_plain != 1298 && FastAfterCompositeOn() && !Fsr3Chosen() && !banjo::renut_gpu::TaaChosen() &&
          !g_smaa_strips.target;
 }
-[[gnu::noinline]] static void HookPassedLocked(FastState &f, const ShaderRecord &ps) {
-  if (DrawSummaryOf(ps).composite) {  // (a final copy's hook draws nothing: its target may be another)
+[[gnu::noinline]] static void HookPassedLocked(FastState &f, bool composite) {
+  if (composite) {  // (a final copy's hook draws nothing: its target may be another)
     CompositeHookUnbind();
     ++g_layout_epoch;
   }
@@ -30876,6 +32240,15 @@ static bool FastBehindHookOn() {
   f.surface_epoch = f.layout_epoch = f.bind_layout_epoch = 0;  // (no epoch's value: they begin at 1)
   f.textures_valid = f.tex_bytes_valid = false;
   ++g_fast_behind_hooks;
+}
+// tabletennis-nx (2026-12-29): the hook ran behind a composite's last strip, before the draw at hand: as HookedDrawnLocked.
+[[gnu::cold, gnu::noinline]] static void StripsPassedLocked() {
+  FastState &f = g_fast_single;
+  if (FastBehindHookOn())
+    return HookPassedLocked(f, true);
+  CompositeHookUnbind();  // (TAA, FSR 3.1: nothing is kept)
+  SteadyOffLocked();
+  f.valid = false;
 }
 // As DrawStateLockedInner's end: when passes of the hook's own ran, the next draw starts from nothing kept (or asks again: port 1894).
 [[gnu::noinline]] static void HookedDrawnLocked(const ShaderRecord &ps, const Targets &targets) {
@@ -30888,7 +32261,7 @@ static bool FastBehindHookOn() {
     FollowUiLocked(targets.colors[0]);  // (no redirect: it refuses, and counts that)
   const bool passes = CompositeHooksLocked(ps, targets, 0);
   if (passes && FastBehindHookOn())
-    HookPassedLocked(g_fast_single, ps);
+    HookPassedLocked(g_fast_single, DrawSummaryOf(ps).composite);
   else if (passes || !FastAfterCompositeOn())
     g_fast_single.valid = false;
 }
@@ -33144,7 +34517,7 @@ namespace {
                        targets, viewport, key, pipeline, texture_mask, nullptr, sc.alpha_test_func,
                        geometry.per_instance, fast_usable);
   if (behind_hook) [[unlikely]]
-    HookPassedLocked(g_fast_single, *ps);
+    HookPassedLocked(g_fast_single, DrawSummaryOf(*ps).composite);
   static const bool focus_share = !REXCVAR_GET(renut_diag_focus_share).empty();
   if (focus_share && ps) [[unlikely]]
     FocusShareLocked(device_state, device, *ps);  // port 1536
@@ -33470,6 +34843,16 @@ namespace {
 }  // namespace
 // Port 1604 (host code speed round, 2026-12-27): three draws in four are steady ones, and each came through the frame, the saved registers
 // and the tests of the other draws' way. They are asked for here, before all of it, when nothing of that way stands before them.
+#if defined(PLUME_DEKO3D)
+REXCVAR_DEFINE_BOOL(tt_state_primitive, true, "Tabletennis",
+                    "Renut's renderer: a draw of the draw before's state but for its primitive is asked for its own state's object "
+                    "(renut_state_objects). The same commands (banjo_renut_fast_draw_verify compares). false: the fast draw's")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::noinline]] bool StatePrimitiveOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_state_primitive)); }) && banjo::renut_gpu::TtAbOn(100208);
+}
+#endif
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   RecheckUnlockedLocked();  // port 1095 (renut_unlock_recheck): before anything of the draw is bound
   if ((call.own_declaration | g_last_own_declaration) != 0) [[unlikely]]
@@ -33480,7 +34863,11 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   FastState &f = g_fast_single;
   // Port 1801: with other fields changed than a steady draw's, but for the switch as before.
   // Port 1892: or with nothing between the kept draw and this one but what a state's object is right in spite of.
-  if (steady::Follows(f.steady_seq, g_chain_hint.seq) ? (g_chain_hint.fields & ~kFieldsSteady) != 0 && Ft(f.steady_ft, kFtStateObjects)
+  // tabletennis-nx (2026-12-29): or behind a composite's strip, whose state is never a steady one (its hook), whatever the fields are; or with
+  // another primitive, which no field says and the name holds.
+  if (steady::Follows(f.steady_seq, g_chain_hint.seq) ? ((g_chain_hint.fields & ~kFieldsSteady) != 0 || (f.hooked && StripsKeepStateOn()) ||
+                                                         (call.primitive != f.steady_primitive && StatePrimitiveOn())) &&
+                                                            Ft(f.steady_ft, kFtStateObjects)
                                                       : f.steady_restate == kRestatePassed && StateTakenUpLocked(f)) {
     if (const int drawn = RestateLocked(device_state, call, replay, made)) [[likely]]
       return drawn > 0;
@@ -34747,6 +36134,25 @@ std::string WholeBuffersReport() {
       kGeometryObjects);
   g_geo_hits = g_geo_misses = g_geo_answers = 0;
   std::string shadows = ShadowCensusReport();
+  if (g_range_draw.found) {  // tabletennis-nx (2026-12-29)
+    RangeDraw &r = g_range_draw;
+    RangeSeldom &s = g_range_seldom;
+    shadows += fmt::format("{}range objects (tt_range_objects): {} draws had theirs, {} of them made and {} asked again; {} proven for a new "
+                           "kick ({} parts by their records); taken from them {} index buffers, {} streams (for those new at every kick {} "
+                           "uploads looked up, {} of them made), {} streams asked; {} draws not tried whole (tt_whole_wait); verify: {} parts, {} "
+                           "differ; other copies gone (tt_drop_stamps): {} of these objects stood, {} of their parts asked again, {} mesh objects "
+                           "stood; verify: {} copies, {} differ; {} found in their second set, {} seen the first time (tt_range_two_sets); the "
+                           "streams asked were {} copies, {} new at every kick, {} of one vertex, {} counted, {} seen the first time or empty; "
+                           "verify: {} ranges hashed behind clean cards, {} differ",
+                           shadows.empty() ? "" : "\n", r.found, r.made, s.stale, r.proven, s.apart, r.indices, r.streams, r.uploads,
+                           r.fills, r.asked, s.waited, s.verified, s.differ, s.stood, s.gone, g_mesh_stood, g_drop_verified, g_drop_differ, s.second,
+                           s.first_seen, s.asked[kRangeCopy], s.asked[kRangeChanging], s.asked[kRangeOne], s.asked[kRangeCounted],
+                           s.asked[kRangeAsked], s.hashed, s.hashed_differ);
+    g_mesh_stood = 0;
+    g_drop_verified = g_drop_differ = 0;
+    r.found = r.proven = r.made = r.indices = r.streams = r.uploads = r.fills = r.asked = 0;
+    s = {};
+  }
   if (g_shadow_culled) {  // banjo-nx (2026-10-27)
     shadows += fmt::format("{}shadow casters skipped (banjo_renut_shadow_cull_indices {}): {} draws, {} indices",
                            shadows.empty() ? "" : "\n", ShadowCullIndices(), g_shadow_culled, g_shadow_culled_indices);
@@ -34784,7 +36190,8 @@ std::string WholeBuffersReport() {
                      "fetch cache not tried for a queued copy's range {} (A/B 505); "
                      "fetch copies read inside a queued one first {} (A/B 515); "
                      "fetch ranges over 512 KB not tried in the fetch cache {} (A/B 522); "
-                     "fetch sections kept whole {} (A/B 523; verify: {} differ); "
+                     "fetch sections kept whole {} (A/B 523; verify: {} differ); by the buffers' words (tt_fetch_words_kept) {} whole, {} their data "
+                     "(verify: {} of {} differ); "
                      "EDRAM stencil colour notes by the kept entry {} (A/B 524); "
                      "fetch ranges read in their family's kept copy {} ({} widest noted; A/B 525); "
                      "kick copies made off the render thread {} jobs, {:.1f} MB ({} taken over; A/B 526); "
@@ -34806,7 +36213,8 @@ std::string WholeBuffersReport() {
                      std::exchange(g_spec_lines_exempted, 0), std::exchange(g_fetch_none_kept, 0),
                      std::exchange(g_fetch_pool_skipped, 0), std::exchange(g_contained_first, 0),
                      std::exchange(g_fetch_cache_big_skipped, 0), std::exchange(g_fetch_same_kept, 0),
-                     g_fetch_same_differ, std::exchange(g_es_last_entry_hits, 0),
+                     g_fetch_same_differ, std::exchange(g_fetch_words_all, 0), std::exchange(g_fetch_words_data, 0), g_fetch_words_differ,
+                     g_fetch_words_verified, std::exchange(g_es_last_entry_hits, 0),
                      std::exchange(g_fetch_family_hits, 0), std::exchange(g_fetch_family_noted, 0),
                      std::exchange(g_kick_copies_off_jobs, 0),
                      double(std::exchange(g_kick_copies_off_bytes, 0)) / 1048576.0,
@@ -34965,7 +36373,7 @@ void DropReplacedRanges() {
   bool whole_gone = false;  // banjo-nx (2026-10-28): a whole entry among them (index ones never are: excluded below)
   const size_t streams = std::erase_if(g_stream_cache, [&](auto &entry) {
     const StreamKey &k = entry.first;
-    if (WholeIdleFrames(frame, entry.second.last_used, entry.second.whole) < kWholeReplaceFrames ||
+    if (WholeIdleFrames(frame, entry.second.last_used, entry.second.whole || entry.second.named) < kWholeReplaceFrames ||
         !held(k.guest, k.guest + size_t(k.count) * k.stride, k.layout_hash, k.stream, k.stride))
       return false;
     dropped += entry.second.bytes;
@@ -34976,7 +36384,7 @@ void DropReplacedRanges() {
   const size_t indices = std::erase_if(g_index_cache, [&](auto &entry) {
     const IndexKey &k = entry.first;
     const u32 size = k.is32 ? 4u : 2u;
-    if (k.primitive == kWholeIndexPrimitive || frame - entry.second.last_used < kWholeReplaceFrames ||
+    if (k.primitive == kWholeIndexPrimitive || WholeIdleFrames(frame, entry.second.last_used, entry.second.named) < kWholeReplaceFrames ||
         !held(k.src, k.src + size_t(k.count) * size, 0, 0x100u | k.endian, size))
       return false;
     dropped += entry.second.bytes;
@@ -35084,10 +36492,10 @@ void EvictForRoomLocked() {
   static std::vector<Candidate> candidates;
   candidates.clear();
   for (auto &[skey, c] : g_stream_cache)
-    if (c.copy && WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole) >= min_idle)
+    if (c.copy && WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole || c.named) >= min_idle)
       candidates.push_back({c.last_used, &c, nullptr});
   for (auto &[ikey, c] : g_index_cache)
-    if (c.copy && WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole) >= min_idle)
+    if (c.copy && WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole || c.named) >= min_idle)
       candidates.push_back({c.last_used, nullptr, &c});
   for (auto &[ukey, c] : g_up_indices)  // port 1096
     if (c.copy && g_stream_cache_frame - c.last_used >= min_idle)
@@ -35358,7 +36766,7 @@ void AdvanceStreamCacheFrameLocked() {
   const size_t streams_gone =
       std::erase_if(g_stream_cache, [idle_frames, short_idle, &whole_gone, &ranges_gone](auto &entry) {
         const CachedStream &c = entry.second;
-        const uint64_t idle = WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole);
+        const uint64_t idle = WholeIdleFrames(g_stream_cache_frame, c.last_used, c.whole || c.named);
         if (idle < idle_frames) {
           if (!short_idle || idle < kRangeIdleFrames || c.copy || c.whole)
             return false;
@@ -35457,7 +36865,7 @@ void AdvanceStreamCacheFrameLocked() {
   }
   SweepUpIndices(idle_frames);  // port 1096
   const size_t indices_gone = std::erase_if(g_index_cache, [idle_frames, &whole_gone](auto &entry) {
-    if (WholeIdleFrames(g_stream_cache_frame, entry.second.last_used, entry.second.whole) < idle_frames)
+    if (WholeIdleFrames(g_stream_cache_frame, entry.second.last_used, entry.second.whole || entry.second.named) < idle_frames)
       return false;
     whole_gone |= entry.first.primitive == kWholeIndexPrimitive;
     DropCachedIndices(entry.second);
@@ -42329,6 +43737,20 @@ bool GuestRangeRewritten(const u8 *data, size_t bytes, uint64_t proven) {
 
 uint64_t CardsInterval() {
   return g_flush_serial;
+}
+// tabletennis-nx (2026-12-29): see draw.h. (As PageSerialsOlder: the 256 pages' newest first, the 16 pages', then the pages'.)
+uint32_t NextPageWritten(uint32_t page, uint32_t last, uint32_t since) {
+  while (page <= last) {
+    if (g_page_serial_super[page >> 8] < since)
+      page = (page | 255u) + 1u;
+    else if (g_page_serial_group[page >> 4] < since)
+      page = (page | 15u) + 1u;
+    else if (g_page_serial[page] < since)
+      ++page;
+    else
+      return page;
+  }
+  return last + 1u;
 }
 
 // Port 549 (fnxf_xiii-2, 2026-11-10, renut_read_waits_exports; render/read_wait_rule.h): a file read into guest memory

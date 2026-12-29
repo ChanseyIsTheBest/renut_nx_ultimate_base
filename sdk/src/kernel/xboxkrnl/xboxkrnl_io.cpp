@@ -782,7 +782,7 @@ uint64_t WaitAsyncReadsOver(uint32_t physical_first, uint32_t length, uint32_t m
   g_pending_wait_us.fetch_add(us, std::memory_order_relaxed);
   MaxAtomic(g_pending_wait_worst, us);
   if (!done) g_pending_timeouts.fetch_add(1, std::memory_order_relaxed);
-  return us;
+  return std::max<uint64_t>(us, 1);  // tabletennis-nx (2026-12-29): never 0 after a wait (HashAgain asks)
 }
 
 u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,

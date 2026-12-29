@@ -33,6 +33,7 @@
 #include "renut_engine/gpu/render/resolve_memory_rule.h"  // port 2024 (tested: tools/tests/resolve_memory_test.py)
 #include "renut_engine/gpu/render/texture_epoch_filter.h"  // port 1613 (tested: tools/tests/texture_epoch_filter_test.cpp)
 #include "renut_engine/gpu/render/texture_layout.h"
+#include "renut_engine/gpu/render/texture_pages_rule.h"  // tabletennis-nx (tested: tools/tests/texture_pages_rule_test.cpp)
 #include "renut_engine/gpu/render/unhashed_upload_rule.h"  // port 1734 (tested: tools/tests/unhashed_upload_test.py)
 
 namespace renut::gpu {
@@ -215,6 +216,7 @@ struct HostTexture {
   uint64_t read_interval = UINT64_MAX;
   uint64_t lock_whole_hash = 0;   // port 447: the whole hash at its last check after a lock (renut_lock_check_kept)
   bool lock_whole_known = false;  // port 447: lock_whole_hash taken
+  std::unique_ptr<TexturePages> page_hashes;  // tabletennis-nx (2026-12-29): made when its memory is first hashed whole
   uint64_t trace_frame = UINT64_MAX;  // banjo-nx: banjo_renut_diag_resolve_trace's frame
   // Linear (CPU-written) textures, see BindTextureLocked:
   bool unlocked = false;       // D3D::UnlockResource since the last check

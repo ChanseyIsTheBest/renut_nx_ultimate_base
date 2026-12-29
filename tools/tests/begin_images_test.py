@@ -87,6 +87,7 @@ std::atomic<int> g_ab_off{0};
 int g_draws_counted = 0;
 bool Line64Differs(const u8 *a, const u8 *b, bool) { return std::memcmp(a, b, 64) != 0; }
 int g_ab_off_plain = 0;
+constexpr bool TtAbOn(int) { return true; }
 uint64_t ContentHash64(const void *p, size_t n) {
   uint64_t h = 1469598103934665603ull;
   for (size_t i = 0; i < n; ++i)
@@ -143,13 +144,18 @@ struct DeltaChain {
   uint64_t vs = 0, ps = 0, whole = 0, narrowed = 0, narrowed_bytes = 0, narrowed_prefix_bytes = 0;
   std::atomic<uint64_t> plain{0};
   std::atomic<u32> usual_va{0};
-  bool direct = false;
+  bool direct = false, holds = false;
   std::atomic<u8> joins{0};
   uint64_t always = 0;
   u32 own_word = 1;
   std::atomic<bool> direct_plain{false};  // (port 1800; port 1811: of 'usual_va')
 } g_delta;
 @JOINBITS@
+// (begin_held_test.py's: a draw that waits in the draw stream)
+constexpr u16 kWaitsHeld = 2;
+void QueueBegun(u32);
+bool BeginHeldOn() { return false; }
+u32 QueueBeginHeld(u32, u32, u32, u32, u32, u32) { return 0; }
 std::atomic<bool> g_no_plain_draws{false};
 constexpr u32 kNoUsualDevice = 0;
 constexpr uint64_t PlainWord(u32 device_va, u32 waiting_slot) { return device_va | uint64_t(waiting_slot) << 32; }
@@ -360,6 +366,7 @@ bool key_renut_merge_immediate_draws = true;
 std::atomic<uint64_t> g_immediate_joined{0}, g_joined_by_marks{0}, g_joins_checked{0};
 std::atomic<bool> g_join_marks_failed{false};
 @REFUSALS@
+void QueueBegun(u32) { Check(false, "no draw waits in the draw stream here"); }
 @QUEUE@
 @KEEPPLAIN@
 @NOPLAIN@
@@ -1018,7 +1025,8 @@ def main():
         'CAPTURE': (between(text, 'enum : u8 { kNarrowKnown = 1', '// Port 1635 (host code round 2, 2026-12-27): whether every switch') +
                     between(text, '[[gnu::cold, gnu::noinline]] void PoisonNarrow(', '// QueueDeferredDraw\'s chain draw')).replace(
                         'constinit ', '').replace('CaptureStackHeaders(bytes, capture->stack_headers);', ';'),
-        'QUEUE': between(text, 'template <u32 kFrom, u32 kTo>\n', '// FlushDeferredVertices\' looks without the draw line'),
+        'QUEUE': re.sub(r'\n// tabletennis-nx \(2026-12-29, tt_begin_held\): JoinByMarks for a draw that waits.*?(?=\n// Port 1635: BeginVertices\' draw from the hook)', '',
+                        between(text, 'template <u32 kFrom, u32 kTo>\n', '// FlushDeferredVertices\' looks without the draw line'), flags=re.S),
         'FLUSH': between(text, 'bool QueueWaitingDraw(u32 device_va) {', '\n}\n', 3) +
                  between(text, 'void FlushDeferredVertices(u32 device_va) {', '\n}\n', 3).replace('void FlushDeferredVertices(', 'void FlushDevice('),
         'RUN': between(text, '[[gnu::cold, gnu::noinline]] void ImageVerify(', '\n}\n', 3) + between(text, 'void RunImageDraw(const ImageDraw &draw) {', '\n}\n', 3),

@@ -61,10 +61,6 @@
 #include <rex/ppc/vec_matrix.h>  // and VecMatRow
 #include "cpu/hot/renut_pack.h"  // port 687: renut::pack::Pack2101010 (tools/pack2101010_neon.py)
 
-// katamari-nx: the in-run A/B's target in its off half (renut_engine/gpu/banjo_renut_tuning.cpp).
-#if defined(SSASR_NO_AB)
-#include "renut_engine/gpu/ssasr_no_ab.h"
-#else
 #include <atomic>
 #include <rex/latched_switch.h>  // port 459
 // Port 1291, idea 3500 (2026-12-27): a native's long copy or fill by one shared routine (sdk/src/core/quiet_calls_switch.cpp) that changes
@@ -89,6 +85,10 @@
 [[gnu::always_inline]] inline void RexFillUp(uint8_t* d, uint8_t v, uint64_t n) { std::memset(d, v, n); }
 #endif
 
+// katamari-nx: the in-run A/B's target in its off half (renut_engine/gpu/banjo_renut_tuning.cpp).
+#if defined(SSASR_NO_AB)
+#include "renut_engine/gpu/ssasr_no_ab.h"
+#else
 namespace banjo::renut_gpu {
 extern std::atomic<int> g_ab_off;
 extern int g_ab_off_plain;  // the same, a plain int (the T4 form's choice, A/B 662)

@@ -13,6 +13,8 @@ shaders that read the same slots as another kind; textures that change. Draws of
 2. The spec answers' scalars are the same for two planes that are set, others for none, and with the key off they are the plane's numbers.
 3. A plane that lies in a tiny number is a plane; a negative zero is none.
 4. The same broken on purpose is noticed.
+   Likewise the draw's base vertex: the same scalars for any two that are not 0, and nothing but SasrtSpecWordsOf's
+   "is it 0" reads it for an answer.
 5. In the source: the plane and the 3D slots are put in place before the textures and the spec answers are compared, an object is made with the
    mask it is taken with, and nothing but SasrtClipBit reads the plane for an answer.
 
@@ -42,9 +44,11 @@ CPP = r'''
 #include "renut_engine/gpu/render/spec_fetch_words.h"
 #define RGPU_INFO(...) ((void)0)
 #define REXCVAR_DEFINE_BOOL(...) struct Unused
+#define REXCVAR_GET(x) true
+namespace rex { template <typename F> bool LatchedFlag(std::atomic<signed char> &, F ask) { return ask(); } }
 int g_fail = 0;
 void Check(bool ok, const char *what) { if (!ok && g_fail++ < 4) std::printf("WRONG %s\n", what); }
-namespace banjo::renut_gpu { int g_ab_off_plain = 0; bool UserClipPlaneOn() { return true; } }
+namespace banjo::renut_gpu { int g_ab_off_plain = 0; bool TtAbOn(int n) { return g_ab_off_plain < 100000 || (g_ab_off_plain != 100000 && g_ab_off_plain != n && g_ab_off_plain != n / 100 * 100); } bool UserClipPlaneOn() { return true; } }
 namespace plume { struct RenderShader; }
 namespace sasrt::gpu_round { enum { kClipSpec }; bool g_spec = true; bool On(int) { return g_spec; } }
 namespace renut::gpu {
@@ -59,7 +63,8 @@ template <size_t n> bool SameBytes(const void *a, const void *b) { return !std::
 constexpr u32 kTextureFetchDeviceOffset = @FETCHES@;
 u32 g_fetch_3d_mask = 0, g_draw_cube_mask = 0, g_layout_epoch = 1, g_texture_epoch = 1, g_depth_epoch = 1;
 uint64_t TextureFrameLocked() { return 1; }
-struct BindEffects { bool depth_source = false, handover_surface = false, handover_image = false; };
+struct HostSurface {} g_surfaces[2];
+struct BindEffects { bool depth_source = false; const HostSurface *handover_surface = nullptr; bool handover_image = false; };
 struct FastState {
   u32 draw_texture_mask = 0, texture_mask = 0, tex_bytes_mask = 0, tex_3d_mask = 0, tex_cube_mask = 0, texture_epoch = 0, depth_epoch = 0, fx_float_sampled = 0,
       fx_words_viewed = 0, bind_layout_epoch = 1, layout_epoch = 1;
@@ -123,7 +128,15 @@ int main() {
       ChainHint chain{};
       chain.fields = ~0u;
       for (auto &m : chain.changed) m = ~0ull;
+      // tabletennis-nx: slots through a depth resolve or a target's image are asked for again.
+      bool asked = false;
+      for (u32 i = 0; i < 32; ++i) {
+        f.fx[i] = {};
+        if (r() % 4 == 0) f.fx[i] = {r() % 2 == 0, r() % 2 ? &g_surfaces[r() % 2] : nullptr, r() % 2 == 0};
+        asked |= (mask >> i & 1) && (f.fx[i].depth_source || f.fx[i].handover_surface || f.fx[i].handover_image);
+      }
       refill = RestateTexturesLocked(f, device, chain, same);
+      Check(refill || !asked, "a slot through a resolve or an image is asked for");
       if (!refill && mask) ++kept;
     } else {        // the fast way: every slot whose bytes or kind are not the last fill's
       SetUserClipPlane(g_draw_sc, dev, shader.hash, g_skip);
@@ -136,7 +149,9 @@ int main() {
       for (u32 i = 0; i < 32; ++i)
         if (mask & ~stand & (1u << i)) block[i] = words(i);
       f.textures_valid = true, f.texture_mask = mask;
-      KeepTextureBytes(f, device, mask);
+      for (u32 i = 0; i < 32; ++i)
+        if (mask & (1u << i)) KeepSlotBytes(f, device, i);
+      KeepTextureBytes(f, mask);
     }
     // The draw's own, whatever was drawn before.
     const u32 clip = kClips[state];
@@ -160,6 +175,27 @@ int main() {
     sc.user_clip_planes[0][r() % 4] += 7.25f;
     SpecScalarsOf(sc, other);
     Check((std::memcmp(a, other, sizeof(a)) == 0) == (set == (SasrtClipBit(sc) == 8u)), "another plane: the same answers; none: others");
+    // The base vertex put in: its line is pushed, and left out of the answers' when it alone was written and their word of it is the same.
+    {
+      sc = g_draw_sc;
+      const u32 was = r() % 3 ? r() % 3 : 0, base = r() % 3 ? r() % 3 : 0, line = SharedLinesOf(offsetof(SharedConstants, tessellation) + 12, 4);
+      const u32 dirty = g_sc_dirty, exempt = g_sc_spec_exempt;
+      g_draw_sc.tessellation[3] = was;
+      g_sc_dirty = r() % 2 ? line : r() % 2 ? 1u : 0u, g_sc_spec_exempt = r() % 2 ? g_sc_dirty & line : 0u;
+      const u32 dirty_was = g_sc_dirty, exempt_was = g_sc_spec_exempt;
+      SetBaseVertex(g_draw_sc, base);
+      Check(g_draw_sc.tessellation[3] == base && g_sc_dirty == (dirty_was | (was != base ? line : 0u)), "the base is in the block, its line sent when it moved");
+      const u32 left = was == base ? exempt_was : !dirty_was || dirty_was == 1u ? ((was == 0) == (base == 0) ? line : 0u) : 0u;
+      Check(g_sc_spec_exempt == left, "the answers' lines are told of it when it became 0 or was, or the line was written before");
+      g_draw_sc = sc, g_sc_dirty = dirty, g_sc_spec_exempt = exempt;
+    }
+    // Compared: 0 or not, whatever it is.
+    sc = g_draw_sc;
+    sc.tessellation[3] = u32(r() % 3 ? r() : 0), g_draw_sc.tessellation[3] = u32(r() % 3 ? r() % 5000 : 0);
+    SpecScalarsOf(g_draw_sc, a), SpecScalarsOf(sc, other);
+    Check((std::memcmp(a, other, sizeof(a)) == 0) == ((g_draw_sc.tessellation[3] == 0) == (sc.tessellation[3] == 0)), "another base: the same answers; none: others");
+    sc.tessellation[3] = g_draw_sc.tessellation[3] = 0;
+    sc.user_clip_planes[0][r() % 4] += 7.25f;
     g_kinds = false;
     SpecScalarsOf(g_draw_sc, a), SpecScalarsOf(sc, other);
     Check(std::memcmp(a, other, sizeof(a)) != 0 && !std::memcmp(a + 10, want, 16), "with the key off the numbers are compared");
@@ -196,9 +232,9 @@ def pieces(head, draw, inl):
                  cut(draw, '[[gnu::noinline]] void SetUserClipPlaneSlow(', ';\n', ';\n') +
                  body(draw, '[[gnu::always_inline]] inline void SetUserClipPlane(') + body(draw, slow),
         'SCALARS': 'constexpr u32 kSpecScalars = 20;\n' + body(draw, '[[gnu::always_inline]] inline u32 SasrtClipBit(') +
-                   body(draw, '[[gnu::always_inline]] inline void SpecScalarsOf('),
+                   body(draw, '[[gnu::always_inline]] inline u32 SpecBaseWord(') + body(draw, '[[gnu::always_inline]] inline void SetBaseVertex(') + body(draw, '[[gnu::always_inline]] inline void SpecScalarsOf('),
         'FETCHES': re.search(r'constexpr \w+ kTextureFetchDeviceOffset =\s*([^;]+);', draw).group(1),
-        'TEXTURES': body(draw, 'inline void KeepTextureBytes(') + body(draw, '[[gnu::always_inline]] inline u32 SlotsOfAnotherKind(') +
+        'TEXTURES': body(draw, '[[gnu::always_inline]] inline void KeepSlotBytes(') + body(draw, '[[gnu::always_inline]] inline void KeepTextureBytes(') + body(draw, '[[gnu::always_inline]] inline u32 SlotsOfAnotherKind(') +
                     body(draw, '[[gnu::always_inline]] inline bool SlotBytesSame(') + body(draw, 'inline u32 SlotsWithBytesSame('),
         'RESTATE': body(inl, '[[gnu::noinline]] bool RestateTexturesLocked('),
         'TAKE': cut(inl, '  // Port 1930: the clip plane is no part of the name', '  f.alpha_test_func = o.alpha_func;'),
@@ -224,6 +260,11 @@ def source_checks(draw, inl):
              'return spec_fetch::PlaneSet(sc.user_clip_planes[0]) ? 8u : 0u;', 'out[10] = spec_fetch::PlaneSet(sc.user_clip_planes[0]);',
              'std::memcpy(out + 10, sc.user_clip_planes[0], 16);', 'if (std::memcmp(plane, sc.user_clip_planes[0], sizeof(plane)) == 0)')
     bad += ['another reader of the plane: ' + line for line in readers if not any(k in line for k in known)]
+    # And the base vertex: written by the draws, read by the scalars and by the word that says it is 0.
+    readers = [code[code.rfind('\n', 0, m.start()) + 1:code.index('\n', m.start())].strip() for m in re.finditer(r'\bsc\.tessellation\b(?!\[[012]\])', code)]
+    known = ('zero(&sc.tessellation[3], sizeof(u32));', 'zero(sc.tessellation, sizeof(u32) * 3);', 'const u32 was = sc.tessellation[3];', 'out[19] = SpecBaseWord(sc.tessellation[3]);', '&& sc.tessellation[3] == 0)',
+             'SetShared(sc, sc.tessellation[3], base);', 'SetShared(sc, sc.tessellation, tessellation);')
+    bad += ['another reader of the base vertex: ' + line for line in readers if not any(k in line for k in known)]
     return bad
 
 
@@ -233,6 +274,9 @@ BROKEN = [
     ('the shaders\' slots not put in place', 'TAKE', '  g_fetch_3d_mask = o.fetch_3d;', ''),
     ('a slot read as another kind not filled', 'RESTATE', 'if (((g_fetch_3d_mask ^ f.tex_3d_mask) & mask) != 0)', 'if (false)'),
     ('a plane not told from none', 'SCALARS', 'out[10] = spec_fetch::PlaneSet(sc.user_clip_planes[0]);', 'out[10] = 1;'),
+    ('a base that became 0 told to nobody', 'SCALARS', 'if (SpecBaseWord(was) == SpecBaseWord(base))', ''),
+    ('a line written before left out with it', 'SCALARS', ' & ~g_sc_dirty;', ';'),
+    ('a base not told from none', 'SCALARS', 'return u32(base != 0);', 'return 1u;'),
     ('zeros not put back behind a plane', 'PLANE', '&& !g_draw_sc_clip_plane', ''),
 ]
 

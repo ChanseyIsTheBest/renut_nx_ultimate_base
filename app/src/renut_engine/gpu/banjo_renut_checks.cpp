@@ -14,6 +14,7 @@ namespace banjo::renut_gpu::checks {
 // with nothing in it (sasrt_renut_kick_stream_copies is off, or the kick had no dynamic stream).
 // Port 1652: a plain item, and with a fence behind it (QueueKickFlushAndFence) one item for both.
 void FlushKick(bool leaves) {
+  const ::renut::gpu::KickHandOver one_wake;
   ::renut::gpu::FlushVertexFillsLocked();
   ::renut::gpu::FlushTextureFillsLocked();
   ::renut::gpu::Video::KickLocked(leaves);  // banjo-nx (2026-10-19): the ring cleaner and the kick submits

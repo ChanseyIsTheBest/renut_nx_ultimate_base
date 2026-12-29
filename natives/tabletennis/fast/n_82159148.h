@@ -11,13 +11,13 @@
 //
 // Other shaders than the pass before had (in every call recorded: there was none before): every constant must be sent again, so
 // the words in use are filled with ones and the rest with zeros. Then the two shaders are bound if the device has others, with a
-// reference held on the old ones until both are; the states go to the device's setters one by one; and the pass's bits are added
-// to the effect's, from which sub_8215A1F0 puts back the defaults at the end.
+// reference held on the old ones until both are; the states are set (the renderer has a function for the two lists); and the pass's bits
+// are added to the effect's, from which sub_8215A1F0 puts back the defaults at the end.
 //
-// The renderer's functions are the same calls with the same arguments in the same order as the game's. What is left out is all between
-// them: the search for a setter's host function (draw_state.h), the registers handed over and taken back around each (nothing of
-// ours lives in a guest register), the reloads of what only this function writes. A pass's three blocks and both shader objects
-// lie apart in the heap and are asked for at the start, one hook or more before they are read.
+// The renderer's functions are the same calls with the same arguments in the same order as the game's, but for the references that
+// cancel out. What is left out is all between them: the search for a setter's host function (draw_state.h), the registers handed over
+// and taken back around each (nothing of ours lives in a guest register), the reloads of what only this function writes. A pass's
+// three blocks and both shader objects lie apart in the heap and are asked for at the start, one hook or more before they are read.
 //
 // Cortex-A57 (tools/native_bench/cycles.py: llvm-mca on the instructions a recorded call executes), the copy against this:
 // the renderer's functions left out, the mean of four calls 358 cycles against 222 (62 %), of another session 315 against 198
@@ -44,6 +44,9 @@ TT_INLINE void AddRef(uint8_t* base, uint32_t object) {
   mark_page(base, object + 4);
 }
 
+// Whether a shader (0: none) has no reference but one.
+TT_INLINE bool Last(uint8_t* base, uint32_t object) { return object != 0 && ld32(at(base, object + 4)) <= 1; }
+
 // Ones in the first words in use (their number at s + count; two at a time), zeros in the rest of the 128 bytes. The number is one or
 // two in this game; it is read again after each store as the game does, which is the way out of the loop.
 template <class Bits>
@@ -58,6 +61,19 @@ TT_INLINE void AllDirty(uint8_t* base, Bits&& bits, const uint8_t* count) {
     straw(at(base, (bits() + 8 * k) & ~15u), ones);
     k += 2;
   } while (k < ld32(count));
+}
+
+// A state the renderer did not take with the others: number k of the two lists.
+[[gnu::noinline, gnu::cold]] inline void OneState(PPCContext& ctx, uint8_t* base, uint32_t device, const uint8_t* rs, const uint8_t* ss,
+                                                  uint32_t first, uint32_t k) {
+  const uint8_t* const d = at(base, device);
+  if (k < first) {
+    const uint64_t one = draw::ld64(rs + 20 + 8 * k);
+    draw::SetRender(ctx, base, device, d, uint32_t(one >> 32), uint32_t(one));
+  } else {
+    const uint64_t one = draw::ld64(ss + 132 + 8 * (k - first));
+    draw::SetSampler(ctx, base, device, d, uint32_t(one >> 48), uint32_t(one >> 32) & 0xFFFFu, uint32_t(one));
+  }
 }
 
 }  // namespace pass_82159148
@@ -85,12 +101,15 @@ inline bool n_82159148(PPCContext& ctx, uint8_t* base) {
   ctx.r1.u64 = r1 - 176;
   st32(at(base, r1 + 20), state), st32(at(base, r1 + 28), pass);  // its arguments' places in the caller's frame
 
-  const uint32_t vertex0 = ld32(d + kVertexShader);
-  if (vertex0 != 0) [[likely]] AddRef(base, vertex0);
-  const uint32_t vertex = ld32(at(base, ld32(sh + 72)));
+  // The device has a reference of its own on both shaders. The game takes one more on each until the new ones are bound. That can be
+  // told only where the device's is the last one (the object goes at the end then, and not before), so it is taken only there.
+  const uint32_t vertex0 = ld32(d + kVertexShader), vertex = ld32(at(base, ld32(sh + 72)));
+  const bool hold_vertex = vertex != vertex0 && Last(base, vertex0);
+  if (hold_vertex) [[unlikely]] AddRef(base, vertex0);
   if (vertex != vertex0) {
     if (vertex != 0) [[likely]] AddRef(base, vertex);
     if (vertex0 != 0) [[likely]] {
+      mark_page(base, vertex0 + 4);
       ctx.r3.u64 = vertex0;
       sub_82358288(ctx, base);
     }
@@ -98,30 +117,26 @@ inline bool n_82159148(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = device, ctx.r4.u64 = vertex;
     sub_82358720(ctx, base);
   }
-  const uint32_t pixel0 = ld32(d + kPixelShader);
-  if (pixel0 != 0) [[likely]] AddRef(base, pixel0);
-  const uint32_t pixel = ld32(at(base, ld32(sh + 76)));
+  const uint32_t pixel0 = ld32(d + kPixelShader), pixel = ld32(at(base, ld32(sh + 76)));
+  const bool hold_pixel = pixel != pixel0 && Last(base, pixel0);
+  if (hold_pixel) [[unlikely]] AddRef(base, pixel0);
   if (pixel != pixel0) {
+    if (pixel0 != 0) [[likely]] mark_page(base, pixel0 + 4);
     ctx.r3.u64 = device, ctx.r4.u64 = pixel;
     sub_82358430(ctx, base);
   }
-  if (vertex0 != 0) [[likely]] {
+  if (hold_vertex) [[unlikely]] {
     ctx.r3.u64 = vertex0;
     sub_82358288(ctx, base);
   }
-  if (pixel0 != 0) [[likely]] {
+  if (hold_pixel) [[unlikely]] {
     ctx.r3.u64 = pixel0;
     sub_823581D0(ctx, base);
   }
 
-  for (uint32_t k = 0; k < ld32(rs + 16); ++k) {
-    const uint64_t one = ld64(rs + 20 + 8 * k);
-    SetRender(ctx, base, device, d, uint32_t(one >> 32), uint32_t(one));
-  }
-  for (uint32_t k = 0; k < ld32(ss + 128); ++k) {
-    const uint64_t one = ld64(ss + 132 + 8 * k);
-    SetSampler(ctx, base, device, d, uint32_t(one >> 48), uint32_t(one >> 32) & 0xFFFFu, uint32_t(one));
-  }
+  const uint32_t first = ld32(rs + 16), items = first + ld32(ss + 128);
+  for (uint32_t k = 0; (k = TtPassStates(base, device, rs, ss, k)) < items; ++k) [[unlikely]]
+    OneState(ctx, base, device, rs, ss, first, k);
   ctx.r1.u64 = r1;
 
   if ((ld32(s + 692) & 3u) != 0) {

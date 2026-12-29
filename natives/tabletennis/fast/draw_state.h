@@ -5,9 +5,10 @@
 // The game keeps a state as (offset, value). The device holds a table of its setters, a guest function a word: render states from
 // +96 on (offset 40 ZEnable ... 384 PresentImmediateThreshold), sampler states from +484 on (offset 0 AddressU ... 76
 // PointBorderEnable). The game reads the word and jumps to it, which here means: every register handed over through memory, a search
-// for the host function of that guest address, a jump. All of these setters are the renderer's hooks, so this table has them by
-// offset, each with the guest address it stands for: the device's word is read and compared (as it lies in memory, no byte
-// turned) and the hook is called. Any other word: called by its address, as the game does.
+// for the host function of that guest address, a jump. All of these setters are the renderer's hooks. A pass's states, and their defaults
+// at its end, go to the renderer as a list (TtPassStates, TtPassDefaults: d3d/hooks/state.cpp), which sets them in one go. What it does not
+// take goes by this table, which has the hooks by offset, each with the guest address it stands for: the device's word is read and
+// compared (as it lies in memory, no byte turned) and the hook is called. Any other word: called by its address, as the game does.
 #pragma once
 #include <bit>
 
@@ -39,6 +40,11 @@ REX_EXTERN(sub_8215A370);
 REX_EXTERN(sub_8215B638);
 REX_EXTERN(sub_823588E0);
 REX_EXTERN(sub_824340A0);
+// The renderer's: both return the first item it did not take, from `from` on, or the number of items.
+uint32_t TtPassStates(uint8_t* base, uint32_t device, const uint8_t* render, const uint8_t* samplers, uint32_t from);
+uint32_t TtPassDefaults(uint8_t* base, uint32_t device, const uint8_t* state, const uint8_t* render, const uint8_t* samplers, uint32_t from);
+// The nine states sub_82226048 sets of each of the 16 samplers, in one go; false: nothing done.
+bool TtSamplersAnew(uint8_t* base, uint32_t device, uint32_t bias);
 
 namespace tt::native::draw {
 
@@ -117,50 +123,28 @@ TT_INLINE void SetSampler(PPCContext& ctx, uint8_t* base, uint32_t device, const
 //   +692 bit 1: for each bit of the 8 x 128 at +384, the sampler state (bits 0-4 of the number) of the sampler (the rest)
 //   the defaults: 0x825C1FB0, (offset, value) for each render state; 0x825C2268, (-, offset, value) for each sampler state.
 //
-// A set bit is taken off with its number (clz), so the work is per state. The samplers' 128 bytes, nearly always empty, are looked at
-// once, all together, before any is taken word by word.
-constexpr uint32_t kRenderDefaults = 0x825C1FB0u, kSamplerDefaults = 0x825C2268u;
+// The renderer takes the bits in this order, an item each (128 + 1024); the ones it leaves are set by OneDefault.
+constexpr uint32_t kRenderDefaults = 0x825C1FB0u, kSamplerDefaults = 0x825C2268u, kDefaultItems = 128 + 1024;
 
-template <class Each>
-TT_INLINE void EachBit(uint64_t bits, Each&& each) {
-  while (bits != 0) {
-    const uint32_t b = uint32_t(__builtin_clzll(bits));
-    bits &= ~(uint64_t(1) << 63 >> b);
-    each(b);
+[[gnu::noinline, gnu::cold]] inline void OneDefault(PPCContext& ctx, uint8_t* base, uint32_t device, uint32_t item) {
+  const uint8_t* const d = at(base, device);
+  if (item < 128) {
+    const uint64_t one = ld64(at(base, kRenderDefaults + 8 * item));
+    SetRender(ctx, base, device, d, uint32_t(one >> 32), uint32_t(one));
+  } else {
+    const uint64_t one = ld64(at(base, kSamplerDefaults + 8 * (item & 31)));
+    SetSampler(ctx, base, device, d, (item - 128) >> 5, uint32_t(one >> 32) & 0xFFFFu, uint32_t(one));
   }
-}
-TT_INLINE bool AnyOf128(const uint8_t* p) {
-  const auto four = [](const uint8_t* q) { return bor(bor(ldraw(q), ldraw(q + 16)), bor(ldraw(q + 32), ldraw(q + 48))); };
-  return any_bit(bor(four(p), four(p + 64)));
-}
-
-[[gnu::noinline]] inline void SamplerDefaults(PPCContext& ctx, uint8_t* base, const uint8_t* s, uint32_t device, const uint8_t* d) {
-  const uint8_t* const table = at(base, kSamplerDefaults);
-  const uint8_t* word = s + 384;
-  for (uint32_t sampler = 0; sampler < 32; sampler += 2, word += 8)
-    EachBit(ld64(word), [&](uint32_t b) {
-      const uint64_t one = ld64(table + 8 * (b & 31));
-      SetSampler(ctx, base, device, d, sampler + (b >> 5), uint32_t(one >> 32) & 0xFFFFu, uint32_t(one));
-    });
 }
 
 TT_INLINE void EndEffect(PPCContext& ctx, uint8_t* base, uint32_t state) {
   uint8_t* const s = at(base, state);
-  const uint32_t keep = ld32(s + 692);
-  if ((keep & 3u) != 0) {
+  if ((ld32(s + 692) & 3u) != 0) {
     const uint32_t device = ld32(s + 700);
-    const uint8_t* const d = at(base, device);
-    if ((keep & 1u) != 0) [[likely]] {
-      const auto word = [&](const uint8_t* bits, const uint8_t* defaults) {
-        EachBit(ld64(bits), [&](uint32_t b) {
-          const uint64_t one = ld64(defaults + 8 * b);
-          SetRender(ctx, base, device, d, uint32_t(one >> 32), uint32_t(one));
-        });
-      };
-      word(s + 320, at(base, kRenderDefaults));
-      word(s + 328, at(base, kRenderDefaults + 512));
-    }
-    if ((ld32(s + 692) & 2u) != 0 && AnyOf128(s + 384)) [[unlikely]] SamplerDefaults(ctx, base, s, device, d);
+    const uint8_t* const render = at(base, kRenderDefaults);
+    const uint8_t* const samplers = at(base, kSamplerDefaults);
+    for (uint32_t item = 0; (item = TtPassDefaults(base, device, s, render, samplers, item)) < kDefaultItems; ++item) [[unlikely]]
+      OneDefault(ctx, base, device, item);
   }
   std::memset(s + 516, 0, 8);
   mark_page(base, state + 516);

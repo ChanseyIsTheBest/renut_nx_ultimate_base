@@ -36,10 +36,11 @@ HOOK(82358130) { Log({0x82358130u, ctx.r3.u32, ctx.r4.u32, ctx.r6.u32}), Data(ba
 HOOK(82358180) { Log({0x82358180u, ctx.r3.u32, ctx.r4.u32, ctx.r6.u32}), Data(base, ctx.r5.u32, 4 * ctx.r6.u32); }
 // D3DDevice_SetTexture(device, sampler, texture)
 HOOK(8235AE20) { Log({0x8235AE20u, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32}); }
-// A shader's Release (the count at +4): returns the new count.
+// A shader's Release (the count at +4): returns the new count. Only the last one is an event: a native may leave out a reference that is taken and
+// given back while others are left, and the count is compared with the memory.
 static void Release(uint32_t id, PPCContext& ctx, uint8_t* base) {
-  Log({id, ctx.r3.u32});
   const uint32_t n = Load(base, ctx.r3.u32 + 4) - 1u;
+  if (n == 0) Log({id, ctx.r3.u32});
   Store(base, ctx.r3.u32 + 4, n);
   ctx.r3.u64 = n;
 }
@@ -257,6 +258,47 @@ void TtUnbindIndicesStreams(R& r3, R& r4, R& r10, R& r11, R& r29, R& r30, R& r31
   r29.u64 = r30.u32 + 12580, r31.u64 = 0, r11.u64 = 0x82630000u, r3.u64 = 0x82628240u, r4.u64 = 0;
 }
 void TtUnbindStream1(R& r31) { Log({0x82350002u, r31.u32}); }
+// A pass's states, and their defaults (state.cpp says what an item is): each logged as its setter, by the device's own table. Every third
+// is left to the native, which has to set it by itself.
+static bool State(uint8_t* base, uint32_t device, uint32_t item, uint32_t table, uint32_t one, uint32_t value) {
+  if (item % 3 == 2) return false;
+  if (const uint32_t setter = Load(base, device + table + (one & 0xFFFFu)); table == 96u) Log({setter, device, value});
+  else Log({setter, device, one >> 16, value});
+  return true;
+}
+uint32_t TtPassStates(uint8_t* base, uint32_t device, const uint8_t* render, const uint8_t* samplers, uint32_t from) {
+  const auto word = [](const uint8_t* p) { return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(p)); };
+  const uint32_t first = word(render + 16), items = first + word(samplers + 128);
+  for (uint32_t k = from; k < items; ++k) {
+    const uint8_t* const one = k < first ? render + 20 + 8 * k : samplers + 132 + 8 * (k - first);
+    if (!State(base, device, k, k < first ? 96u : 484u, word(one), word(one + 4))) return k;
+  }
+  return items;
+}
+uint32_t TtPassDefaults(uint8_t* base, uint32_t device, const uint8_t* state, const uint8_t* render, const uint8_t* samplers, uint32_t from) {
+  const auto word = [](const uint8_t* p) { return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(p)); };
+  for (uint32_t k = from; k < 1152u; ++k) {
+    if (!(word(state + 692) & (k < 128u ? 1u : 2u)) || !(word(state + (k < 128u ? 320 : 368) + k / 32 * 4) >> (31 - k % 32) & 1)) continue;
+    const uint8_t* const one = k < 128u ? render + 8 * k : samplers + 8 * (k % 32);
+    if (!State(base, device, k, k < 128u ? 96u : 484u, k < 128u ? word(one) : ((k - 128) / 32) << 16 | (word(one) & 0xFFFFu), word(one + 4)))
+      return k;
+  }
+  return 1152u;
+}
+// An effect's textures: each logged as its SetTexture; every third is left to the native.
+uint32_t TtSetTextures(uint8_t*, uint32_t device, const uint32_t* textures, uint32_t count, uint32_t from) {
+  for (; from < count && from % 3 != 2; ++from) Log({0x8235AE20u, device, textures[2 * from], textures[2 * from + 1]});
+  return from;
+}
+// Every other time it declines, so that the old way is tested too.
+bool TtSamplersAnew(uint8_t* base, uint32_t device, uint32_t bias) {
+  static uint32_t calls = 0;
+  if (++calls % 2 == 0) return false;
+  constexpr uint32_t kStates[9][2] = {{24, 0}, {16, 4}, {20, 4}, {36, 2}, {0, 0}, {4, 0}, {8, 0}, {28, 0}, {56, 3}};
+  for (uint32_t s = 0; s < 16; ++s)
+    for (const auto& [offset, value] : kStates) Log({Load(base, device + 484u + offset), device, s, offset == 28u ? bias : value});
+  return true;
+}
 void TtUnbindTextures(R& r11, R& r27, R& r30) { Log({0x82350003u, r11.u32}), r27.u64 = 0x80000u, r30.u64 = 12736; }
 void TtGetDepthStencil(R& r9) { r9.u64 = 0; }
 void TtGetRenderTarget(R& r9, R&) { r9.u64 = 0; }

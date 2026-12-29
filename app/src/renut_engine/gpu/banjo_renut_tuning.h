@@ -146,6 +146,13 @@ extern std::atomic<int> g_ab_off;
 // the render thread): the draw path's checks read this one, which the compiler can keep in a register between them.
 extern int g_ab_off_plain;
 #endif
+// tabletennis-nx (2026-12-29): the targets of this port's keys (from 100000 up, banjo_renut_ab_target's rule): whether key n's part is on in the half
+// that runs. Target 100000 has all of them off at once, one that ends in 00 its hundred: 1001xx textures and passes, 1002xx issuing draws,
+// 1003xx vertex data, 1004xx draw records, 1005xx Direct3D's calls. The word is asked again in each half where a key is a bit of a switch word.
+[[gnu::always_inline]] inline bool TtAbOn(int n) {
+  const int off = g_ab_off_plain;
+  return off < 100000 || (off != 100000 && off != n && off != n / 100 * 100);
+}
 // pgr4-nx (2026-12-09, the 20 ms goal; renut_draw_switch_table, A/B 544): the draw path's fixed switches (a key read once,
 // with the A/B half) as a byte each in one 128-byte table: 0 not asked yet in this half, 1 off, 2 on. Each kept its own
 // function-local static (its value and its guard), ~40 of them over ~11 MB of the data segment: a line apiece that a
@@ -421,10 +428,10 @@ template <typename F>
       return false;                                                                   \
     return NAME##_slow_();                                                            \
   }
-// Port 659 (the base's hardening of pgr4-nx's third round): one key for its seven exact keeps that came with an in-run
+// Port 659 (the base's hardening of pgr4-nx's third round): one key for its six exact keeps that came with an in-run
 // A/B but no key: the aliased-colour call only with the depth restore (550), FastForceFields only with a window given
 // (553), the entry test's diagnostics flags only when one is configured (555), the ring run's later lines prefetched
-// (556), the fetch section's spec-line snapshot only when the section runs (561), the vertex shader's texture sampling
+// (556), the vertex shader's texture sampling
 // kept with the fast state (567), the give-back's sizes read before the draw (570). renut_draw_round3_keeps = false:
 // each as before (each still has its own A/B too). The switch table's batches, 564, 566 and 572 change only where an
 // answer is kept (the same answers), as the table of port 654 does: no key.

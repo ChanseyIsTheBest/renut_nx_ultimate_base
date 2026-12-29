@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <fmt/format.h>  // blur-nx (2026-11-13): WaitReport
+#include <rex/cvar.h>  // tt_hitch_ms
 #include <rex/made_at_start.h>  // port 1691
 #include <rex/platform.h>
 #include <rex/sys_counters.h>  // port 1696: ReportIsWritten
@@ -26,6 +27,12 @@ extern "C" void RexSwitchPerfCount(unsigned id);
 // asura-nx: a game frame over 45 ms, its interval in system ticks, to the stack profile's "during the hitches"
 // section (sdk/src/ui/switch_perf.cpp; only Mass Effect's native renderer reported them before; a stub on the PC).
 extern "C" void RexSwitchPerfHitch(uint64_t start, uint64_t end);
+// tabletennis-nx (2026-12-29): the length is a setting: at 60 fps a frame of 30 ms is a hitch too.
+REXCVAR_DEFINE_DOUBLE(tt_hitch_ms, 45.0, "Tabletennis",
+                      "[Switch] A game frame longer than this many ms is a hitch: the stack profile (switch_profile_stacks) lists what each "
+                      "thread did in those of its interval, under 'during the hitches'. Diagnostics. Read at start")
+    .range(17.0, 1000.0)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 #if REX_PLATFORM_SWITCH
 static inline uint64_t ReadSystemTick() {
   uint64_t tick;
@@ -195,7 +202,8 @@ void OnGameFrame() {
   if (s.last_frame != Clock::time_point{}) {
     const double ms = std::chrono::duration<double, std::milli>(now - s.last_frame).count();
 #if REX_PLATFORM_SWITCH
-    if (s.last_frame_tick != 0 && ms > 45.0) {
+    static const double hitch_ms = REXCVAR_GET(tt_hitch_ms);
+    if (s.last_frame_tick != 0 && ms > hitch_ms) {
       RexSwitchPerfHitch(s.last_frame_tick, now_tick);
     }
 #endif

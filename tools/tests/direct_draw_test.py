@@ -169,12 +169,21 @@ void DeltaForDraw(const u8 *delta) {
 @HELD@
 struct { std::atomic<size_t> waiting{0}; } g_callback_line;
 std::atomic<u32> g_note_last{0x40001000};
-bool g_vertices_wait = false;
-bool VerticesWaitingNone(u32) { return !g_vertices_wait; }
 int g_apart = 0;
-void QueueHeldApart(u32, u32, u32, u32, u32, bool) { ++g_apart; }
 @LOOKS@
+@BEGUN@
 @BOTH@
+"""
+
+# (begin_held_test.py has the program's own here: a Begin*Vertices draw that waits in the draw stream, tt_begin_held)
+NONE_BEGUN = r"""
+bool g_vertices_wait = false;
+u32 VerticesWaitingSlot(u32) { return 0; }
+bool VerticesWaitingNoneIn(size_t) { return !g_vertices_wait; }
+bool VerticesWaitBegunAlone(size_t) { return false; }
+enum class Begun : u32 { kPut, kNone, kTurnGone };
+Begun PutBegun(u32, u32, renut::gpu::direct::Key) { Check(false, "no draw is begun here"); return Begun::kNone; }
+void QueueHeldApart(u32, u32, u32, u32, u32, bool) { ++g_apart; }
 """
 
 MAIN = r"""
@@ -669,13 +678,13 @@ int main() {
 """
 
 
-def main():
-    cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++') or \
+def find_cxx():
+    return os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++') or \
         next((p for p in ('C:/devkitPro/msys2/clang64/bin/clang++.exe', 'C:/Program Files/LLVM/bin/clang++.exe') if os.path.exists(p)), None)
-    if not cxx:
-        print('SKIP: no host C++ compiler')
-        return 0
-    text = open(S.GPU + 'backend/queued.cpp', encoding='utf-8').read()
+
+
+def source_with(text, main, begun):
+    """the test's program: the program's own code with the stand-ins, 'main' behind them; 'begun': what a draw begun in the draw stream is"""
     fn = lambda start: S.between(text, start, '\n}\n', 3)
     pieces = {
         'WORDS': fn('[[gnu::always_inline]] inline u32 ChunkWordsDiffer(u32 words') + fn('inline void ShortChunkCopy('),
@@ -685,7 +694,8 @@ def main():
         'DIRECT': S.between(text, 'struct Named {\n', '\n[[gnu::cold, gnu::noinline]] void DirectVerify(') + '\n' +
                   S.between(text, '[[gnu::always_inline]] inline bool DirectDrawBegins(', '\n[[gnu::noinline]] void HeldLater('),
         'HELDKEYS': S.between(text, 'constexpr u32 kHeldSettlesMost = ', '\n// The chain has no device: its next draw') + '\n' + fn('bool HeldMarksOn() {'),
-        'HELD': fn('[[gnu::always_inline]] inline u32 TouchChunkBytes(') + S.between(text, '[[gnu::noinline]] void HeldLater(', '\n// Port 1815: QueueDraw\'s usual draw without'),
+        'HELD': fn('[[gnu::always_inline]] inline u32 TouchChunkBytes(') + S.between(text, '[[gnu::noinline]] void HeldLater(', '\n// ' + '-' * 75 + '\n// tabletennis-nx (2026-12-29): a Begin*Vertices draw as a held draw'),
+        'BEGUN': begun,
         'WAY': S.between(text, 'uint64_t g_stream_draws_before = 0', '\nvoid KeepDrawStream('),
         'LAST': 'alignas(64) u8 g_delta_device[d3d::kDeviceSnapshotSize];\n' + S.between(text, 'constexpr uint64_t kStaleWhole = ', '\n\n'),
         'LOOKS': fn('[[gnu::always_inline]] inline void WritePlainCall('),
@@ -733,9 +743,39 @@ def main():
     where = 'int main() {\n  std::mt19937_64 rng(1633);'
     assert test.count(where) == 1
     test = test[:test.index(where)]
-    source = S.source_of(text, test) + PASS + MAIN
+    source = S.source_of(text, test) + PASS + main
     for name, piece in pieces.items():
         source = source.replace('@%s@' % name, piece)
+    return source
+
+
+def run(cxx, source, prefix):
+    work = tempfile.mkdtemp(prefix=prefix)
+    try:
+        path, exe = work + '/test.cpp', work + '/test.exe'
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(source)
+        done = subprocess.run([cxx, '-std=c++20', '-O2', '-w', '-I', S.ROOT + '/app/src', '-I', S.ROOT + '/sdk/thirdparty/simde', path, '-o', exe,
+                               *(['-static'] if os.name == 'nt' else [])], capture_output=True, text=True)
+        if done.returncode:
+            print(done.stderr[:5000])
+            print('WRONG does not compile')
+            return 1
+        done = subprocess.run([exe], capture_output=True, text=True)
+        print(done.stdout.strip() or 'exit code %d' % done.returncode)
+        return done.returncode
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    cxx = find_cxx()
+    if not cxx:
+        print('SKIP: no host C++ compiler')
+        return 0
+    text = open(S.GPU + 'backend/queued.cpp', encoding='utf-8').read()
+    fn = lambda start: S.between(text, start, '\n}\n', 3)
+    source = source_with(text, MAIN, NONE_BEGUN)
     # Whoever compares with the shadow fetches the stale chunks first, and a rebase leaves none.
     if text.count('SettleShadowFromCopy()') != 2 or 'if (c.direct)\n    c.StaleGroups() = 0;' not in fn('void RebaseChain(') or \
             'const u8 *const last = LastDevice(c);' not in fn('uint64_t CheckUnmarked(uint64_t named, uint64_t marked') or \
@@ -756,22 +796,7 @@ def main():
             if min(depth) < 0 or depth[-1] or re.search(r'\b(return|break|continue|goto|throw)\b', rest) or 'SetReplayStackHeaders(' in rest:
                 print('WRONG %s: a replayed draw\'s headers are not set back behind it: %s' % (name, rest[:200]))
                 return 1
-    work = tempfile.mkdtemp(prefix='direct_draw_')
-    try:
-        path, exe = work + '/test.cpp', work + '/test.exe'
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(source)
-        done = subprocess.run([cxx, '-std=c++20', '-O2', '-w', '-I', S.ROOT + '/app/src', '-I', S.ROOT + '/sdk/thirdparty/simde', path, '-o', exe,
-                               *(['-static'] if os.name == 'nt' else [])], capture_output=True, text=True)
-        if done.returncode:
-            print(done.stderr[:5000])
-            print('WRONG does not compile')
-            return 1
-        done = subprocess.run([exe], capture_output=True, text=True)
-        print(done.stdout.strip() or 'exit code %d' % done.returncode)
-        return done.returncode
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    return run(cxx, source, 'direct_draw_')
 
 
 if __name__ == '__main__':

@@ -451,6 +451,15 @@ inline VideoState &State() {
 // call (those are cleaned only once it is done). Returns its number for render_thread::NoteDeferredReads; 0 (nothing
 // queued: the caller runs it) without the ring cleaner.
 uint64_t QueueBackgroundReads(std::function<void()> &&work);
+// tabletennis-nx (2026-12-29, tt_kick_one_wake): around a kick's flush and Video::KickLocked, under State().mutex: the ring cleaner's thread is
+// woken once for what they hand over.
+struct KickHandOver {
+  KickHandOver();
+  ~KickHandOver();
+  KickHandOver(const KickHandOver &) = delete;
+  KickHandOver &operator=(const KickHandOver &) = delete;
+  bool on = true;
+};
 // renut-ultimate (audit, 2026-12-15): returns once every work handed to QueueBackgroundReads is done (those not started are
 // run here). Before the render thread itself writes guest memory they may read (a memory export's results), or frees
 // host memory they may read (the kept exports).

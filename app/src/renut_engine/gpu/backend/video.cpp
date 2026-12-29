@@ -1217,8 +1217,25 @@ public:
     queue_.push_back({UploadRing::Range{}, ++last_ticket_, seq, work_issued_ - 1});
     works_.push_back(std::move(work));
     last_work_ticket_ = last_ticket_;
+    if (kick_ && idle_) {
+      wake_left_ = true;
+      return seq;
+    }
     LetGoAndWake(lock);
     return seq;
+  }
+
+  // tabletennis-nx (2026-12-29, tt_kick_one_wake): a kick hands over its work, and microseconds later the ranges. As the kernel signals a
+  // sleeping thread it gives it the lock, so the second hand-over waited for that thread to come up and let go (47 us a kick, on the
+  // thread that draws). Now the ranges' hand-over wakes it for both, or the kick's end when no range came. Nobody waits for
+  // the thread itself: who waits for a job takes it from the queue. Both called under State().mutex, as the hand-overs are.
+  void KickBegins() { kick_ = true; }
+  void KickEnds() {
+    kick_ = false;
+    if (!wake_left_) [[likely]]
+      return;
+    std::unique_lock lock(mutex_);
+    LetGoAndWake(lock);
   }
 
   // renut-ultimate (audit, 2026-12-15): every work handed over so far is done (video.h, WaitBackgroundReads).
@@ -1291,6 +1308,7 @@ private:
   void LetGoAndWake(std::unique_lock<std::mutex> &lock) {
     const bool wake = idle_;
     idle_ = false;
+    wake_left_ = false;
     lock.unlock();
     if (wake)
       cv_.notify_one();
@@ -1458,6 +1476,7 @@ private:
   std::mutex mutex_;
   std::condition_variable cv_, done_cv_;
   bool idle_ = false;  // the thread sleeps in cv_ (LetGoAndWake)
+  bool kick_ = false, wake_left_ = false;  // between KickBegins and KickEnds; work was queued then with the thread asleep, and it was not woken
   JobRing<Job> queue_;
   JobRing<std::function<void()>> works_;  // the functions of the queue's work, in its order
   std::atomic<uint32_t> jobs_{0};         // port 1657: in the queue, being done by the thread, or taken by who waits
@@ -2183,6 +2202,23 @@ uint64_t QueueBackgroundReads(std::function<void()> &&work) {
   if (!detail::UseRingCleaner())
     return 0;
   return detail::RingCleaner::Instance().EnqueueWork(std::move(work));
+}
+// tabletennis-nx (2026-12-29): video.h.
+REXCVAR_DEFINE_BOOL(tt_kick_one_wake, true, "Tabletennis",
+                    "Renut's renderer, deko3d: a kick wakes the upload ring cleaner's thread once, after its last hand-over, not between the "
+                    "vertex conversions' and the upload ranges', which then waited for that thread. The same work in the same order. "
+                    "false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+KickHandOver::KickHandOver() {
+  static constinit std::atomic<int8_t> key{0};
+  if (LatchedSwitch(key, [] { return REXCVAR_GET(tt_kick_one_wake); }) && ::banjo::renut_gpu::TtAbOn(100107) && detail::UseRingCleaner())
+    detail::RingCleaner::Instance().KickBegins();
+  else
+    on = false;
+}
+KickHandOver::~KickHandOver() {
+  if (on)
+    detail::RingCleaner::Instance().KickEnds();
 }
 // renut-ultimate (audit, 2026-12-15): video.h.
 void WaitBackgroundReads() {

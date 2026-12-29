@@ -91,8 +91,8 @@ def around(draw, textures, textures_h, shader, resources):
     return None
 
 
-BROKEN = [('draw', '    ++g_mesh_gen;  // banjo-nx (2026-10-27): mesh objects may name it\n  g_stream_cache_bytes -= c.bytes;\n  g_copy_pool.Free(c.copy);\n  c.copy = {};\n  c.bytes = 0;\n}\n\n// renut-ultimate',
-           '    ;\n  g_stream_cache_bytes -= c.bytes;\n  g_copy_pool.Free(c.copy);\n  c.copy = {};\n  c.bytes = 0;\n}\n\n// renut-ultimate'),
+BROKEN = [('draw', '    ++g_mesh_gen;  // banjo-nx (2026-10-27): mesh objects may name it\n  g_range_gen += std::exchange(c.named, false);\n  NoteDrop(&c);\n  g_stream_cache_bytes -= c.bytes;\n  g_copy_pool.Free(c.copy);\n  c.copy = {};\n  c.bytes = 0;\n}\n\n// renut-ultimate',
+           '    ;\n  g_range_gen += std::exchange(c.named, false);\n  NoteDrop(&c);\n  g_stream_cache_bytes -= c.bytes;\n  g_copy_pool.Free(c.copy);\n  c.copy = {};\n  c.bytes = 0;\n}\n\n// renut-ultimate'),
           ('draw', '++g_mesh_gen;  // banjo-nx (2026-10-27): entries may be erased next', ';  //'),
           ('shader', '  declaration.elements_id = DeclarationElementsId(declaration.elements);\n', ''),
           ('textures', 't.dimension != TextureDimension::Tex2D || t.stacked || t.depth != 1', 't.stacked || t.depth != 1'),

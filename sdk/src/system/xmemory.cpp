@@ -1343,11 +1343,14 @@ struct PageAccessChange {
     if (on)
       Raise();
   }
+  // Port 2092 (2026-12-29): the heap's and the chunks' first, the process's last. An answer kept by a chunk's generation is asked for again under the
+  // process's (draw.cpp, tt_readable_blocks reads that one first): with the process's raised first, one from the operation's middle could be found by the
+  // chunk's old number and be kept under the process's new one, and nothing would take it back.
   void Raise() {
-    if (global)
-      g_page_access_generation.fetch_add(1, std::memory_order_acq_rel);
     if (heap)
       heap->RaiseAccessGenerations(first, last);
+    if (global)
+      g_page_access_generation.fetch_add(1, std::memory_order_acq_rel);
   }
   ~PageAccessChange() {
     if (on)

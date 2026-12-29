@@ -731,7 +731,7 @@ REXCVAR_DECLARE(bool, renut_smaa_after_last_strip);
 banjo::renut_gpu::AaTurn AaTurnLocked(uint64_t ps_hash, bool scene, const HostSurface *target) {
   using banjo::renut_gpu::AaTurn;
   static const bool on = REXCVAR_GET(renut_aa_whole_picture) && !REXCVAR_GET(renut_smaa_after_last_strip);
-  if (!on) [[likely]]
+  if (!on)
     return AaTurn::kAsBefore;
   bool listed = false;
   for (const auto &p : CompositeAfterState().pairs)

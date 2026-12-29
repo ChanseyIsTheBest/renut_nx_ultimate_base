@@ -289,6 +289,9 @@ std::string Compare(const Case& c, const Result& a, const Result& b, bool cards)
         // The threads' stacks (70000000 to 7EFFEFFF): the renderer never reads their cards, and Card() (banjo_hot_common.h) leaves
         // them out too. (It was only the page of r1 and those below: a result that went to a caller's frame a page up was called wrong.)
         if (page >= 0x70000u && page < 0x7EFFFu) continue;
+        // A page that ends as it was (a reference taken and given back): a card says that a page may have changed.
+        const auto it = std::find_if(c.pages.begin(), c.pages.end(), [&](const Page& p) { return p.index == page; });
+        if (it != c.pages.end() && a.mem[size_t(it - c.pages.begin())] == it->before) continue;
         if (!missing++) first = page;
       }
     if (missing) {

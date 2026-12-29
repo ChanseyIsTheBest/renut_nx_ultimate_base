@@ -10,6 +10,7 @@
 #include "renut_engine/gpu/render/frame_objects.h"  // port 1563 (tested: tools/tests/frame_objects_test.py)
 #include "renut_engine/gpu/render/page_map.h"  // port 1435 (tested: tools/tests/page_map_test.cpp)
 #include "renut_engine/gpu/render/memo_check.h"  // port 1439: renut_memo_check
+#include "cpu/card_reach.h"  // port 2092
 #include "renut_engine/gpu/render/pass_counts.h"  // port 1620 (kPassDestsWhole: port 1624)
 #include "renut_engine/gpu/render/swizzle_mapping_rule.h"  // port 1436 (tested: tools/tests/swizzle_mapping_rule_test.cpp)
 #include "renut_engine/gpu/render/resolved_va_table.h"  // port 618
@@ -703,11 +704,14 @@ bool DmcWantHardwareSrgbRgba8(const TextureFetch &fetch, const HostTexture &t, b
 // the read marked the pages and the next check uploaded it again. A read still in flight over the texture's guest
 // extent is waited for first (rex/kernel/xboxkrnl/io_hooks.h; one atomic load when none is in flight, the common case;
 // at most 150 ms, then as before). Before an upload reads the bytes and before a check hashes them.
-void WaitStreamReadsLocked(HostTexture &t) {
+// tabletennis-nx (2026-12-29): true when it waited (the read's bytes may be newer than the cards read before).
+bool WaitStreamReadsLocked(HostTexture &t) {
+  uint64_t waited = 0;
   for (u32 i = 0; i < 2; ++i) {
     if (t.sample_pages[i] && t.sample_sizes[i])
-      rex::kernel::xboxkrnl::WaitAsyncReadsOver(t.sample_pages[i] << 12, t.sample_sizes[i], 150);
+      waited |= rex::kernel::xboxkrnl::WaitAsyncReadsOver(t.sample_pages[i] << 12, t.sample_sizes[i], 150);
   }
+  return waited != 0;
 }
 
 // The ends SampleHash reads of a region, and the spans between them: kSampleEndBytes, kSampleProbes and
@@ -755,8 +759,171 @@ uint64_t SampleHash(const TextureFetch &fetch, HostTexture &t) {
 // ones, whose writes land anywhere: N&B's font cache (FontCache.cpp,
 // sub_82BEB798) inflates each new glyph into its cell of a 1920x1920 texture
 // between D3DLineTexture_LockRect and D3DArrayTexture_UnlockRect.
+//
+// tabletennis-nx (2026-12-29, tt_texture_page_hashes): in Table Tennis' match 29 textures a frame have a page written near them (17,000
+// checks in 10 s, hardly ever a changed byte), and hashing them whole was 8 % of the drawing thread. Now a hash is kept for
+// each 4 KB page (render/texture_pages_rule.h; 8 bytes a page, freed with the texture) and the whole hash is the hash of
+// those, everywhere: a check hashes the pages written since the last one, as pgr3_renut_page_hashes does for vertices.
+REXCVAR_DEFINE_BOOL(tt_texture_page_hashes, true, "Tabletennis",
+                    "A texture whose store cards show a written page hashes its written pages again (a hash per 4 KB page is "
+                    "kept with it), not all of its bytes. The same uploads. Needs the store cards. false: the whole "
+                    "texture, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_texture_page_hashes_verify, false, "Tabletennis",
+                    "tt_texture_page_hashes: every texture its pages call unchanged is hashed whole all the same; a "
+                    "difference is logged and counted, and the texture goes up. A check: as slow as without")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool PageHashesOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(tt_texture_page_hashes)); });
+}
+bool PageHashesVerifyOn() {
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(tt_texture_page_hashes_verify)); });
+}
+// Since the last report: checks answered by the pages, bytes hashed for them, their textures' bytes, whole hashes taken,
+// bytes hashed for those; and since the start: answers verified, wrong ones, ones a store in the meantime explains.
+uint64_t g_page_hashes[5] = {}, g_page_hashes_checked[3] = {};
+uint64_t TexturePageHash(uint32_t page, uint32_t from, uint32_t bytes, uint64_t seed) {
+  return banjo::renut_gpu::ContentHash64(GuestPhysicalPtr<const uint8_t>(page << 12) + from, bytes, seed);
+}
+// tabletennis-nx (2026-12-29): what lies behind a page that is written in every frame has nothing written itself: 256 bytes are read, not
+// 4096. Only where the generated tree says its marks reach no further (port 2092: cpu/card_reach.h).
+REXCVAR_DEFINE_BOOL(tt_texture_page_heads, true, "Tabletennis",
+                    "tt_texture_page_hashes: of a texture's page that only the page before it was written of, the first 256 bytes are "
+                    "hashed: an unaligned store reaches no further. The same uploads. false: the whole page, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool PageHeadsOn() {
+#if defined(RENUT_CARD_REACH_256)
+  static std::atomic<int8_t> latch{0};
+  return ::rex::LatchedFlag(latch, [] { return bool(REXCVAR_GET(tt_texture_page_heads)); }) && ::banjo::renut_gpu::TtAbOn(100102);
+#else
+  return false;
+#endif
+}
+// tabletennis-nx (2026-12-29): in a match a check hashes 15 KB on average, and the hash waited 47 ns for each line: its own prefetches
+// keep 8 lines on their way, too few for this memory with the GPU at work. A page's lines are asked for while the page before is hashed.
+REXCVAR_DEFINE_BOOL(tt_texture_pages_ahead, true, "Tabletennis",
+                    "tt_texture_page_hashes: the lines of a texture's written page are asked for, into the L2, before the written page in "
+                    "front of it is hashed. Prefetches only. false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+[[gnu::always_inline]] inline void AskPageLines(uint32_t page, uint32_t bytes) {
+  const uint8_t *const at = GuestPhysicalPtr<const uint8_t>(page << 12);
+  for (uint32_t i = 0; i < bytes; i += 64)
+    __builtin_prefetch(at + i, 0, 2);
+}
+uint64_t g_page_hash_ticks = 0;  // the checks by pages, since the last report (19.2 MHz)
+[[gnu::always_inline]] inline uint64_t PageHashTicks() {
+#if defined(__SWITCH__)
+  uint64_t t;
+  __asm__ volatile("mrs %0, cntpct_el0" : "=r"(t));
+  return t;
+#else
+  return 0;
+#endif
+}
+// The whole hash by its pages. 'all': of every page; false only when the texture's cards were read in this interval.
+[[gnu::noinline]] uint64_t WholeHashByPages(HostTexture &t, bool all) {
+  if (!t.page_hashes)
+    t.page_hashes = std::make_unique<TexturePages>();
+  TexturePages &p = *t.page_hashes;
+  p.SetExtent(t.sample_pages, t.sample_sizes);
+  ++g_page_hashes[3];
+  return p.TakeWhole(u32(CardsInterval()), all, NextPageWritten, [](uint32_t page, uint32_t from, uint32_t bytes, uint64_t seed) {
+    g_page_hashes[4] += bytes;
+    return TexturePageHash(page, from, bytes, seed);
+  }, [](const uint64_t *hashes, size_t bytes) { return banjo::renut_gpu::ContentHash64(hashes, bytes); });
+}
+// tt_texture_page_hashes_verify: 't's pages say it holds the bytes of its last whole hash. Whether it does.
+[[gnu::noinline, gnu::cold]] bool PagesVerifyLocked(HostTexture &t) {
+  const TexturePages before = *t.page_hashes;
+  ++g_page_hashes_checked[0];
+  if (WholeHashByPages(t, true) == before.whole) {
+    t.page_hashes->sampled = before.sampled;
+    t.page_hashes->sampled_known = before.sampled_known;
+    if (!before.sampled_known || SampleHashOf(t.sample_pages, t.sample_sizes) == before.sampled)
+      return true;
+  }
+  // (another thread may have written it since its cards were read: then they say so now)
+  bool explained = true;
+  size_t k = 0;
+  for (u32 i = 0; i < 2; ++i) {
+    for (uint32_t at = 0; t.sample_pages[i] && at < t.sample_sizes[i]; at += kTexturePageBytes, ++k)
+      if (t.page_hashes->hashes[k] != before.hashes[k])
+        explained &= !GuestRangeCardsClean(GuestPhysicalPtr<const u8>((t.sample_pages[i] << 12) + at), 1, CardsInterval());
+  }
+  const uint64_t n = ++g_page_hashes_checked[explained ? 2 : 1];
+  if (!explained && (n <= 32 || (n & (n - 1)) == 0))
+    RGPU_WARN("[cards] texture {:08X} (physical {:08X}, {} + {} bytes) changed in a page its cards call unwritten "
+              "(tt_texture_page_hashes_verify; {} so far)",
+              t.guest_va, t.sample_pages[0] << 12, t.sample_sizes[0], t.sample_sizes[1], n);
+  t.page_hashes->sampled_known = false;
+  return false;
+}
+// Whether the texture holds the bytes its kept hashes are of, by its written pages. Its cards were read in this interval.
+[[gnu::noinline]] bool SameByPages(HostTexture &t) {
+  TexturePages &p = *t.page_hashes;
+  p.SetExtent(t.sample_pages, t.sample_sizes);
+  uint64_t hashed = 0;
+  static const bool ahead_on = REXCVAR_GET(tt_texture_pages_ahead);
+  const bool ahead = ahead_on && ::banjo::renut_gpu::TtAbOn(100103);
+  const uint64_t began = PageHashTicks();
+  const bool same = p.Same(u32(CardsInterval()), PageHeadsOn(), NextPageWritten, [ahead](uint32_t page, uint32_t bytes) {
+    if (ahead) [[likely]]
+      AskPageLines(page, bytes);
+  }, [&](uint32_t page, uint32_t from, uint32_t bytes, uint64_t seed) {
+    hashed += bytes;
+    return TexturePageHash(page, from, bytes, seed);
+  });
+  g_page_hash_ticks += PageHashTicks() - began;
+  if (!same)
+    return false;
+  ++g_page_hashes[0];
+  g_page_hashes[1] += hashed;
+  g_page_hashes[2] += uint64_t(t.sample_pages[0] ? t.sample_sizes[0] : 0) + (t.sample_pages[1] ? t.sample_sizes[1] : 0);
+  return !PageHashesVerifyOn() || PagesVerifyLocked(t);
+}
+void ReportPageHashes() {
+  if (g_page_hashes[0] | g_page_hashes[3]) {
+    constexpr double mb = 1.0 / 1048576.0;
+    RGPU_INFO("[renut] texture page hashes (tt_texture_page_hashes), 600 frames: {} checks by their written pages ({:.1f} MB "
+              "hashed of {:.1f}, {:.1f} ms), {} whole hashes taken ({:.1f} MB hashed); verified so far {}, wrong {}, written meanwhile {}",
+              g_page_hashes[0], double(g_page_hashes[1]) * mb, double(g_page_hashes[2]) * mb, double(g_page_hash_ticks) / 19200.0,
+              g_page_hashes[3], double(g_page_hashes[4]) * mb, g_page_hashes_checked[0], g_page_hashes_checked[1],
+              g_page_hashes_checked[2]);
+    // Which textures: the eight with the most pages hashed.
+    std::pair<uint32_t, HostTexture *> top[8] = {};
+    for (auto &[va, texture] : g_textures) {
+      if (!texture || !texture->page_hashes)
+        continue;
+      const uint32_t pages = texture->page_hashes->looks.whole;
+      if (pages > top[7].first) {
+        top[7] = {pages, &*texture};
+        std::sort(std::begin(top), std::end(top), [](const auto &a, const auto &b) { return a.first > b.first; });
+      }
+    }
+    std::string line;
+    for (const auto &[pages, t] : top) {
+      if (!t)
+        break;
+      const TexturePages &p = *t->page_hashes;
+      line += fmt::format("; {:08X} {}x{} at {:08X} + {} and {:08X} + {}: {} checks, {} pages of {:05X}..{:05X}, {} heads", t->guest_va, t->width,
+                          t->height, p.pages[0] << 12, p.sizes[0], p.pages[1] << 12, p.sizes[1], p.looks.checks, pages, p.looks.first,
+                          p.looks.last, p.looks.heads);
+    }
+    RGPU_INFO("[renut] the textures hashed most{}", line);
+    for (auto &[va, texture] : g_textures)
+      if (texture && texture->page_hashes)
+        texture->page_hashes->looks = {};
+  }
+  std::fill(std::begin(g_page_hashes), std::end(g_page_hashes), 0);
+  g_page_hash_ticks = 0;
+}
+
 uint64_t ContentHash(const TextureFetch &fetch, HostTexture &t) {
   KnowGuestExtent(fetch, t);
+  if (PageHashesOn()) [[likely]]
+    return WholeHashByPages(t, true);
   uint64_t hash = 0;
   for (u32 i = 0; i < 2; ++i) {
     const uint32_t page = t.sample_pages[i], size = t.sample_sizes[i];
@@ -930,14 +1097,35 @@ uint64_t g_cards_whole[2] = {};  // port 1094: whole hashes taken, uploads they 
 
 // The bytes may have changed: they are hashed (its cards, if any, are read already).
 [[gnu::noinline]] uint64_t HashAgain(const TextureFetch &fetch, HostTexture &t, bool sampled, bool cards) {
-  WaitStreamReadsLocked(t);  // pgr3-nx (2026-12-03): a stream read still writing it
-  uint64_t hash = sampled ? SampleHash(fetch, t) : ContentHash(fetch, t);
+  const bool waited = WaitStreamReadsLocked(t);  // pgr3-nx (2026-12-03): a stream read still writing it
+  // tabletennis-nx (2026-12-29, tt_texture_page_hashes): the pages written since its hashes were taken are hashed first. All
+  // the same: both hashes are the ones kept. (A read waited for marked its pages after their cards were read: all of them.)
+  const bool by_pages = cards && !waited && PageHashesOn();
+  // (In-run A/B 100101: its off half hashes every page, the bytes hashed without the key. The hash itself stays the pages': another one
+  // would send every texture up again at each change of halves.)
+  const bool written_only = ::banjo::renut_gpu::TtAbOn(100101);
+  const bool same = by_pages && written_only && t.page_hashes && SameByPages(t);
+  const auto whole = [&] {
+    return same ? t.page_hashes->whole : by_pages ? WholeHashByPages(t, !written_only) : ContentHash(fetch, t);
+  };
+  uint64_t hash;
+  if (!sampled) {
+    hash = whole();
+  } else if (same && t.page_hashes->sampled_known) {
+    hash = t.page_hashes->sampled;
+  } else {
+    hash = SampleHash(fetch, t);
+    if (same) {
+      t.page_hashes->sampled = hash;
+      t.page_hashes->sampled_known = true;
+    }
+  }
   static const bool cards_whole = REXCVAR_GET(renut_cards_whole_texture_hash);
   if (cards && sampled && cards_whole && !t.gpu_written) {  // port 1094: a page of it was written since its last check
     const uint64_t kept = t.content_hash;
     hash = WholeCheckedHash(hash, t.uploaded, t.content_hash, t.lock_whole_hash, t.lock_whole_known, [&] {
       ++g_cards_whole[0];
-      return ContentHash(fetch, t);
+      return whole();
     });
     if (t.content_hash != kept) {
       const uint64_t n = ++g_cards_whole[1];
@@ -3841,6 +4029,8 @@ void AdvanceTextureFrameLocked() {
   g_texture_epoch_filter.NextFrame();  // port 1613
   frame_objects::NextFrame();  // port 1563
   g_recheck.clear();  // port 1095: the new frame's first checks see them
+  if (g_frame % 600 == 0) [[unlikely]]
+    ReportPageHashes();  // tabletennis-nx (2026-12-29)
   ApplyUnlocksLocked();
   CheckLevelTexturesLocked();  // port 1078
   LookAfterRestingResolvesLocked();  // port 2024

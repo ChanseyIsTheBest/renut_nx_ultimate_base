@@ -3,7 +3,8 @@ cleaned only after the work queued before it, and nobody goes on before what the
 
 The class's own text is compiled with stand-ins for the rest. 'old' takes out the jobs waiting threads run (taken_), to see
 that the test finds what the audit of 2026-12-15 found. Port 1657: small hand-offs cleaned at once (HandOver), and 'dropped': a
-hand-off with nothing in it that stands for the work alone, as before that port. Needs a host C++ compiler (CXX, or clang++/g++); skipped without.
+hand-off with nothing in it that stands for the work alone, as before that port. tabletennis-nx (tt_kick_one_wake): kicks around the hand-overs, and 'asleep':
+a kick's end that does not wake the thread. Needs a host C++ compiler (CXX, or clang++/g++); skipped without.
 """
 import os
 import re
@@ -35,10 +36,13 @@ def main():
     empty = 'return jobs_.load(std::memory_order_relaxed) ? last_ticket_ : 0;'
     assert body.count(empty) == 1
     dropped = body.replace(empty, 'return work_done_ < work_issued_ ? last_work_ticket_ : 0;')
+    left = 'if (!wake_left_) [[likely]]'
+    assert body.count(left) == 1
+    asleep = body.replace(left, 'if (wake_left_ || !wake_left_)')
     assert body.count('AddJobsLocked(') == 5  # (its own, the ranges, the work, and a job's end at both ends)
     bad = 0
     with tempfile.TemporaryDirectory() as d:
-        for name, text in (('new', body), ('old', old), ('dropped', dropped)):
+        for name, text in (('new', body), ('old', old), ('dropped', dropped), ('asleep', asleep)):
             src, exe = os.path.join(d, name + '.cpp'), os.path.join(d, name + '.exe')
             open(src, 'w', encoding='utf-8').write(stand.replace('@CLASS@', text))
             extra = ['-static'] if os.name == 'nt' else ['-pthread']

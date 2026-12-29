@@ -23,7 +23,8 @@ if A.restore:
         if t2 != text:
             k += 1
             with open(p, 'w', encoding='utf-8', newline='') as f: f.write(t2)
-    if os.path.exists(os.path.join(A.gen, 'card_holes.txt')): os.remove(os.path.join(A.gen, 'card_holes.txt'))
+    for name in ('card_holes.txt', 'card_reach.h'):   # (port 2092: the marks are out, so is the tree's word for them)
+        if os.path.exists(os.path.join(A.gen, name)): os.remove(os.path.join(A.gen, name))
     print('card_spill: %d files put back' % k); sys.exit()
 SZ = {'U8': 1, 'U16': 2, 'U32': 4, 'U64': 8, 'F32BE': 4, 'F64BE': 8, 'F32ANY': 4, 'F64ANY': 8, 'F32X2BE': 8, 'V128': 16}
 FUNC = re.compile(r'^(?:(?:\[\[[\w:, ]+\]\]|BANJO_HOT_ROOT_SPEC) )*static (?:inline )?(?:\[\[[\w:, ]+\]\] )?void f_\w+\(')

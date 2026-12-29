@@ -23,7 +23,7 @@ struct RenderRange { uint64_t begin, end; RenderRange(uint64_t b, uint64_t e) : 
 }
 constexpr int kJobs = 4000;
 std::atomic<int> g_written[kJobs], g_cleaned[kJobs];
-std::atomic<int> g_bad_order{0}, g_bad_wait{0}, g_bad_work_wait{0};
+std::atomic<int> g_bad_order{0}, g_bad_wait{0}, g_bad_work_wait{0}, g_not_woken{0};
 void Spin() {
   thread_local std::minstd_rand r(std::random_device{}());
   const int n = int(r() % 40);
@@ -109,10 +109,33 @@ int main(int argc, char **) {
     }
   });
   std::minstd_rand r(12345);
+  bool kick = false;
+  int sleeps = 0;
   for (int i = 0; i < kJobs; ++i) {
+    // tabletennis-nx (tt_kick_one_wake): a kick around the work, the hand-off, both or neither
+    if (!kick && r() % 2) {
+      c.KickBegins();
+      kick = true;
+    }
+    if (!kick && r() % 8 == 0)
+      std::this_thread::sleep_for(std::chrono::microseconds(300));  // (the thread goes to sleep)
     const uint64_t seq = c.EnqueueWork([i] { Spin(); g_written[i].store(1); });
     if (seq != uint64_t(i) + 1)
       ++g_bad_order;
+    if (kick && r() % 2) {
+      c.KickEnds();
+      kick = false;
+      if (r() % 16 == 0 && sleeps < 200) {  // nothing more is handed over: the thread must have been woken for it
+        ++sleeps;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!g_written[i].load() && std::chrono::steady_clock::now() < until)
+          std::this_thread::yield();
+        if (!g_written[i].load()) {
+          ++g_not_woken;
+          break;
+        }
+      }
+    }
     if (r() % 8 == 0) {
       c.WaitWork();
       for (int k = 0; k <= i; ++k)
@@ -146,14 +169,22 @@ int main(int argc, char **) {
       check(i + 1);
     }
   }
+  if (kick)
+    c.KickEnds();
   c.Wait(UINT64_MAX);
-  check(kJobs);
+  if (!g_not_woken.load())
+    check(kJobs);
   {
     std::lock_guard lock(m);
     end = true;
     cv.notify_one();
   }
   stage.join();
+  if (g_not_woken.load()) {
+    std::printf("FAIL: the thread was not woken for a kick's work\n");
+    std::fflush(stdout);
+    std::_Exit(1);
+  }
   for (int i = 0; i < 200 && render_thread::g_done.load() != kJobs; ++i)  // (told after the lock is let go)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   const bool told = render_thread::g_done.load() == kJobs;

@@ -619,6 +619,20 @@ def own_marks(path, hot, text):
 
 
 HOLES = 'card_holes.txt'
+REACH = 'card_reach.h'   # port 2092: the tree's own word that no store reaches further past a marked page (app/src/cpu/card_reach.h)
+REACH_TEXT = ('// Written by tools/card_pages.py: every store of this tree is marked, at most so many bytes in front of what it writes (app/src/cpu/card_reach.h).\n'
+              '#pragma once\n#define REX_CARD_REACH %d\n')
+
+
+def forget(gen):
+    """the tree's word taken back: its text is about to change, or a place of it stayed open"""
+    if os.path.exists(os.path.join(gen, REACH)): os.remove(os.path.join(gen, REACH))
+
+
+def vouch(gen):
+    p, text = os.path.join(gen, REACH), REACH_TEXT % KSPILL
+    if not os.path.exists(p) or open(p, encoding='utf-8', newline='').read() != text:   # (an unchanged file keeps its time: nothing is compiled again)
+        with open(p, 'w', encoding='utf-8', newline='\n') as f: f.write(text)
 
 
 def _one(p):
@@ -647,7 +661,10 @@ def main():
     if a.only: return 0   # (a look at a part of the tree says nothing about the rest)
     if left:
         with open(p, 'w', encoding='utf-8', newline='\n') as f: f.write('\n'.join(left) + '\n')
-    elif os.path.exists(p): os.remove(p)
+        forget(a.gen)
+    else:
+        if os.path.exists(p): os.remove(p)
+        if F: vouch(a.gen)
     return 0
 
 

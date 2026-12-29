@@ -63,12 +63,20 @@ TEST = r'''
 #include "renut_engine/gpu/render/steady_draw_rule.h"
 namespace fmt { using std::format; }
 #define RGPU_INFO(...) ((void)0)
-#define REXCVAR_GET(x) 0
+#include <atomic>
+#include <string_view>
+#include "rex/latched_switch.h"
+bool g_rebinds = false;       // tt_steady_rebinds: in the runs 2 to 4
+#define REXCVAR_GET(x) (g_rebinds && std::string_view(#x) == "tt_steady_rebinds")
+namespace rex::cvar { enum class Lifecycle { kInitOnly }; struct Defined { int lifecycle(Lifecycle) const { return 0; } }; }
+#define REXCVAR_DEFINE_BOOL(name, ...) static const int name##_defined = rex::cvar::Defined()
 int g_fail = 0;
 void Check(bool ok, const char *what) {
   if (!ok && g_fail++ < 8)
     std::printf("WRONG %s\n", what);
 }
+namespace banjo::renut_gpu { extern int g_ab_off_plain; inline bool TtAbOn(int n) { return g_ab_off_plain < 100000 || (g_ab_off_plain != 100000 && g_ab_off_plain != n && g_ab_off_plain != n / 100 * 100); } }
+inline int AbOfKept() { return banjo::renut_gpu::g_ab_off_plain < 100000 ? banjo::renut_gpu::g_ab_off_plain : 0; }
 namespace banjo::renut_gpu::record { inline bool InlineOps(const void *) { return true; } }
 namespace banjo::renut_gpu {
 enum : unsigned { kDwFastDraw, kDwFastDrawTail, kDwEntry, kDwCount };
@@ -159,7 +167,9 @@ struct FastState {
   uint64_t rs_epoch = 0, viewport_made = 0, steady_chunks[2] = {}, steady_vs_groups = 0, steady_ps_groups = 0, key_spec_answers = 0;
   size_t viewport_tiles = 0;
   uint64_t bind_layout_epoch = 0;
-  ShaderRecord *vs = nullptr, *ps = nullptr;
+  ShaderRecord *vs = nullptr, *ps = nullptr, *steady_ps = nullptr;
+  u32 steady_vertex = 0;
+  bool steady_alpha = false;
   const VertexDeclarationRecord *declaration = nullptr;
   const u32 *shader_strides = nullptr;
   plume::RenderShader *host_vs = nullptr, *host_ps = nullptr;
@@ -175,13 +185,13 @@ struct FastState {
       target_words[5] = {};
   u8 steady_primitive = 0, steady_headers = 0, steady_restate = 0, steady_base = 0;
   bool valid = false, hooked = false, target_words_valid = false, rs_sig_valid = true, steady_split = false, steady_timed = false, depth_only = false,
-       steady_depth_writes = true, steady_depth_restore = true, vs_texture_fetch = false, declaration_from_va = false, blend_used = false,
+       steady_depth_writes = true, steady_depth_restore = true, vs_texture_fetch = false, steady_fetch = false, fetch_kept = false, declaration_from_va = false, blend_used = false,
        export_none = false, textures_valid = true, tex_bytes_valid = true;
 };
 FastState g_fast_single;
 constexpr u8 kSteadyNotMade = 0xFE, kRestateAsk = 0, kRestateYes = 1, kRestateNo = 2, kRestatePassed = 3;
 struct { uint64_t seq = 0; } g_viewport_reuse;
-struct Shared { u32 alpha_threshold = 0; float resolution_scale = 0, pad_1352[2] = {}; u64 memexport_address = 0; } g_draw_sc;
+struct Shared { u32 tessellation[4] = {}; u32 alpha_threshold = 0; float resolution_scale = 0, pad_1352[2] = {}; u64 memexport_address = 0; } g_draw_sc;
 using SharedConstants = Shared;
 template <class A, class B> void SetShared(Shared &, A &a, const B &b) { a = b; }
 auto &DrawSharedLocked() { return g_draw_sc; }
@@ -197,6 +207,9 @@ VideoState &State() { return g_state; }
 struct { bool active = false; } g_uip;
 struct { u32 target_va = 0; } g_cube_half;
 struct { const void *target = nullptr; } g_smaa_strips;
+bool AnotherStripLocked(const u8 *) { return false; }  // (no strips here)
+bool StripsKeepStateOn() { return true; }
+bool StatePrimitiveOn() { return true; }
 namespace Video {
 struct Ring { size_t CurrentChunk() const { return 0; } } ring;
 Ring &UploadsLocked() { return ring; }
@@ -214,7 +227,7 @@ u32 g_fetch_3d_mask = 0, g_draw_cube_mask = 0, g_restated_fills = 0, g_viewport_
 size_t g_split_chunks = 12;
 uint8_t g_fast_pipeline_stamp = 0;
 enum { kFwOn, kFwVerify, kFwDropUnusedDepth, kFwPredicationFull, kFwDepthRestore, kFwHandOverSampled, kFwMemexportKept, kFwUnread };
-enum { kFtOn, kFtStateObjects, kFtSteadyUp, kFtPipelineAsks, kFtStateAhead, kFtStatePasses, kFtStatePassShaders, kFtStateBeforeHook };
+enum { kFtOn, kFtStateObjects, kFtSteadyFetch, kFtSteadyUp, kFtPipelineAsks, kFtStateAhead, kFtStatePasses, kFtStatePassShaders, kFtStateBeforeHook };
 constexpr bool Fw(uint64_t w, u32 b) { return (w >> b) & 1; }
 constexpr bool Ft(uint64_t w, u32 b) { return (w >> b) & 1; }
 constexpr uint64_t kEwMade = 1, kEwBeforeSteady = 6, kEwStrips = 8, kEwSplit = 16;
@@ -288,35 +301,66 @@ u64 g_from_object = 0, g_whole_found = 0, g_fast = 0, g_others = 0, g_others_who
 @PASSMODEL@
 bool SteadyMakeLocked(FastState &f, uint64_t, bool object = false) { if (f.hooked && !object) return false; f.steady_headers = 0; return true; }
 @OBJECT@
-struct Restate { const StateObject *object; u32 stages; bool behind_pass = false, targets = false, hooked = false; };
+struct Restate { const StateObject *object; u32 stages; bool behind_pass = false, targets = false, hooked = false, other_fetches = false; SpecKeep *keep = nullptr; };
+void RestateBindsLocked(plume::RenderCommandList *, FastState &f, const u8 *, u32, u32, uint64_t) {
+  g_bound.pipeline = f.pipeline;
+  std::memcpy(f.steady_bound, &g_bound, sizeof(f.steady_bound));
+}
+void SteadyRunCount() { g_fast_single.steady_armed = g_fast_single.seq; }
+u32 g_steady_rebinds = 0, g_steady_vertices = 0;
 constexpr u32 kStBound = 1, kStEpochs = 2, kStTargets = 3, kStWords = 4, kStWhyCount = 9;
 @PASSWAY@
 void StateObjectTake(FastState &f, StateObject &o, const u8 *, u32, uint64_t) {
   f.rs_epoch = o.rs_epoch, f.viewport_made = o.viewport_made, f.viewport = o.viewport;
   f.ps = o.ps, f.steady_primitive = u8(o.name.primitive), f.pipeline = o.pipeline, f.kp = &o.entry->key, f.hooked = o.hooked, f.draw_texture_mask = 1;
 }
-int SteadyDrawLocked(const u8 *device, const DrawCall &call, const ReplayConstants *, const struct MadeGeometry *&, const Restate *restate) {
+// (As the program's own: what is bound, the epochs and the targets asked; the textures filled and the block's words settled once all of it stands, and
+// all asked again; behind a pass, or behind a geometry or a fill that ended the one the draw was to be in, all of it made good first.)
+int SteadyDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *, const struct MadeGeometry *&, const Restate *restate) {
   FastState &f = g_fast_single;
+  const u8 *const device = device_state;
+  const ChainHint &chain = g_chain_hint;
   Check(!g_ended, "behind an end of the kept state the fast way draws");
   GeometryDraw();
+  const uint64_t fw = banjo::renut_gpu::g_draw_switches.w[banjo::renut_gpu::kDwFastDraw], ft = f.steady_ft;
+  const bool whole = true, base_draw = false, refill = restate || g_other_textures;
+  const struct { u32 whole_base, first_vertex; } geometry{VertexOf(device), 0};
+  const u32 same_bytes = 0;
+  const SteadyFetch fetch;
+  bool filled = !refill, rebound = false;
+  u32 why = kStWhyCount;
   if (!restate) {  // (the draw before's own state: its targets' words are compared there)
     if ((g_chain_hint.fields & kFieldTargets) && std::memcmp(device + kTargetsAt, f.target_words, 20) != 0) return 0;
     if (call.primitive != f.steady_primitive) return 0;
-    if (!SteadyStands(f)) return 0;
+  } else {
+    f.steady_vertex = geometry.whole_base, SetBaseVertex(g_draw_sc, f.steady_vertex);
+    if (restate->behind_pass && !Fw(fw, kFwVerify)) {
+      filled = true;
+      if (RestateBehindPassLocked(f, *restate, device, 1, 0, true, {}) != kStWhyCount) return 0;
+    }
+  }
+again:
+  if (!g_state.list_open || g_bound.generation != g_state.list_generation || std::memcmp(f.steady_bound, &g_bound, sizeof(f.steady_bound)) != 0 ||
+      geometry.whole_base != f.steady_vertex)
+    why = kStBound;
+  else if (!SteadyStands(f))
+    why = kStEpochs;
+  if (!filled && why == kStWhyCount && !Fw(fw, kFwVerify)) {
+    filled = true;
+    if (restate ? RestateSettleLocked(f, *restate->keep, device, 1, 0, true, false, {}) : RestateSettleLocked(f, g_keep, device, 1, 0, true, false, {})) goto again;
+    why = kStWords;
+  }
+  if (why != kStWhyCount) {
+@REBIND@
+    if (!(restate && restate->behind_pass && Fw(fw, kFwVerify))) return 0;
+  }
+  if (restate) {
+    ++g_from_object, g_whole_found += g_want.whole;
+    g_armed = Fw(fw, kFwVerify);
+    if (g_armed) return 0;  // (banjo_renut_fast_draw_verify: the fast way draws it, to be compared)
+  } else {
     if (f.hooked) Check(false, "a steady draw of a composite runs no hook");
     ++g_steady;
-  } else {
-    // (As the program's own: the textures filled and the block's words settled once the rest stands; behind a pass all of it made good first.)
-    if (restate->behind_pass && !((banjo::renut_gpu::g_draw_switches.w[banjo::renut_gpu::kDwFastDraw] >> kFwVerify) & 1)) {
-      if (RestateBehindPassLocked(f, *restate, device, 1, 0, true) != kStWhyCount) return 0;
-    } else if (!restate->behind_pass) {
-      if (!SteadyStands(f)) return 0;
-      if (!RestateSettleLocked(f, *restate->object, device, 1, 0, true, false)) return 0;
-    }
-    if (!((banjo::renut_gpu::g_draw_switches.w[banjo::renut_gpu::kDwFastDraw] >> kFwVerify) & 1) && !SteadyStands(f)) return 0;
-    ++g_from_object, g_whole_found += g_want.whole;
-    g_armed = (banjo::renut_gpu::g_draw_switches.w[banjo::renut_gpu::kDwFastDraw] >> kFwVerify) & 1;
-    if (g_armed) return 0;  // (banjo_renut_fast_draw_verify: the fast way draws it, to be compared)
   }
   Check(f.rs_epoch == g_want.answer, restate ? "an object's answers are this draw's" : "a steady draw's answers are this draw's");
   Check(f.viewport_made == g_want.viewport && f.viewport.number == g_want.viewport, "the viewport is this draw's");
@@ -345,6 +389,7 @@ bool DrawAnyLocked(const u8 *device, const DrawCall &call, const ReplayConstants
   const u32 fields = g_chain_hint.fields;
   ++g_fast, g_behind_hook = false;
   g_ended = false;
+  f.steady_vertex = VertexOf(device), SetBaseVertex(g_draw_sc, f.steady_vertex);
   const bool follows = f.valid && f.seq && g_chain_hint.seq == f.seq + 1;
   const bool targets = !follows || std::memcmp(f.target_words, device + kTargetsAt, 20) != 0 || f.surface_epoch != SurfaceEpochLocked();
   f.steady_seq = 0, f.steady_restate = kRestateAsk;  // (DrawOneLocked)
@@ -506,7 +551,7 @@ int main(int argc, char **argv) {
   std::mt19937_64 rng(1801);
   const int passes = argc > 1 ? std::atoi(argv[1]) : 0;  // 0: a game with none; 1: with the switch off; 2: on
   auto &sw = banjo::renut_gpu::g_draw_switches.w;
-  g_composites = passes != 0, g_hook_kept = passes >= 3, g_always_on = passes == 4;
+  g_composites = passes != 0, g_hook_kept = passes >= 3, g_always_on = passes == 4, g_rebinds = passes >= 2;
   g_tail = 1 | 1 << kFtStateObjects | 1 << kFtSteadyUp | 1 << kFtStateAhead | u32(passes >= 2) << kFtStatePasses | u32(passes >= 2) << kFtStatePassShaders | u32(passes >= 2) << kFtStateBeforeHook;
   sw[banjo::renut_gpu::kDwFastDraw] = kFwPlain, sw[banjo::renut_gpu::kDwFastDrawTail] = g_tail, sw[banjo::renut_gpu::kDwEntry] = kEwMade;
   g_keep.vs_entry = g_keep.ps_entry = nullptr;
@@ -566,12 +611,22 @@ int main(int argc, char **argv) {
       if (rng() % 4000 == 0) { RunRow(); ++g_world_model, ++g_packet_epoch, SteadyOffLocked(); }  // a record went (ForgetSpecKeepLocked ends the kept state)
       if (passes && rng() % 12 == 0)
         for (u32 k = 1 + rng() % 2; k; --k) Pass(u32(rng() % 11));
+      if (passes && rng() % 16 == 0) {  // tt_steady_rebinds: the next draw's own textures or geometry end the pass, and no draw or pass stands between
+        RunRow();
+        const u32 how = u32(rng() % 4);
+        g_other_textures = how != 3, g_geometry_unbinds = how >= 2, g_fill_unbinds |= how == 1;
+        if (how != 1 && how != 3) g_texture.layout = plume::RenderTextureLayout::COLOR_WRITE;
+      }
       const DrawCall call{st.primitive, 0, false, s.image ? g_device.data() : nullptr};
       if (s.image) ImageDraw(call); else HoldDraw(call);
       if (g_row.size() >= 1 + rng() % 32) RunRow();
     }
     RunRow();
     Tiles({});
+    if (passes >= 2 && n % 32 == 0) {  // (the halves of an A/B between frames: what one kept stands in the other)
+      constexpr int kHalves[] = {0, 0, 0, 100200, 0, 0, 100213};
+      banjo::renut_gpu::g_ab_off_plain = kHalves[n / 32 % 7];
+    }
   }
   const std::string said = StateObjectsReport();
   const double share = 100.0 * double(g_from_object) / double(g_others), whole = 100.0 * double(g_whole_found) / double(g_others_whole);
@@ -587,6 +642,8 @@ int main(int argc, char **argv) {
     // (with port 1894's redirect every state is drawn into two sets of targets, and needs an object for each: fewer are found)
     Check(passes == 1 ? behind < 1 : behind > (g_always_on ? 8 : g_hook_kept ? 20 : 30), "the draws behind a pass are found with the switch on");
     Check((said.find("renut_state_passes") != std::string::npos) == (passes >= 2), "the 10 s line says so");
+    std::printf("%llu draws ended their own pass; %u bound again, %u steady ones with another base vertex\n", (unsigned long long)g_own_ends, g_steady_rebinds, g_steady_vertices);
+    Check(g_own_ends > 500 && (g_rebinds ? g_steady_rebinds > 200 && g_steady_vertices > 200 : !g_steady_rebinds && !g_steady_vertices), "they stay on the short way with the switch on");
     std::printf("%llu draws of an effect's shader by their state's object; %llu passes that mix textures, %llu looked at\n",
                 (unsigned long long)g_effect_draws, (unsigned long long)g_look_draws, (unsigned long long)g_looks);
     Check(g_look_draws > 500 && g_looks > 100 && (passes >= 2 ? g_effect_draws > 2000 : !g_effect_draws), "an effect's draws are found with the switch on");
@@ -657,6 +714,11 @@ const HostSurface *g_model_bound[5] = {};    // what the framebuffer that is bou
 u64 g_model_bound_epoch = 0;
 bool g_model_layout = false;                 // whether the draws' layout is bound
 u32 g_redirect = 0;                          // the words answer other surfaces (port 1894)
+bool g_other_textures = false, g_geometry_unbinds = false;  // of the next draw: its slots are others than the draw before's; its geometry copies
+u64 g_own_ends = 0;                          // draws whose own fill or geometry ended the pass they were to be in
+u32 VertexOf(const u8 *device) { return GuestDevice(device).U32(d3d::kDeviceOffsetStreamSources) / 16; }  // where its vertices begin
+void SetBaseVertex(Shared &sc, u32 base) { if (sc.tessellation[3] != base) sc.tessellation[3] = base, g_sc_dirty |= 2; }
+void PassEnds() { std::memset(g_model_bound, 0, sizeof(g_model_bound)), g_bound.framebuffer = nullptr, g_bound.pipeline = nullptr, ++g_own_ends; }
 int g_export_buffer = 0;
 u64 SurfaceEpochLocked() { return g_surface_epoch; }
 u64 FramebufferEpochLocked() { return g_framebuffer_epoch; }
@@ -721,7 +783,11 @@ void BindDrawLayoutLocked(plume::RenderCommandList *, VideoState &, bool) { g_bo
 void BindPushedLocked(plume::RenderCommandList *) { g_bound.pushed_ubos = g_bound.shared_words_set = true; }
 // The slots filled: the texture for sampling, of the epochs of now. Some fills copy, with buffers of their own.
 void FillModel(FastState &f) {
-  if (g_texture.layout != plume::RenderTextureLayout::SHADER_READ) g_texture.layout = plume::RenderTextureLayout::SHADER_READ, ++g_layout_epoch;
+  if (g_texture.layout != plume::RenderTextureLayout::SHADER_READ) {
+    g_texture.layout = plume::RenderTextureLayout::SHADER_READ, ++g_layout_epoch;
+    if (g_other_textures) PassEnds();  // (moved for sampling, outside a pass)
+  }
+  g_other_textures = false;
   if (std::exchange(g_fill_unbinds, false)) g_bound.memexport = nullptr, g_bound.framebuffer = nullptr, g_bound.layout = g_bound.pushed_ubos = false;
   f.fx[0].transition[0] = &g_texture;
   f.texture_epoch = g_filled[0] = g_texture_epoch, f.depth_epoch = g_filled[1] = g_depth_epoch, f.texture_frame = g_filled[2] = g_texture_frame;
@@ -729,15 +795,18 @@ void FillModel(FastState &f) {
 }
 void GeometryDraw() {
   if (std::exchange(g_geometry_ends, false)) g_state.list_open = false;
+  if (std::exchange(g_geometry_unbinds, false)) PassEnds(), g_bound.layout = g_bound.pushed_ubos = g_model_layout = false;
 }
 struct StateObject;
-bool RestateSettleLocked(FastState &f, const StateObject &, const u8 *, uint64_t, u32, bool refill, bool behind_pass) {
+struct SteadyFetch { const DrawCall *call = nullptr; u32 fields = 0; bool others = false; };  // (no shader of this game reads by address)
+bool RestateSettleLocked(FastState &f, SpecKeep &, const u8 *, uint64_t, u32, bool refill, bool behind_pass, const SteadyFetch &) {
   if (refill) FillModel(f);
   if (!f.steady_seq || (f.bind_layout_epoch != g_layout_epoch && !behind_pass)) return false;
   if (!g_bound.pushed_shared_valid) {
     if (!behind_pass) return false;
     PushSharedConstants(nullptr, g_draw_sc);
   }
+  PushSharedDirty();
   return true;
 }
 // What SteadyDrawLocked asks of every draw it makes: what is bound, and the epochs.
@@ -770,7 +839,7 @@ void HookedDrawn(FastState &f) {
   if (g_rng() % 2) g_texture.layout = plume::RenderTextureLayout::COLOR_WRITE;
   if (g_rng() % 2) g_redirect ^= 2, ++g_surface_epoch;
   if (g_rng() % 3 == 0) f.surface_epoch = g_surface_epoch, f.layout_epoch = 0, f.textures_valid = false, f.steady_seq = 0;  // (StoreFastStateLocked behind the hook)
-  HookPassedLocked(f, g_shader);
+  HookPassedLocked(f, true);
   g_behind_hook = true;
 }
 void DrawnModel(const u8 *device, const FastState &f) {
@@ -789,6 +858,8 @@ void DrawnModel(const u8 *device, const FastState &f) {
         t.colors[0]->layout == plume::RenderTextureLayout::COLOR_WRITE, "the layouts are a draw's");
   Check(!t.colors[0]->handed && !t.depth->handed && !(t.colors[1] && t.colors[1]->handed), "no resolve is left in a target");
   Check(!g_restore_due, "the depth is restored");
+  Check(g_draw_sc.tessellation[3] == VertexOf(device) && f.steady_vertex == VertexOf(device), "the base vertex is this draw's");
+  Check(g_bound.pipeline == f.pipeline, "the pipeline is bound");
   g_hooks_wanted += Hooked(d.U32(d3d::kDeviceOffsetPixelShader));
   Check(g_hooks_wanted == g_hooks + Hooked(d.U32(d3d::kDeviceOffsetPixelShader)), "every composite before this draw ran its hook once");
 }
@@ -827,6 +898,7 @@ def program(text, draw, head, inl):
         # Port 1892: the kept state's ends, and the way behind a pass.
         'PASSED': between(draw, 'void SteadyOffLocked() {', '\n', 1) + fn(draw, 'void SteadyPassedLocked() {'),
         'PASSMODEL': PASSMODEL,
+        'REBIND': between(draw, '    // tt_steady_rebinds: the geometry or the fill moved what is bound', '    const bool rebinds = why == kStBound'),
         'BEFOREHOOK': between(draw, '  if (g_state_head.want && ', '    StateObjectNoteLocked();\n', len('    StateObjectNoteLocked();\n')),
         'HOOKPASSED': fn(draw, 'void CompositeHookUnbind() {') + fn(draw, '[[gnu::noinline]] static void HookPassedLocked('),  # port 1894
         'PASSWAY': fn(draw, '[[gnu::always_inline]] inline bool SampledLayoutsHold(const FastState &f) {') + between(inl, "// Port 1892: the targets of a draw behind a pass, as FastDrawLocked finds them", "// The state's binds, as FastDrawLocked's"),
@@ -862,7 +934,9 @@ BROKEN_PASSES = [
     ("the layout not bound again", 'inl', '  if (!g_bound.layout)\n    BindDrawLayoutLocked(cmd, s, true);\n', ''),
     ("the export buffer not bound again", 'inl', 'if (!DrawMemExportLocked(s, cmd, sc, Fw(fw, kFwMemexportKept)))\n      return kStBound;', ''),
     ("a refused draw's targets taken for the fast way's", 'draw', '    if (g_state_objects.behind_pass) [[unlikely]]\n      f.surface_epoch = 0;', '    if (false)\n      f.surface_epoch = 0;'),
-    ("a composite's hook left out", 'inl', 'k.behind_pass, other_targets,\n                        o->hooked};', 'k.behind_pass, other_targets,\n                        false};'),
+    ("the pipeline not bound again", 'inl', '  if (!restate)\n    RestateBindsLocked(s.command_list, f, device_state, call.primitive, fields, ft);\n', ''),
+    ("another base vertex not in the block", 'inl', '    f.steady_vertex = vertex;\n    SetBaseVertex(sc, vertex);\n', '    f.steady_vertex = vertex;\n'),
+    ("a composite's hook left out", 'inl', 'k.behind_pass, other_targets,\n                        o->hooked, ', 'k.behind_pass, other_targets,\n                        false, '),
 ]
 # ... port 1896's, the effects' shaders.
 BROKEN_PASSES += [

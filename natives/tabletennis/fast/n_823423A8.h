@@ -305,7 +305,12 @@ inline bool n_823423A8(PPCContext& ctx, uint8_t* base) {
   Sweep s{at(base, now), at(base, before), word(0), word(12), splat(float(ctx.f1.f64)), None()};
   const uint8_t* rec = at(base, ctx.r6.u32);
   const uint8_t* const end = rec + uint64_t((uint32_t(count) + 7u) >> 3) * 128u;
-  while ((rec = Passes(s, rec, end)) != end) PassW(s, rec), rec += 128;
+  // (tabletennis-nx, 2026-12-29: not again at the end, behind a last pass by PassW: Passes reads four records first, and what lay behind the
+  // list became the highest particle: up to 1 MB of pages marked that nobody had written)
+  while ((rec = Passes(s, rec, end)) != end) {
+    PassW(s, rec);
+    if ((rec += 128) == end) break;
+  }
   const uint32_t bytes = (Highest(s.high) + 1u) * 16u;
   card(base, now, bytes), card(base, before, bytes);
   return true;

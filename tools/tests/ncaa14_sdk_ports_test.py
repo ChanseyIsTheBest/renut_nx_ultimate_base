@@ -124,9 +124,9 @@ def port_899():
         read(f) for f in ['app/src/renut_engine/gpu/ultimate.h', 'app/src/renut_engine/gpu/render/vertex_format.cpp']),
         '899: read through Deko3DZeroStreamSlotOn only')
     d = read('app/src/renut_engine/gpu/render/draw.cpp')
-    # (port 1427: both binds go through BindZeroStream; ports 1615 and 1619: and those of the two short ways)
-    check(d.count('return BindZeroStream(cmd, layout);') + d.count('if (!BindZeroStream(cmd, layout))') == 4 and
-          'const u32 slot = layout.zero_slot;' in d, '899: all four zero binds use the layout\'s slot')
+    # (port 1427: both binds go through BindZeroStream; ports 1615 and 1619: and those of the two short ways; tt_range_objects: and the range objects')
+    check(d.count('return BindZeroStream(cmd, layout);') + d.count('if (!BindZeroStream(cmd, layout))') == 5 and
+          'const u32 slot = layout.zero_slot;' in d, '899: all five zero binds use the layout\'s slot')
     check('plume::RenderInputSlot zero_slot(kZeroStreamSlot, 0)' not in d, '899: no bind left on the fixed slot')
     check('const bool fixed = slot == kZeroStreamSlot;' in d and 'if (fixed && g_bound.zero_bound && ZeroStreamOnceOn())' in d and
           'g_bound.zero_bound = fixed;' in d, '899: "bound once a list" only for slot 16')

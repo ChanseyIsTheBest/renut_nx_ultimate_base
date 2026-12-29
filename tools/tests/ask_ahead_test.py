@@ -97,6 +97,14 @@ constexpr u32 kTriangleFan = 5, kQuadList = 13;
 struct alignas(64) MeshObject { char b[184]; u32 next = 0; char c[132]; };
 static_assert(sizeof(MeshObject) == 320);
 MeshObject *g_mesh_objects;
+// tabletennis-nx (2026-12-29; tt_range_objects): the draws that take the ranges ('g_gated' stands for the rewritten buffers' gate).
+constexpr uint64_t kMsRangeObjects = 1u << 22;
+constexpr u32 kRangeEntryBits = 12;
+struct alignas(64) RangeObject { char b[384]; };
+struct { RangeObject *table = nullptr; } g_range_draw;
+bool g_live, g_gated;
+bool DynamicEndsLive() { return g_live; }
+bool DynamicEndsGate(const u32 (&)[kMeshStreams][4], u32) { return g_gated; }
 struct DrawCall { u32 primitive = 4; bool indexed = false; i32 base_vertex = 0; u32 start_index = 0, start_vertex = 0, count = 0; bool tessellation = false;
   const u8 *up_vertices = nullptr, *up_indices = nullptr; };
 #define __SWITCH__ 1
@@ -149,7 +157,8 @@ int main() {
   vs->look_mark = ShaderLookMark(vs_va, 0), decl->look_mark = ShaderLookMark(decl_va, 2), bound->look_mark = ShaderLookMark(bound_va, 2);
   vs->bound_declaration = std::shared_ptr<VertexDeclarationRecord>(bound, [](void *) {});
   std::vector<u8> device(0x4000);
-  int asked = 0, too_many = 0;
+  int asked = 0, too_many = 0, ranges = 0;
+  g_range_draw.table = new RangeObject[1u << kRangeEntryBits];
   for (int i = 0; i < 60000; ++i) {
     for (int k = 0; k < 4; ++k) Put(device.data(), 0x480 + (rnd() % 0xC0) * 4, rnd());
     device[d3d::kDeviceOffsetStreamStrides + rnd() % 16] = u8(rnd());
@@ -165,7 +174,9 @@ int main() {
     c.start_vertex = c.indexed ? 0 : rnd() & 0xFFFF, c.tessellation = rnd() % 16 == 0;
     if (rnd() % 16 == 0) c.up_vertices = device.data();
     const bool quick = rnd() % 16 != 0;
-    banjo::renut_gpu::g_draw_switches.w[0] = quick ? kMsQuick | 1 : 1;
+    const bool range_objects = rnd() & 1;
+    banjo::renut_gpu::g_draw_switches.w[0] = (quick ? kMsQuick | 1 : 1) | (range_objects ? kMsRangeObjects : 0);
+    g_live = rnd() & 1, g_gated = rnd() & 1;
     g_asked.clear();
     AskMeshObject(device.data(), c);
     const VertexDeclarationRecord *const d = own ? decl : bound;
@@ -183,11 +194,17 @@ int main() {
               words[k][2] == g.U32(d3d::kDeviceOffsetStreamSources + s * 4) && words[k][3] == (g.U8(d3d::kDeviceOffsetStreamStrides + s) | s << 8), "a stream's words");
         ++k;
       }
+    if (range_objects && g_live && g_gated) {
+      const char *r = reinterpret_cast<const char *>(g_range_draw.table + draw_hash::Slot(h, kRangeEntryBits));
+      Check(Only({r, r + 64, r + 128, r + 192}), "a draw from ranges: its range object, the lines of a hit, and no mesh object");
+      ++ranges;
+      continue;
+    }
     const char *e = reinterpret_cast<const char *>(g_mesh_objects + @SLOT@);
     Check(Only({e, e + 64, e + 128, e + 256}), "the object the draw's key names, the lines of a hit");
     ++asked;
   }
-  Check(asked > 20000 && too_many > 500, "enough of each");
+  Check(asked > 20000 && too_many > 500 && ranges > 2000, "enough of each");
   // Port 1804: the records by the entries of two textures ago.
   {
     std::vector<char> records(1 << 20);
@@ -273,6 +290,8 @@ def sources():
         bad.append('port 1804 is not the direct mode\'s alone')
     if 'MeshKeyStreams(' not in whole or 'MeshObject *e = g_mesh_objects + draw_hash::Slot(h, 14);' not in whole:
         bad.append('WholeGeometryLocked no longer makes its key by MeshKeyStreams')
+    if 'RangeObject *e = draw.table + draw_hash::Slot(h, kRangeEntryBits);' not in d or whole.count('RangeObjectFind(') != 3:
+        bad.append('the range objects are not found by the slot that is asked for')
     return bad
 
 
@@ -297,7 +316,7 @@ def main():
         open(t + '/ask_ahead.h', 'w').write(h)
         open(t + '/look.h', 'w').write(read('guest/shader_look_rule.h'))
         open(t + '/draw_hash.h', 'w').write(read('render/draw_hash.h'))
-        open(t + '/t.cpp', 'w').write(HEAD + way0 + key + ask + block(d, '[[gnu::always_inline]] inline void AskNextMesh(') + main_text)
+        open(t + '/t.cpp', 'w').write(HEAD + way0 + key + block(d, '[[gnu::always_inline]] inline bool AskRangeObject(') + ask + block(d, '[[gnu::always_inline]] inline void AskNextMesh(') + main_text)
         exe = t + '/t.exe'
         r = subprocess.run([cxx, '-I', os.path.join(ROOT, 'app', 'src'), '-std=c++20', '-O1', '-DRENUT_DRAW_HASH_TEST_CRC', '-Wno-invalid-offsetof', '-static', t + '/t.cpp', '-o', exe], capture_output=True, text=True)
         if r.returncode:

@@ -229,7 +229,7 @@ def main():
     stage += other
     emit = body(record, 'struct DrawStreamsHead {').rstrip() + ';\n' + body(record, '[[gnu::always_inline]] inline void DrawStreams(')
     emit = emit.replace('};;', '};').replace('}\n;', '};\n')
-    render = body(draw, '[[gnu::noinline]] bool BindMeshStreams(') + 'alignas(64) plume::Deko3DVertexRange g_new_streams[kMaxVertexStreams];\n' + \
+    render = body(draw, '[[gnu::always_inline]] inline void BindSpanInline(') + body(draw, '[[gnu::noinline]] bool BindMeshStreams(') + 'alignas(64) plume::Deko3DVertexRange g_new_streams[kMaxVertexStreams];\n' + \
         body(draw, '[[gnu::noinline]] u32 MeshStreamsNew(')
     case = body(play, '    case kD3DrawStreams: {', '    ').replace('list->DL::', 'list->')
     source = PRE.replace('@RANGE@', ranges).replace('@STAGE@', stage).replace('@EMIT@', emit).replace('@RENDER@', render) + MAIN.replace('@CASE@', case)

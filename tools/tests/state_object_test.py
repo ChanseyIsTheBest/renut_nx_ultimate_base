@@ -205,8 +205,10 @@ STAYS = {
     'export_generation': 'none of the export answers stands (export_*_ok)',
     'profile_label_shaders': 'unused',
     'rs rs_masked_bools rs_bool_spec': 'not valid (rs_valid): read again by the next draw that asks',
-    'fetch_kept fetch_kept_mask fetch_kept_chunk fetch_kept_flush fetch_kept_resets fetch_kept_list fetch_kept_export fetch_kept_pool':
-        'a kept draw fetches nothing by address, and no object is made of one that does (steady_seq)',
+    'fetch_kept fetch_kept_mask fetch_kept_chunk fetch_kept_flush fetch_kept_resets fetch_kept_list fetch_kept_export fetch_kept_pool '
+    'fetch_kept_words fetch_kept_data':
+        'what the last draw that reads by address bound: a draw of an object that reads so asks FetchSectionLocked, one refused drops it '
+        '(RestateLocked, tt_steady_fetch)',
     'key': 'a key made outside the table: no object has one',
 }
 # The device's words the kept answers are made from: in the name ...

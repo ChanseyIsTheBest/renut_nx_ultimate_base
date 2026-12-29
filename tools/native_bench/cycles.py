@@ -526,6 +526,7 @@ class Cpu:
         if op in ('ushl', 'sshl'):
             b = self.lanes(a[0])[2]
             S(a[0], [(x << k if k < b else 0) if k >= 0 else (sx(x, b) if op == 'sshl' else x) >> min(-k, 2 * b) for x, k in zip(G(a[1]), (sx(y, 8) for y in G(a[2])))]); return
+        if op == 'abs': b = self.lanes(a[0])[2]; S(a[0], [abs(sx(x, b)) for x in G(a[1])]); return
         if op in ('umax', 'umin', 'smax', 'smin'):
             b = self.lanes(a[0])[2]; q = (lambda v: sx(v, b)) if op[0] == 's' else (lambda v: v); f = max if op[1:] == 'max' else min
             S(a[0], [f(q(x), q(y)) for x, y in zip(G(a[1]), G(a[2]))]); return

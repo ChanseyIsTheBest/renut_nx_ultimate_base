@@ -25,7 +25,7 @@
 //   - While the two lists run in step, a copy takes two pairs a round: list entries two to a load, one test for "the same keys, the
 //     same class as the pair before" over all four DOFs, then two loads and two stores of values.
 //   - A blend works in one register from end to end (the turn is a sign mask, not a branch).
-//   - The store cards are marked once, for the block A's DOFs lie in.
+//   - The store cards are marked once, for the block A's DOFs lie in (MarkValues, anim_frame.h).
 //   - With a filter (a sixth of a match's calls; most weights are 0 or 1): the filter is part of the walk. The bones' table is walked
 //     along with the list, both are sorted by id, and a pair of weight 1 is a copy like the others.
 // Not here, and passed by none of the 34 places: any other filter or pair function, a range of bones with a table or a list, a
@@ -269,13 +269,7 @@ template <bool kBlend, class Filter>
     next_a(), next_b();
   }
   if (!wrote) return;
-  // A's DOFs lie behind their list: no offset is greater than all of them or-ed together.
-  const uint32_t length = uint32_t(reach) | uint32_t(reach >> 32);
-  if (length < 0x100000u) [[likely]] {
-    card(base, list_a, length + 32);
-  } else {
-    for (a = at(base, list_a); a != a_end; a += 4) card(base, ld32(a) + 16, 16);
-  }
+  MarkValues(base, list_a, count_a, uint32_t(reach) | uint32_t(reach >> 32));
 }
 
 }  // namespace join_8224C4B0

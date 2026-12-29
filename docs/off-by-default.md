@@ -860,6 +860,10 @@ frame. Its console figure, 16.9 to 21.8 fps, also had PGO, LTO and dynamic resol
 | `renut_smaa_after_last_strip` | SMAA, FXAA and the upscale wait for the last draw of the composite (they run before the frame's next draw with another pixel shader) | For a composite drawn in strips (Table Tennis: 8). In a game that draws its composite once it only moves the pass; a frame that draws nothing after its composite gets none |
 | `renut_aa_whole_picture` | With `banjo_renut_composite_after_ps`: SMAA and CMAA2 follow the frame's last copy instead of the scene's, and frames without a scene (menus) are smoothed too (port 2081) | For a game that draws 3D things over its finished scene. The HUD and its text are smoothed with them, which the original does not do. Katamari's built-in settings turn it on (the user, 2026-12-29) |
 | `renut_declaration_kept_reference` | A vertex declaration starts with one reference more, which Renut keeps | For a game whose own code holds an inlined copy of Release (Table Tennis's crash in the character select). A declaration the game lets go of is never freed: a leak in a game that makes them all the time |
+| `tt_steady_rebinds` (port 2086) | A draw whose own fill ended the kept state is bound again the short way | It has never run in a game, and its self-check does not compare the streams it binds again |
+| `tt_stage_core` (port 2091; -1) | The command stage's thread on a core of its own, 0 to 2 | Never run. Placement only: the same picture |
+| `tt_ab_frames` (port 2091; 0) | The in-run A/B changes its half every so many frames | A measuring tool |
+| `tt_texture_page_hashes_verify`, `tt_fetch_words_kept_verify`, `tt_range_objects_verify`, `tt_drop_stamps_verify`, `tt_begin_held_verify` | The self-checks of ports 2084 to 2088: each kept answer against the long way | Checks: slower. Run a game once with them after a sync (docs/syncing-a-port-prompt.md) |
 
 ## 36. FSR 3.1 (ports 1340-1346)
 

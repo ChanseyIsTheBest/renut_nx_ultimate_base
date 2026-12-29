@@ -413,6 +413,10 @@ The work, in order
    rate on the console, run the same scene with renut_direct = false and keep the faster one in the game's toml;
    ssasr_submit_worker (below) needs renut_direct = false. Reported by MasaGratoR: no render thread may be slower in a
    game with few draws (below 1,000 a frame) made by a very busy thread (over 70 % of its core): measure both there.
+   Its short ways check themselves (ports 2084-2088): one run with tt_texture_page_hashes_verify,
+   tt_fetch_words_kept_verify, tt_range_objects_verify, tt_drop_stamps_verify and tt_begin_held_verify = true, one with
+   banjo_renut_store_cards_verify = true: 0 differences. A game that makes its own Direct3D objects and whose drawing
+   thread shows the setters: natives/tabletennis/setters/README.md (port 2093).
    And the exact options that still need this game's check: SSASR_CALL_RELOADS=1 (post-codegen; checked with
    REX_STACK_FWD_VERIFY in the hooked builds); the submit worker (ssasr_submit_worker:
    banjo_renut_snapshot_deltas_verify 0 of the draws differ; it costs the render thread about 0.9 ms, so only where the

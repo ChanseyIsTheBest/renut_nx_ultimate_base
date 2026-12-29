@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "renut_engine/gpu/render/texture_pages_rule.h"
 #include "renut_engine/gpu/render/unhashed_upload_rule.h"
 
 using u8 = uint8_t;
@@ -26,6 +27,7 @@ u32 g_serial_of[kFirstPage + kPages + 2];
 uint64_t g_flush = 1;
 uint64_t g_hashed = 0, g_read = 0, g_waits = 0;
 bool g_key_unhashed = true, g_key_rows = true, g_key_dynamic_rows = true, g_cards_on = true, g_always_checked = true;
+bool g_key_pages = true, g_key_heads = true, g_key_pages_verify = false;  // tabletennis-nx: tt_texture_page_hashes, _heads, _hashes_verify
 
 #define REXCVAR_DEFINE_BOOL(name, value, group, text) \
   struct Cvar_##name {                                \
@@ -34,6 +36,10 @@ bool g_key_unhashed = true, g_key_rows = true, g_key_dynamic_rows = true, g_card
   static Cvar_##name cvar_##name = Cvar_##name()
 #define REXCVAR_GET(name) KeyOf(#name)
 #define RGPU_INFO(...) ((void)0)
+namespace fmt {
+template <class... A>
+std::string format(const char *, A &&...) { return {}; }
+}  // namespace fmt
 #define RGPU_WARN(...) ((void)0)
 bool KeyOf(const char *name) {
   if (!std::strcmp(name, "renut_unhashed_uploads"))
@@ -42,6 +48,12 @@ bool KeyOf(const char *name) {
     return g_key_rows;
   if (!std::strcmp(name, "banjo_renut_dynamic_texture_rows"))
     return g_key_dynamic_rows;
+  if (!std::strcmp(name, "tt_texture_page_hashes"))
+    return g_key_pages;
+  if (!std::strcmp(name, "tt_texture_page_heads"))
+    return g_key_heads;
+  if (!std::strcmp(name, "tt_texture_page_hashes_verify"))
+    return g_key_pages_verify;
   return false;  // (renut_cards_whole_texture_hash, renut_static_linear_textures, banjo_renut_dynamic_texture_rows_blocks)
 }
 namespace rex {
@@ -55,6 +67,7 @@ bool LatchedFlag(std::atomic<int8_t> &, F f) { return f(); }
 }  // namespace rex
 namespace banjo::renut_gpu {
 int g_ab_off_plain = 0;
+bool TtAbOn(int n) { return g_ab_off_plain != n; }
 bool StoreCardsOn() { return g_cards_on; }
 bool StoreCardsVerifyOn() { return false; }
 void CountTextureCards(uint64_t, int) {}
@@ -152,6 +165,7 @@ struct HostTexture {
   UnhashedUploads unhashed;
   FormatInfo info;
   std::unique_ptr<plume::RenderTexture> texture;
+  std::unique_ptr<TexturePages> page_hashes;
   plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
 };
 struct TextureLevelLayout {
@@ -165,9 +179,9 @@ template <class T>
 T *GuestPhysicalPtr(u32 pa) { return reinterpret_cast<T *>(g_memory + pa); }
 
 // The store cards' rule (draw.cpp PagesClean): a written page's card is cleared and the page gets this interval's number; it is clean
-// for who proved it in a later one.
+// for who proved it in a later one. The page in front counts too: a store may run on from it.
 bool GuestRangeCardsClean(const u8 *data, size_t bytes, uint64_t proven) {
-  const u32 first = u32(data - g_memory) >> 12, last = u32(data - g_memory + bytes - 1) >> 12;
+  const u32 first = (u32(data - g_memory) >> 12) - 1, last = u32(data - g_memory + bytes - 1) >> 12;
   bool clean = true;
   for (u32 p = first; p <= last; ++p) {
     if (g_card[p]) {
@@ -179,9 +193,23 @@ bool GuestRangeCardsClean(const u8 *data, size_t bytes, uint64_t proven) {
   return clean;
 }
 uint64_t CardsInterval() { return g_flush; }
+uint32_t NextPageWritten(uint32_t page, uint32_t last, uint32_t since) {
+  while (page <= last && g_serial_of[page] < since)
+    ++page;
+  return page;
+}
 void KnowGuestExtent(const TextureFetch &, HostTexture &) {}
-void WaitStreamReadsLocked(HostTexture &) { ++g_waits; }
+// Now and then a read is waited for: it writes behind the look at the cards, and its marks are seen at the next one.
+u32 g_read_every = 0;
+void (*g_read_lands)() = nullptr;
+bool WaitStreamReadsLocked(HostTexture &) {
+  if (++g_waits; !g_read_every || !g_read_lands || g_waits % g_read_every)
+    return false;
+  g_read_lands();
+  return true;
+}
 uint64_t SampleHash(const TextureFetch &, HostTexture &) { return 0; }
+uint64_t SampleHashOf(const u32 (&)[2], const u32 (&)[2]) { return 0; }
 bool WholeHash3D(const TextureFetch &, const HostTexture &) { return false; }
 bool LockedSinceCheck(HostTexture &) { return false; }
 uint64_t HashAfterLock(const TextureFetch &, HostTexture &, bool) { return 0; }
@@ -255,7 +283,8 @@ struct World {
   }
   World(const World &) = delete;
   u32 Bytes() const { return t.sample_sizes[0]; }
-  void Write(u32 offset, u32 size, bool same = false) {
+  // 'front': one mark, on the first byte's page, where no more than 256 bytes lie behind that page (a store, or a group of them).
+  void Write(u32 offset, u32 size, bool same = false, bool front = false) {
     size = std::min(size, Bytes() - offset);
     u8 *p = g_memory + kFirstPage * 4096 + offset;
     if (!same) {
@@ -263,7 +292,9 @@ struct World {
       for (u32 i = 0; i < size; ++i)
         p[i] = u8((v >> (i % 4 * 8)) + i / 4 + (v >> 13));
     }
-    for (u32 q = u32(p - g_memory) >> 12; q <= u32(p + size - 1 - g_memory) >> 12; ++q)
+    const u32 at = u32(p - g_memory), end = at + size;
+    front &= end > (at | 4095u) + 1 && end - ((at | 4095u) + 1) <= 256;
+    for (u32 q = at >> 12; q <= (front ? at : end - 1) >> 12; ++q)
       g_card[q] = true;
   }
   // A host function that marks no card.
@@ -283,6 +314,8 @@ struct World {
     const bool dynamic = t.dynamic;
     const uint64_t name = t.content_hash, unhashed = g_unhashed_uploads[0];
     RefreshLinearLocked(t, TextureFetch{});
+    if (g_read_every)  // (what a read wrote meanwhile is what the check is of)
+      at_check.assign(g_memory + kFirstPage * 4096, g_memory + kFirstPage * 4096 + Bytes());
     // (not for one that changes all the time: its rows went up without that wait before port 1734 too)
     (dynamic ? unwaited_dynamic : unwaited) += !g_fills.empty() && g_waits == waits;
     // (a texture's cube twin is filled again when content_hash is another one)
@@ -324,6 +357,7 @@ struct World {
 };
 
 int g_failed = 0;
+uint64_t g_page_answers = 0, g_page_bytes = 0, g_page_of = 0, g_page_verified = 0;  // tabletennis-nx: checks answered by the written pages
 uint64_t g_unwaited_dynamic[2] = {};  // renut_unhashed_uploads off, on
 void Expect(bool ok, const char *what) {
   if (!ok) {
@@ -343,6 +377,10 @@ void Random(u32 seed) {
   g_key_dynamic_rows = !one_in(6);
   g_cards_on = !one_in(12);
   g_always_checked = one_in(2);
+  g_key_pages = !one_in(4);
+  g_key_heads = !one_in(3);
+  g_key_pages_verify = one_in(5);
+  std::fill(std::begin(g_page_hashes), std::end(g_page_hashes), 0);
   g_flush = one_in(4) ? 1 : 1 + rng() % 1000;
   World w(width, height, pitch);
   // How this texture lives, for a while: how often it is written, whole or in parts, with the same bytes, with an unlock.
@@ -355,7 +393,10 @@ void Random(u32 seed) {
       same = one_in(3) ? 1 + rng() % 3 : 0;
       late = one_in(2) ? 0 : 1 + rng() % 6;
       locks = !g_always_checked || one_in(2);
-      banjo::renut_gpu::g_ab_off_plain = one_in(5) ? 674 : 0;
+    }
+    if (f % 60 == 0 || one_in(8)) {  // (tt_ab_frames: the halves change every few frames)
+      constexpr int kOff[] = {674, 100101, 100102, 100103};
+      banjo::renut_gpu::g_ab_off_plain = one_in(2) ? kOff[rng() % 4] : 0;
     }
     auto write = [&] {
       const bool again = same && one_in(same);
@@ -363,7 +404,7 @@ void Random(u32 seed) {
         w.Write(0, w.Bytes(), again);
       else
         for (u32 i = 0; i < 1 + rng() % 3; ++i)
-          w.Write(rng() % w.Bytes(), 1 + rng() % (whole == 1 ? 300 : 20000), again);
+          w.Write(rng() % w.Bytes(), 1 + rng() % (whole == 1 ? 300 : 20000), again, one_in(2));
       if (locks)
         w.Unlock();
     };
@@ -382,6 +423,10 @@ void Random(u32 seed) {
       w.Kick([] {}, false);
   }
   Expect(g_unlock_rows_hold, "every writer marked its cards, and one was said not to");
+  Expect(!g_page_hashes_checked[1], "the pages' answer was not the memory's");
+  g_page_answers += g_page_hashes[0], g_page_bytes += g_page_hashes[1], g_page_of += g_page_hashes[2];
+  g_page_verified = g_page_hashes_checked[0];
+  g_key_pages = g_key_heads = true, g_key_pages_verify = false;
   Expect(w.unnamed == 0, "an upload without a hash left the content's name as it was");
   Expect(w.unwaited == 0, "an upload before a stream read was waited for");
   g_unwaited_dynamic[g_key_unhashed] += w.unwaited_dynamic;
@@ -390,6 +435,29 @@ void Random(u32 seed) {
     ++g_failed;
   }
   banjo::renut_gpu::g_ab_off_plain = 0;
+}
+
+// A stream read that a check waits for: it lands behind the look at the cards, and its marks are seen at the next check only. The check
+// must read all its bytes then, whatever its pages' hashes say.
+World *g_world = nullptr;
+void Reads(u32 seed) {
+  std::mt19937 rng(seed);
+  static std::mt19937 at(seed);
+  g_key_unhashed = seed % 2, g_key_rows = g_key_dynamic_rows = g_cards_on = g_always_checked = true;
+  g_flush = 1;
+  World w(1024, 240, 1024);
+  w.Write(0, w.Bytes());
+  g_world = &w;
+  g_read_lands = [] { g_world->Write(at() % 200000, 700); };
+  for (u32 f = 0; f < 600; ++f, ++g_frame) {
+    g_read_every = f < 40 ? 0 : 1 + f / 100;
+    if (rng() % 3 == 0)
+      w.Write(rng() % w.Bytes(), 1 + rng() % 300, rng() % 2, true);
+    w.Check();
+    w.Kick([] {}, true);
+  }
+  g_read_every = 0;
+  Expect(w.wrong == 0, "a stream read waited for was not seen");
 }
 
 // A glyph in every frame, and now and then bytes elsewhere from somebody who marks no card. Port 1735 misses those; its own check
@@ -466,6 +534,32 @@ void LateButMarked() {
   Expect(g_unlock_rows_hold && !w.wrong, "a late write with its mark was called one without");
 }
 
+// tabletennis-nx: other bytes with their mark right after a check that the pages' hashes answered, the card taken by somebody else in the
+// same interval, and nothing written there since: the next check must hash that page all the same.
+void LateBehindPages(bool unhashed) {
+  g_key_rows = g_key_dynamic_rows = g_cards_on = g_always_checked = g_key_pages = g_key_heads = true;
+  g_key_unhashed = unhashed;
+  g_flush = 1;
+  World w(1024, 240, 1024);
+  w.Write(0, w.Bytes());
+  u32 late = 0;
+  for (u32 f = 0; f < 400; ++f, ++g_frame) {
+    const u32 at = f * 4096 * 7 % (w.Bytes() - 8192);
+    if (f % 4 == 2)
+      w.Write(at, 3000, true);
+    const uint64_t answers = g_page_hashes[0];
+    w.Check();
+    if (f % 4 == 2 && g_page_hashes[0] != answers) {
+      ++late;
+      w.Write(at, 100);
+      w.OthersProof(at, 100);
+    }
+    w.Kick([] {}, true);
+  }
+  Expect(late >= 50, "the pages' hashes were not asked");
+  Expect(!w.wrong, "a write behind the pages' answer was not seen at the next check");
+}
+
 struct Cost {
   double hashed, read;  // textures' worth a frame
 };
@@ -506,7 +600,10 @@ int main() {
     Random(seed);
   for (u32 seed = 1; seed <= 12; ++seed)
     Lost(seed);
+  for (u32 seed = 1; seed <= 12; ++seed)
+    Reads(seed);
   LateButMarked();
+  LateBehindPages(false), LateBehindPages(true);
   Compare("a movie at half the rate, no lock", [](World &w, u32 f) { if (f % 2 == 0) w.Write(0, w.Bytes()); }, 0.07, 1.0);
   Compare("a movie at half the rate, unlocked", [](World &w, u32 f) { if (f % 2 == 0) { w.Write(0, w.Bytes()); w.Unlock(); } }, 0.02, 1.0);
   Compare("a movie at a third of the rate, no lock", [](World &w, u32 f) { if (f % 3 == 0) w.Write(0, w.Bytes()); }, 0.05, 1.0);
@@ -522,6 +619,22 @@ int main() {
   {
     const auto stands = [](World &w, u32 f) { if (f % 2 == 0) w.Write(0, w.Bytes(), f > 80); };
     Expect(Live(true, stands).read < 0.1, "a movie that stands still is uploaded for ever");
+  }
+  {  // tabletennis-nx: a page written near the texture, or in it with the same bytes, in every frame
+    const auto near = [](World &w, u32 f) { if (!f) w.Write(0, w.Bytes()); g_card[kFirstPage - 1] = true; };
+    const auto in = [](World &w, u32 f) { w.Write(f ? 98400 : 0, f ? 3000 : w.Bytes(), f > 0); };
+    const auto cost = [&](bool pages, bool heads, auto life) { g_key_pages = pages, g_key_heads = heads; return Live(true, life).hashed * 60; };  // in pages
+    const double was = cost(false, false, near), page = cost(true, false, near), head = cost(true, true, near), one = cost(true, true, in);
+    g_key_pages = g_key_heads = true;
+    printf("pages hashed a frame, the page in front written: %.2f, by pages %.2f, by their first bytes %.2f; a page of 60 written: %.2f\n", was, page, head, one);
+    Expect(was > 59 && page <= 1.01 && head <= 0.07 && one <= 1.1, "the pages are not what is hashed");
+    printf("checks answered by the written pages: %llu, %.1f %% of their bytes hashed; %llu verified\n", (unsigned long long)g_page_answers,
+           100.0 * double(g_page_bytes) / double(g_page_of), (unsigned long long)g_page_verified);
+    Expect(g_page_answers > 1000 && g_page_verified > 100, "the pages never answered");
+    // In-run A/B 100101 in halves of 8 frames: the off half hashes everything, and no change of halves sends anything up again.
+    const Cost halves = Live(true, [&](World &w, u32 f) { banjo::renut_gpu::g_ab_off_plain = f / 8 & 1 ? 100101 : 0; near(w, f); });
+    printf("the same in halves of 8 frames: hashed %.3f, read for uploads %.3f (textures a frame)\n", halves.hashed, halves.read);
+    Expect(halves.hashed > 0.45 && halves.hashed < 0.55 && halves.read == 0, "a change of halves is not only the cost's");
   }
   printf("rows of always changing textures sent without waiting for a stream read (as ever): %llu with the key off, %llu on\n",
          (unsigned long long)g_unwaited_dynamic[0], (unsigned long long)g_unwaited_dynamic[1]);

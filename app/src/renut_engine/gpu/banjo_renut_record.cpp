@@ -121,6 +121,13 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_command_stage_float, false, "Banjo",
                     "audio threads and the system's outrank it there; it outranks the game's threads on cores 1-2, the "
                     "render thread outranks it on core 1). Off: on core 3 alone. In-run A/B 189 (its off half: core 3)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// tabletennis-nx (2026-12-29): without a render thread the game's drawing thread prefers core 3 (switch_thread_cores), where the stage stands above
+// it: 16 % of the core in a match, and a look every 0.2 ms, each of which stops a draw. Core 0 is idle for half of the time. Not measured yet, so not the default.
+REXCVAR_DEFINE_INT32(tt_stage_core, -1, "Tabletennis",
+                     "deko3d command stage: its thread (and the warm helper's) on this core alone, away from the thread that draws (placement only: the "
+                     "same commands). -1: the system core, as the base. In-run A/B 100407 (its off half: the system core)")
+    .range(-1, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // banjo-nx (2026-11-21, batch 3).
 REXCVAR_DEFINE_BOOL(banjo_deko3d_command_stage_notify_waiters, true, "Banjo",
                     "deko3d command stage: after each chunk it signals the render thread only when that thread waits for "
@@ -1769,12 +1776,13 @@ bool IsProxy(const plume::RenderCommandList *cmd) {
 
 // banjo-nx (2026-11-22, banjo_deko3d_command_stage_float, A/B 189): the calling thread (the stage's, the warm helper's)
 // on cores 1-3 with core 3 preferred, or on core 3 alone, as the key and the A/B's half say; the system call only when
-// that changes (its 'applied' is the thread's own: 0 unset, 1 core 3, 2 cores 1-3).
+// that changes (its 'applied' is the thread's own: 0 unset, 1 core 3, 2 cores 1-3, 3 tt_stage_core).
 void FollowStageCores(int &applied) {
 #if REX_PLATFORM_SWITCH
   static std::atomic<int8_t> key_slot{0};  // port 1178
   const bool key = ::rex::LatchedFlag(key_slot, [] { return bool(REXCVAR_GET(banjo_deko3d_command_stage_float)); });
-  const int want = key && g_ab_off.load(std::memory_order_relaxed) != 189 ? 2 : 1;
+  static const int other = REXCVAR_GET(tt_stage_core);
+  const int want = key && g_ab_off.load(std::memory_order_relaxed) != 189 ? 2 : other >= 0 && TtAbOn(100407) ? 3 : 1;
   if (want == applied)
     return;
   applied = want;
@@ -1783,6 +1791,8 @@ void FollowStageCores(int &applied) {
     return;
   if (want == 2)
     (void)RexSwitchSetCurrentThreadCoresWithSystem(sys, 0xEu);
+  else if (want == 3)
+    (void)RexSwitchSetCurrentThreadCoresWithSystem(other, 1u << other);
   else
     (void)RexSwitchMoveCurrentThreadToSystemCore(-1);
 #else

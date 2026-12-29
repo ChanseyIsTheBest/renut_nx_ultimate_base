@@ -69,6 +69,24 @@ TT_INLINE void CardOf(uint8_t* base, uint32_t ea) {
 #endif
 }
 
+// tabletennis-nx (2026-12-29): marks the values of a list's DOFs. `reach`: their offsets from the list or-ed together, so none is greater.
+// A frame made in one piece (307 DOFs: less than 16 KB) is one range. A small frame's DOFs may lie each on its own, in holes of the heap up to a
+// megabyte behind the list; the range then took in whole textures between them, which Renut hashed anew at every check. There each DOF
+// marks its own page. (tt_far_frames_exact, tabletennis_natives.cpp; the bench has it on.)
+#if !defined(TT_FAR_FRAMES_EXACT)
+#define TT_FAR_FRAMES_EXACT() true
+#endif
+[[gnu::noinline, gnu::cold]] inline void MarkFar(uint8_t* base, uint32_t list, uint32_t count, uint32_t reach) {
+  if (reach < 0x100000u && !TT_FAR_FRAMES_EXACT()) return card(base, list, reach + 32);
+  const uint8_t* p = at(base, list);
+  for (const uint8_t* const end = p + 4 * size_t(count); p != end; p += 4) card(base, ld32(p) + 16, 16);
+}
+TT_INLINE void MarkValues(uint8_t* base, uint32_t list, uint32_t count, uint32_t reach) {
+  // (32 bytes a DOF, 4 its entry; or-ing can double the distance; a page to spare)
+  if (reach < 4096u + 72u * count) [[likely]] card(base, list, reach + 32);
+  else MarkFar(base, list, count, reach);
+}
+
 // ---- scalars ------------------------------------------------------------------------------------------------------------------
 TT_INLINE float fused(float a, float b, float c) { return __builtin_fmaf(a, b, c); }  // fmadds: one rounding
 

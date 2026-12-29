@@ -67,4 +67,40 @@ inline bool CardsCleanWhereLeft(const uint8_t *cards, const uint8_t *groups, uin
          (first >= 0x1000u || view(0x7F000u + first, 0x7F000u + (last < 0xFFFu ? last : 0xFFFu)));
 }
 
+// tabletennis-nx (2026-12-29): the same cards in the same groups, and those written taken in the one pass: bit 0 set again, eight cards by one
+// exclusive (only in the cards found written: one written behind the look stays written, and the other bits are not ours), then
+// found(page) for each. Whether there was one. Pages 1 to 0x1FFFE.
+template <class Found>
+[[gnu::always_inline]] inline bool CardsTakeWhereLeft(uint8_t *cards, const uint8_t *groups, uint32_t first, uint32_t last, Found found) {
+  typedef uint64_t __attribute__((may_alias)) Eight;
+  bool any = false;
+  const auto view = [&](uint32_t base, uint32_t from, uint32_t to) __attribute__((always_inline)) {  // (page p's card is base + p)
+    const uint32_t lo = base + from, hi = base + to;
+    for (uint32_t g = lo >> 6; g <= hi >> 6; ++g) {
+      if (__atomic_load_n(&groups[g], __ATOMIC_RELAXED))
+        continue;
+      const uint32_t a = g << 6, b = hi < a + 63u ? hi : a + 63u;
+      uint32_t at = lo > a ? lo : a;
+      uint64_t mask = 0x0101010101010101ull << ((at & 7u) * 8u);
+      for (at &= ~7u; at <= b; at += 8u, mask = 0x0101010101010101ull) {
+        if (b - at < 7u)
+          mask &= 0x0101010101010101ull >> ((7u - (b - at)) * 8u);
+        uint64_t written = mask & ~CardGroupWord(cards, at);
+        if (!written) [[likely]]
+          continue;
+        any = true;
+        __atomic_fetch_or(reinterpret_cast<Eight *>(cards + at), written, __ATOMIC_RELAXED);
+        for (; written; written &= written - 1u)
+          found(at + (uint32_t(__builtin_ctzll(written)) >> 3) - base);
+      }
+    }
+  };
+  view(0xA0000u, first, last);
+  view(0xC0000u, first, last);
+  view(0xE0000u - 1u, first, last);
+  if (first < 0x1000u)
+    view(0x7F000u, first, last < 0xFFFu ? last : 0xFFFu);
+  return any;
+}
+
 }  // namespace renut::gpu

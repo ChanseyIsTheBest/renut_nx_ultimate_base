@@ -44,7 +44,7 @@ using u8 = uint8_t; using u32 = uint32_t;
 #define REXCVAR_DEFINE_BOOL(...) struct Unused
 #define REXCVAR_GET(x) true
 namespace rex { template <typename F> bool LatchedFlag(std::atomic<signed char> &, F ask) { return ask(); } }
-namespace banjo::renut_gpu { int g_ab_off_plain = 0; }
+namespace banjo::renut_gpu { int g_ab_off_plain = 0; bool TtAbOn(int n) { return g_ab_off_plain < 100000 || (g_ab_off_plain != 100000 && g_ab_off_plain != n && g_ab_off_plain != n / 100 * 100); } }
 constexpr u32 kNullTextureSlot = 0, kNullTexture3DSlot = 1, kNullTextureCubeSlot = 2, kSlots = 64;
 u32 g_dims[kSlots][3];
 uint64_t g_ok = 0, g_dims_epoch = 1;
@@ -69,6 +69,7 @@ void SetDims(u32 slot, u32 w, u32 h, u32 layers) {
   g_ok = (g_ok & ~(uint64_t(1) << slot)) | ok << slot;
   ++g_dims_epoch;
 }
+struct { const uint64_t *ok; u32 count; } g_slot_sizes_ok = {&g_ok, kSlots};
 bool SlotSizeOk(u32 slot) { return slot < kSlots && ((g_ok >> slot) & 1); }
 bool DrawSmallKeepsOn() { return true; }
 bool FastDrawVerifyOn() { return false; }
@@ -80,11 +81,12 @@ namespace spec_fetch = renut::gpu::spec_fetch;
 struct ShaderCacheEntry { u32 textureFetchMask; };
 struct SasrtSpecWords { u32 w[36]; };
 struct FetchSpec { u32 bound[16], types_hi[12]; };
-void BoundSpecWords(const SharedConstants &, int, u32 *, u32 *) {}
 constexpr u32 kDefaultTextureWords[3] = {kNullTextureSlot, kNullTexture3DSlot, kNullTextureCubeSlot};
 constexpr u32 kSpecTextureBits = 0x3FF00000u, kSpecSamplerBits = 0x000FFFE0u;
 namespace spec_fetch = renut::gpu::spec_fetch;
 //KEEP
+bool SpecBoundSame(const SpecKeep &, const SharedConstants &) { return true; }  // (spec_bound_test.py has it)
+u32 BoundEntriesOf(const SharedConstants &) { return 0; }
 SpecKeep g_spec_pool[1], *g_spec_table = nullptr;
 constexpr u32 kSpecTable = 6;
 struct SpecAsk { const ShaderCacheEntry *vs_entry, *ps_entry; uint64_t dims; };
@@ -106,7 +108,14 @@ SasrtSpecWords Make(const SharedConstants &sc, const ShaderCacheEntry &ps) {
                           .mask = ps.textureFetchMask, .footprint = 0, .conversion = true, .exponent = true, .high = true, .scale = true});
   u32 scalars[kSpecScalars];
   SpecScalarsOf(sc, scalars);
+  scalars[19] = sc.tessellation[3] != 0;  // (what the answers read of it)
   for (u32 j = 0; j < kSpecScalars; ++j) s.w[j % 7] = s.w[j % 7] * 31 + scalars[j];
+  u32 any = 0, stacked = 0;  // (SasrtSpecWordsOf's 'any' of the 3D words)
+  for (u32 bits = ps.textureFetchMask; bits; bits &= bits - 1) {
+    const u32 k = u32(std::countr_zero(bits)), word = sc.texture_indices[1][k];
+    any |= u32(word != kNullTexture3DSlot), stacked |= ((word >> 31) & 1u) << k;
+  }
+  if (any) s.w[1] = s.w[1] * 31 + (0x80000000u | stacked);
   SpecSizeWords(s, sc, ps, SpecSwitches());
   if (ps.textureFetchMask & 2u) s.w[7] |= g_marks;  // (a target's mark: nothing of the block, and of these states alone)
   return s;
@@ -115,6 +124,8 @@ struct Counts { u32 spec_words = 0; } g_steady_counts;
 uint64_t g_spec_gen = 1;
 struct Fast { const void *spec_held_keep; uint64_t spec_held_dims; };
 // RestateSettleLocked, as far as the spec answers go.
+enum { kWwWords };
+bool WordsRefused(int, const SpecKeep *, const SharedConstants &) { return false; }
 bool Settle(Fast &f, SpecKeep &keep, SharedConstants &sc) {
 //SETTLE
   g_sc_spec_exempt = 0;
@@ -148,8 +159,9 @@ int main(int argc, char **argv) {
         ps[s].textureFetchMask = (r() & r() & 0xFFFFu) | 1u;
         for (Tex &t : tex[s]) {
           const u32 kind = r() % 10;
-          t = {kind == 0 ? 1u : kind == 1 ? 2u : 0u, kind == 2 ? (r() % 8) << 26 : kind == 0 ? 0x80000000u : 0u, {3 + u32(r() % (kSlots - 3)), 3 + u32(r() % (kSlots - 3))}, (r() % 4) << 5};
-          if (t.dim == 1 ? r() % 2 : t.dim || t.bits) t.slot[1] = t.slot[0];
+          t = {kind == 0 ? 1u : kind == 1 ? 2u : 0u, kind == 2 ? (r() % 8) << 26 : kind == 0 ? (r() % 3 ? 0x80000000u : 0u) | (r() % 4 == 0 ? (r() % 8) << 26 : 0u) : 0u, {3 + u32(r() % (kSlots - 3)), 3 + u32(r() % (kSlots - 3))}, (r() % 4) << 5};
+          if (t.dim == 1 && !t.bits && r() % 2) t.slot[r() % 2] = kNullTexture3DSlot;
+          else if (t.dim == 1 ? r() % 4 == 0 : t.dim || t.bits) t.slot[1] = t.slot[0];
         }
       }
       Fast f{nullptr, 0};
@@ -163,7 +175,7 @@ int main(int argc, char **argv) {
         // Between two draws: textures come and go, a state gets another texture, the tables come in, the heights move.
         if (r() % 25 == 0) { ++moves; const u32 s = 3 + r() % (kSlots - 3); r() % 24 ? SetDims(s, 1 + r() % 512, 1 + r() % 512, 1u << (r() % 4)) : SetDims(s, 0, 0, 0); }
         if (r() % 40 == 0) tex[r() % kStates][r() % 16].slot[r() % 2] = 3 + r() % (kSlots - 3);
-        if (r() % 40 == 0) { Tex &t = tex[r() % kStates][r() % 16]; if (r() % 2) t.sampler = (r() % 4) << 5; else if (t.dim != 1) t.bits = (r() % 8) << 26; }
+        if (r() % 40 == 0) { Tex &t = tex[r() % kStates][r() % 16]; if (r() % 2) t.sampler = (r() % 4) << 5; else t.bits = (t.dim == 1 ? t.bits & 0x80000000u : 0u) | (r() % 8) << 26; }
         // A pass begins, now and then with other scalars than before; a draw's words on the same lines that no answer reads.
         if (n == 0 || r() % 10 == 0) {
           in = r() % kPasses;
@@ -175,7 +187,7 @@ int main(int argc, char **argv) {
           SetShared(g_draw_sc, g_draw_sc.tessellation, t), SetShared(g_draw_sc, g_draw_sc.screen_space, p.screen);
         }
         if (r() % 8 == 0) { const float size[2] = {float(r() % 5), 1.0f}; SetShared(g_draw_sc, g_draw_sc.viewport_size, size); }
-        if (!off && r() % 100 == 0) banjo::renut_gpu::g_ab_off_plain = r() % 3 ? 0 : 1286;
+        if (!off && r() % 100 == 0) { constexpr int kHalves[] = {0, 0, 0, 0, 1286, 1286, 100212, 100200}; banjo::renut_gpu::g_ab_off_plain = kHalves[r() % 8]; }
         if (r() % 2000 == 0) g_table = 16384;
         if (r() % 2000 == 0) g_model = true;
         if (r() % 300 == 0) { const u32 h = r() % 4; std::memcpy(&g_draw_sc.pad_1352[1], &h, 4); g_sc_dirty |= kSpecHeightsLine; }
@@ -223,6 +235,9 @@ int main(int argc, char **argv) {
           number[s] = cur->answers_gen;
         }
         const SasrtSpecWords now = Make(g_draw_sc, ps[s]);
+        u32 steps[2][2];  // the usual words' loop and the way for any words
+        SsasrTexelStepWords(g_draw_sc, ps[s].textureFetchMask, steps[0]), SsasrTexelStepWordsAny(g_draw_sc, ps[s].textureFetchMask, steps[1]);
+        wrong += std::memcmp(steps[0], steps[1], sizeof(steps[0])) != 0;
         // (A table that has come in is seen when the answers are next looked at for another reason, as before.)
         SasrtSpecWords kept = cur->words;
         if (cur->ps_entry != &ps[s]) { std::printf("another state's answers\n"); return 9; }
@@ -261,8 +276,10 @@ def main():
               body('[[gnu::always_inline]] inline u32 StepHeightsWord('), body('[[gnu::always_inline]] inline void StepInputsKeep('),
               body('[[gnu::always_inline]] inline bool StepInputsSame('), 'void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]);\n',
               body('[[gnu::always_inline]] inline bool StepBitsSame(') + body('[[gnu::always_inline]] inline bool StepWordsHold('),
+              cut(draw, '[[gnu::always_inline]] inline bool Spec3dSlotsOn() {', '// (\'sc\': the draws\' block, whose marks say what was written.') +
               body('\ninline bool SpecShortCompareOn(') + body('[[gnu::noinline]] void SpecKeepInputs('),
-              body('[[gnu::noinline]] bool TexelStepKnownScaled('), body('void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {'),
+              body('[[gnu::noinline]] bool TexelStepKnownScaled('), body('[[gnu::noinline]] void SsasrTexelStepWordsAny(') +
+              body('void SsasrTexelStepWords(const SharedConstants &sc, u32 ps_fetches, u32 out[2]) {'),
               cut(draw, 'struct SpecScalarsNames {', '\n[[gnu::noinline]] void SpecScalarsNumber(', '\n') + body('[[gnu::cold, gnu::noinline]] void SpecScalarsNumbersForget() {') +
               body('[[gnu::noinline]] void SpecScalarsNumber(') + body('[[gnu::noinline]] u32 SpecScalarsDiffer(') +
               body('[[gnu::noinline]] u32 SpecInputsCompare('), body('[[gnu::always_inline]] inline bool SpecInputsSame('),
@@ -273,7 +290,7 @@ def main():
     block = (cut(draw, 'struct SharedConstants {', '\n};\n', '\n};\n') + marks + 'SharedConstants g_draw_sc;\n' + mark +
              cut(draw, 'constexpr u32 kSpecLines =', '// When one of those lines was written, the words') +
              cut(draw, 'constexpr u32 kSpecScalars = 20;', 'REXCVAR_DEFINE_BOOL(renut_spec_lines_narrow') +
-             body('[[gnu::always_inline]] inline void SpecScalarsOf('))
+             body('[[gnu::always_inline]] inline u32 SpecBaseWord(') + body('[[gnu::always_inline]] inline void SpecScalarsOf('))
     keep = cut(draw, 'struct alignas(64) SpecKeep {', '// pgr4-nx (2026-12-07, A/B 491): the keeps, the current one')
     taken = '    if (g_spec_lines_seen & kSpecScalarLines)\n      g_shared_marks.scalars_seen = true;  // port 1878\n'
     if draw.count(taken + '    g_spec_lines_seen = 0;\n') != 1:
@@ -303,6 +320,8 @@ def main():
         print('FAIL: the written lines are taken away at a place this test does not know'); bad += 1
     broken = {
         'real': (lambda p, s: (p, s)),
+        'a volume texture\'s step taken for the null one\'s': (lambda p, s: (p.replace(' | (sc.texture_indices[1][r] ^ kNone)', ''), s)),
+        'a scaled texture\'s step by its size alone': (lambda p, s: (p.replace('other |= (word & 7u << 26) | ', 'other |= '), s)),
         'the lines written not asked for the scalars': (lambda p, s: (p.replace('((m.spec_seen | (m.dirty & ~m.spec_exempt)) & kSpecScalarLines) != 0', 'false'), s)),
         'the answers made say nothing of the lines': (lambda p, s: (p + '\n#define NOT_SAID\n', s)),
         'the numbers begin again unnoticed': (lambda p, s: (p.replace('    SpecScalarsNumbersForget();\n', ''), s)),
@@ -315,7 +334,11 @@ def main():
         'the layers left out': (lambda p, s: (p.replace('{34, ~0xFFu}, ', ''), s)),
         'the 2D steps left out': (lambda p, s: (p.replace('0xFFFFu << 16 | 64u', '64u'), s)),
         'the 3D steps left out': (lambda p, s: (p.replace('{7, 0xFFFFu << 11}, ', ''), s)),
-        'an object asks nothing': (lambda p, s: (p, s.replace('if (!SpecSizesStand(keep, sc))\n      return false;', 'keep.dims_epoch = g_dims_epoch;'))),
+        'another volume texture whatever its size': (lambda p, s: (p.replace('  if (!SpecSizesSame(k, sc))\n    return false;\n  for', '  for'), s)),
+        'another volume texture whatever its flags': (lambda p, s: (p.replace('((a ^ b) >> 20 == 0 && ', '('), s)),
+        'the null texture for a volume one': (lambda p, s: (p.replace(' && a != kDefaultTextureWords[1] && b != kDefaultTextureWords[1]', ''), s)),
+        'another 2D word let through with it': (lambda p, s: (p.replace('((sc.sampler_indices[r] ^ q.samplers[i]) & kSpecSamplerBits)) != 0 || ', '0u) != 0 && false || '), s)),
+        'an object asks nothing': (lambda p, s: (p, s.replace('if (!SpecSizesStand(keep, sc))\n      return WordsRefused(kWwWords, &keep, sc);', 'keep.dims_epoch = g_dims_epoch;'))),
     }
     with tempfile.TemporaryDirectory() as d:
         for i, (name, change) in enumerate(broken.items()):

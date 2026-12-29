@@ -39,6 +39,9 @@ bool GuestRangeCardsClean(const u8 *data, size_t bytes, uint64_t proven);
 // Port 2024: whether every page of it was written since then (the same reading of its cards).
 bool GuestRangeRewritten(const u8 *data, size_t bytes, uint64_t proven);
 uint64_t CardsInterval();
+// tabletennis-nx (2026-12-29): the first of the physical pages 'page'..'last' (below 0x20000) that a check of the cards found
+// written in interval 'since' or later, or last + 1. Only as new as the last GuestRangeCardsClean over them.
+uint32_t NextPageWritten(uint32_t page, uint32_t last, uint32_t since);
 
 struct DrawCall {
   u32 primitive = 0;  // D3DPRIMITIVETYPE (Xenos primitive type)

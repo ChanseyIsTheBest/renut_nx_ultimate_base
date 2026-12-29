@@ -29,6 +29,7 @@
 #include "renut_engine/gpu/guest/guest_memory.h"
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/backend/direct_batch.h"  // port 1823 (tested: tools/tests/direct_batch_test.py)
+#include "renut_engine/gpu/backend/late_slack.h"  // tabletennis-nx (tested: tools/tests/late_slack_test.cpp)
 #include "renut_engine/gpu/backend/direct_frame.h"  // port 1821 (tested: tools/tests/direct_frame_test.py)
 #include "renut_engine/gpu/backend/direct_turn.h"  // port 1800 (tested: tools/tests/direct_turn_test.py)
 #include "renut_engine/gpu/backend/load_word.h"  // port 1412
@@ -3347,7 +3348,27 @@ std::atomic<uint64_t> g_delay_total_us{0}, g_delay_frames{0};
 // on the console it gained nothing at the 30 fps cap and, in scenes just able to hold 30, its delay ratcheted up to
 // 29 ms and cost about 6 fps (36q). docs/deko3d-renderer.md section 25.
 
+REXCVAR_DEFINE_INT32(tt_late_input_frames, 600, "Tabletennis",
+                     "banjo_late_input: the read is put off by the least slack of so many frames (whole sixteenths), and a frame that came late "
+                     "has that much less slack: a game with a long frame now and then (a hit, a camera cut) keeps the room for it. 0: the least of "
+                     "16 frames, late or not, as it was (backend/late_slack.h)")
+    .range(0, 3600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+LateSlack g_late_slack;  // the game thread's that swaps; its delay for the reading thread:
+std::atomic<uint32_t> g_late_delay_us{0};
+uint32_t LateFrames() {
+  static const uint32_t frames = uint32_t(REXCVAR_GET(tt_late_input_frames));
+  return frames;
+}
+
 uint32_t LateInputDelay() {
+  if (banjo::renut_gpu::LateInputOn() && LateFrames()) [[likely]] {
+    const uint32_t delay = g_late_delay_us.load(std::memory_order_relaxed);
+    g_applied_delay_us.store(delay, std::memory_order_relaxed);
+    g_delay_total_us.fetch_add(delay, std::memory_order_relaxed);
+    g_delay_frames.fetch_add(1, std::memory_order_relaxed);
+    return delay;
+  }
   if (!banjo::renut_gpu::LateInputOn() || g_slack_count < kSlackFrames) {
     g_applied_delay_us.store(0, std::memory_order_relaxed);
     return 0;
@@ -3539,6 +3560,7 @@ uint64_t QueueFrame(void (*work)(void *), void *arg, bool shown) {
     waited = DirectFrameSlack(waited);  // port 1821
   frame_stats::OnGameThreadWait(std::chrono::duration<double, std::milli>(waited).count(), 1);  // blur-nx: #37
   // banjo-nx (2026-10-19, banjo_late_input): this frame's slack (the game thread only: one Swap at a time).
+  uint64_t took = 0, usual = 0;
   {
     // The game's frame interval (the game thread only), averaged over about 16 frames.
     const uint64_t at = uint64_t(
@@ -3547,13 +3569,21 @@ uint64_t QueueFrame(void (*work)(void *), void *arg, bool shown) {
     if (g_last_queue_us && at > g_last_queue_us) {
       const uint64_t gap = std::min<uint64_t>(at - g_last_queue_us, 1'000'000);
       const uint64_t avg = g_frame_interval_us.load(std::memory_order_relaxed);
+      took = gap, usual = avg;
       g_frame_interval_us.store(avg ? avg + (int64_t(gap) - int64_t(avg)) / 16 : gap, std::memory_order_relaxed);
     }
     g_last_queue_us = at;
   }
-  g_slack_us[g_slack_next] =
-      uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(waited).count()) +
-      g_applied_delay_us.exchange(0, std::memory_order_relaxed);
+  const uint64_t waited_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(waited).count());
+  const uint64_t applied_us = g_applied_delay_us.exchange(0, std::memory_order_relaxed);
+  if (const uint32_t frames = LateFrames()) {  // tt_late_input_frames
+    g_late_slack.Remember(frames);
+    g_late_slack.Frame(waited_us, applied_us, took, usual);
+    g_late_delay_us.store(uint32_t(g_late_slack.Delay(kLateInputMarginUs + banjo::display_sync::LateInputGuardUs(),
+                                                      std::min(kLateInputCeilingUs, g_frame_interval_us.load(std::memory_order_relaxed) * 4 / 5))),
+                          std::memory_order_relaxed);
+  }
+  g_slack_us[g_slack_next] = waited_us + applied_us;
   g_slack_next = (g_slack_next + 1) % kSlackFrames;
   g_slack_count = std::min(g_slack_count + 1, kSlackFrames);
   return done;

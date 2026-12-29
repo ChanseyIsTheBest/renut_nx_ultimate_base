@@ -16,7 +16,7 @@
 //   - Vtable and key of a DOF are one eight-byte load. The classes (two of DOFs, four of curves) are known by their vtables:
 //     rest is one store, a constant quaternion one load and one store, a packed curve three loads and a few vector steps
 //     (both samples unpacked as one vector), with nothing written to memory in between and read back.
-//   - The store cards are marked once, for the block the DOFs lie in.
+//   - The store cards are marked once, for the block the DOFs lie in (MarkValues, anim_frame.h).
 // A track of a kind no recording has (four component curves, a class not listed) is sampled by the game's own function.
 //
 // Cortex-A57 (tools/native_bench/cycles.py: llvm-mca on the instructions a recorded call executes), the copy against this:
@@ -143,12 +143,7 @@ template <Way kWay>
     ++found;
     next_track();
   }
-  // The DOFs lie behind the list: no offset is greater than all of them or-ed together.
-  if (reach < 0x100000u) [[likely]] {
-    card(base, frame_list, reach + 32);
-  } else {
-    for (const uint8_t* p = list; p != list_end; p += 4) card(base, ld32(p) + 16, 16);
-  }
+  MarkValues(base, frame_list, count, reach);
   return found;
 }
 

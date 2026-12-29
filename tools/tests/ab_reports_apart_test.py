@@ -114,6 +114,7 @@ static uint64_t MainThreadTicks() { return g_on_render_thread ? g_render : g_mai
 static uint64_t g_first; static uint64_t FirstThreadTicks() { return g_first; }
 static bool g_workload_on = false; static constexpr bool g_no_nvk = true; static void HandWorkloadFrame() {} static void ControlNvkLocked() {}
 namespace renut::gpu { static void SteadyFoldLocked() {} }  // port 1600 (render/draw.cpp): the steady draws' counts
+static uint32_t AbFrames() { return 0; } constexpr uint32_t kAbSettleFrames = 2;  // tt_ab_frames 0: halves by seconds, as tested here
 static bool g_on_now = true; static int g_target_now = 0; static void AbApply(int target, bool on) { g_target_now = target; g_on_now = on; }
 ''' + REAL + r'''
 static int g_reports = 0, g_reports_in_a_half = 0;

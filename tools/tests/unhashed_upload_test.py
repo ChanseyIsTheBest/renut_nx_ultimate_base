@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ports 1734 and 1735 (renut_unhashed_uploads, renut_unlock_rows): render/textures.cpp's checks and uploads of a linear texture, taken
 out of the file as they stand and run over a changing memory (unhashed_upload_test.cpp), which must fail for every way of breaking them
-listed here.
+listed here. With the hashes by pages too (tabletennis-nx, tt_texture_page_hashes, tt_texture_page_heads; render/texture_pages_rule.h as it is).
 
     python tools/tests/unhashed_upload_test.py [--clang CLANG++] [--mutants [--from N] [--to N]]
 """
@@ -36,6 +36,12 @@ MUTANTS = [  # what is broken, the text, what it becomes
     ('the way goes on after a writer without marks', 'if (!g_unlock_rows_hold)\n    return false;', ''),
     ('the others stay as they are', 'o->hash_interval = UINT32_MAX;', ''),
     ('a name is compared', 'if (known && !echo)', 'if (!echo)'),
+    ('the pages hashed are said to be of an interval later', 'p.Same(u32(CardsInterval()), ', 'p.Same(u32(CardsInterval()) + 1, '),
+    ('the pages read before a stream read was waited for', 'const bool by_pages = cards && !waited && PageHashesOn();', 'const bool by_pages = cards && PageHashesOn();'),
+    ('the pages never answer', 'const bool same = by_pages && written_only && t.page_hashes && SameByPages(t);', 'const bool same = false;'),
+    ('the pages always answer', 'const bool same = by_pages && written_only && t.page_hashes && SameByPages(t);', 'const bool same = by_pages && t.page_hashes;'),
+    ('another hash in the off half of the A/B', 'by_pages ? WholeHashByPages(t, !written_only)', 'by_pages ? WholeHashByPages(t, !written_only) ^ !written_only'),
+    ('whole hashes take the written pages alone when all are asked for', 'return WholeHashByPages(t, true);', 'return WholeHashByPages(t, false);'),
 ]
 
 
@@ -46,6 +52,7 @@ def part(text, begin, end):
 
 def pieces(t):
     return ''.join([
+        part(t, 'REXCVAR_DEFINE_BOOL(tt_texture_page_hashes, true,', 'uint64_t ContentHash(const TextureFetch &fetch, HostTexture &t) {'),
         part(t, 'uint64_t ContentHash(const TextureFetch &fetch, HostTexture &t) {', '// banjo-nx (2026-10-19, render-thread proposal 1, banjo_renut_store_cards)'),
         part(t, '[[gnu::always_inline]] inline bool ExtentClean(', '// The bytes SampleHash reads of the texture'),
         part(t, '[[gnu::noinline]] uint64_t HashAgain(', '// Port 407: a CPU lock wrote it: the whole hash.'),
@@ -84,7 +91,7 @@ def main():
                 f.write(text)
             with open(tmp + '/renut_engine/gpu/render/unhashed_upload_rule.h', 'w', encoding='utf-8') as f:
                 f.write(header)
-            p = subprocess.run([clang, '-std=c++20', '-O1', '-static', '-w', '-I', tmp, ROOT + '/tools/tests/unhashed_upload_test.cpp',
+            p = subprocess.run([clang, '-std=c++20', '-O1', '-static', '-w', '-DRENUT_CARD_REACH_256', '-I', tmp, '-I', ROOT + '/app/src', ROOT + '/tools/tests/unhashed_upload_test.cpp',
                                 '-o', tmp + '/t.exe'], capture_output=True, text=True)
             if p.returncode:
                 sys.exit(p.stderr[:4000])

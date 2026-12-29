@@ -2,9 +2,7 @@
 //
 //   r3 = the effect's state (the fields: n_82159148.h). Which states: a bit each, collected at +320 and +384 by the passes.
 //
-// draw::EndEffect (draw_state.h) is the work; sub_820F0C20's native has it inline. Against the copy: each state's (offset, value) is
-// one load, its setter is called directly instead of searched, a set bit costs a clz and a clear where the copy measures runs of
-// bits with four shifts and two clz, and the samplers' 128 bytes are found empty (nine calls of ten) in one look instead of 16 turns.
+// draw::EndEffect (draw_state.h) is the work, most of it the renderer's (TtPassDefaults); sub_820F0C20's native has it inline.
 //
 // Cortex-A57 (tools/native_bench/cycles.py: llvm-mca on the instructions a recorded call executes), the copy against this:
 // the renderer's setters left out, the mean of four calls 383 cycles against 220 (57 %), of another session 298 against 173

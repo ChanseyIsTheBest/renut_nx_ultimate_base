@@ -13,14 +13,41 @@
 
 #include <atomic>
 #include <bit>
+#include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <vector>
 
+#include "renut_engine/gpu/banjo_renut_tuning.h"  // TtAbOn
+
+// tabletennis-nx (2026-12-29): see MarkFar (hot/natives/anim_frame.h). Asked only for a frame whose DOFs lie apart.
+REXCVAR_DEFINE_BOOL(tt_far_frames_exact, true, "Tabletennis",
+                    "An animation frame whose values lie apart in the heap marks the pages of its values, not all that lies between "
+                    "(whole textures, hashed again at every check). Off: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace {
+bool FarFramesExact() {
+  static const bool on = REXCVAR_GET(tt_far_frames_exact);
+  return on && banjo::renut_gpu::TtAbOn(100108);
+}
+}  // namespace
+#define TT_FAR_FRAMES_EXACT() ::FarFramesExact()
 #include "cpu/hot/natives/tt_native_all.h"
+#include "cpu/hot/natives/n_8225D1D0.h"  // (not of the list: its function has no copy to stand in front of)
 
 #include "cpu/banjo_hot_guest.h"
 #include "cpu/tabletennis_replay.h"
 #include "cpu/hot/banjo_hand_natives.h"
 
+#include <rex/latched_switch.h>
+
+REXCVAR_DEFINE_BOOL(tt_bones_in_fours, true, "Tabletennis",
+                    "A character's matrices are made into the shader's bones (a turn and a move) four at a time, by our own code "
+                    "(sub_8225D1D0, cpu/hot/natives/n_8225D1D0.h); off: by the game's")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(tt_bones_in_fours_verify, false, "Tabletennis",
+                    "tt_bones_in_fours: each call by our code and by the game's, compared; a difference is logged, the game's bones stay")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(tabletennis_native_timing, false, "TableTennis",
                     "Diagnostic: every other call of each hand-written native of cpu/hot/natives runs its machine copy instead, "
                     "both are timed, and the log gets a line for each every 10 seconds")
@@ -146,8 +173,8 @@ uint8_t g_timing = 0;
 }
 
 // The in-run A/B of whole halves (banjo_renut_ab_target, tools/ab_halves.py): what a native does for its thread and the process,
-// cache effects on the code around it included, which Timed cannot see. 900: all natives of the list; 901 + k: the k-th alone.
-constexpr int kAbAll = 900;
+// cache effects on the code around it included, which Timed cannot see. 100900: all natives of the list; 100901 + k: the k-th alone.
+constexpr int kAbAll = 100900;
 [[gnu::always_inline]] inline bool AbOff(uint32_t k) {
   const int off = ::banjo::renut_gpu::g_ab_off_plain;
   return off >= kAbAll && (off == kAbAll || off == kAbAll + 1 + int(k));
@@ -165,6 +192,45 @@ bool TimingInit() { return REXCVAR_GET(tabletennis_native_timing); }
 
 }  // namespace
 }  // namespace banjo::hand::tt
+
+// tabletennis-nx (2026-12-29): the game's functions call this one by its name, so ours takes the name.
+REX_EXTERN(__imp__sub_8225D1D0);
+namespace {
+// tt_bones_in_fours_verify: ours, then the game's from the same matrices, and the bones' bytes compared. The game's stay.
+[[gnu::cold, gnu::noinline]] bool BonesVerified(PPCContext& ctx, uint8_t* base) {
+  static std::atomic<uint64_t> calls{0}, bones{0}, refused{0}, differ{0};
+  const uint32_t to = ctx.r3.u32, from = ctx.r4.u32;
+  const int32_t count = ctx.r5.s32;
+  const bool ours = ::tt::native::n_8225D1D0(ctx, base);
+  std::vector<uint8_t> made;
+  if (ours && count > 0) made.assign(::tt::native::at(base, to), ::tt::native::at(base, to) + size_t(count) * 28);
+  __imp__sub_8225D1D0(ctx, base);
+  if (!ours) refused.fetch_add(1, std::memory_order_relaxed);
+  if (!made.empty() && std::memcmp(made.data(), ::tt::native::at(base, to), made.size()) != 0 && differ.fetch_add(1, std::memory_order_relaxed) < 16) {
+    const uint8_t* const game = ::tt::native::at(base, to);
+    size_t k = 0;
+    while (made[k] == game[k]) ++k;
+    k &= ~size_t(3);
+    REXLOG_WARN("[natives] tt_bones_in_fours_verify: bone {} of {} (matrices {:08X}) differs at word {}: {:08X}, the game's {:08X}", k / 28, count, from,
+                k % 28 / 4, ::tt::native::ld32(made.data() + k), ::tt::native::ld32(game + k));
+  }
+  bones.fetch_add(uint64_t(std::max(count, 0)), std::memory_order_relaxed);
+  if (const uint64_t n = calls.fetch_add(1, std::memory_order_relaxed) + 1; n == 1 || n % 20000 == 0)
+    REXLOG_INFO("[natives] tt_bones_in_fours_verify: {} calls, {} bones, {} left to the game's code, {} calls differ", n, bones.load(), refused.load(),
+                differ.load());
+  return true;
+}
+}  // namespace
+REX_HOOK_RAW(sub_8225D1D0) {
+  static std::atomic<int8_t> verify{0};
+  if (::rex::LatchedFlag(verify, [] { return bool(REXCVAR_GET(tt_bones_in_fours_verify)); }) && BonesVerified(ctx, base)) [[unlikely]]
+    return;
+  static std::atomic<int8_t> on{0};
+  if (::rex::LatchedFlag(on, [] { return bool(REXCVAR_GET(tt_bones_in_fours)); }) && ::banjo::renut_gpu::TtAbOn(100509) &&
+      ::tt::native::n_8225D1D0(ctx, base)) [[likely]]
+    return;
+  __imp__sub_8225D1D0(ctx, base);
+}
 
 #define TT_CALL(ID)                                                                                                 \
   REX_EXTERN(sub_##ID);                                                                                             \
@@ -184,6 +250,7 @@ namespace banjo::hand::tt {
 bool g_replay_declined = false, g_replaying = false;
 const ReplayEntry* ReplayEntries(uint32_t& count) {
   g_timing = 3;
+  ::tt::native::g_marks_changed_only = false;  // (effect_marks.h: the copy marks every group it sets)
   // The copy: with every native of the list off, as the game ran before there were any.
 #define TT_ENTRY(ID)                                                                                                \
   {0x##ID##u, [](PPCContext& c, uint8_t* b) { g_replay_declined = !Call_##ID(c, b); },                               \

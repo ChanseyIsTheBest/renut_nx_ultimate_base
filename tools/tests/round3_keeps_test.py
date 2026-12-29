@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """renut-ultimate (ports 658-662, pgr4-nx's third render-thread round): the base's hardening holds.
-  - port 659: the seven keeps that came with an in-run A/B but no key each read renut_draw_round3_keeps
+  - port 659: the six keeps that came with an in-run A/B but no key each read renut_draw_round3_keeps
     (DrawRound3KeepsOn) at their site, so the key false gives each as before;
   - the switch is a table entry inside the table (kDsRound3Keeps before kDsCount, kDsCount <= kDsTableOn), declared
     hot once in banjo_renut_tuning.h and filled once (its cold half) in banjo_renut_tuning.cpp;
@@ -36,21 +36,20 @@ sites = [
     (draw, r'g_ab_off_plain == 553 \|\|\s*!::banjo::renut_gpu::DrawRound3KeepsOn\(\)', 553),
     (draw, r'return any \|\| banjo::renut_gpu::g_ab_off_plain == 555 \|\| !::banjo::renut_gpu::DrawRound3KeepsOn\(\)', 555),
     (rt, r'g_ab_off_plain != 556 && ::banjo::renut_gpu::DrawRound3KeepsOn\(\)', 556),
-    (draw, r'bit\(kFwLinesAtSection, ab != 561 && round3\);', 561),
     (draw, r'bit\(kFwVsTextureKept, round3 && ab != 567\);', 567),
     (queued, r'g_ab_off_plain != 570 && ::banjo::renut_gpu::DrawRound3KeepsOn\(\) \? &give_hint', 570),
     (queued, r'DrawRound3KeepsOn\(\) && banjo::renut_gpu::g_ab_off_plain != 570 && !DeltasVerifyOn\(\)', 570),  # port 1416: its usual way
 ]
 for text, pattern, ab in sites:
     check(re.search(pattern, text) is not None, f'A/B {ab}: its site reads renut_draw_round3_keeps')
-# each A/B number of the seven appears only at the sites above (a second, ungated site would escape the key)
-for ab in (550, 553, 556, 561, 567, 570):
+# each A/B number of the six appears only at the sites above (a second, ungated site would escape the key)
+for ab in (550, 553, 556, 567, 570):
     n = sum(len(re.findall(rf'(?:g_ab_off_plain|\bab) [!=]= {ab}\b', t)) for t in (draw, queued, rt))
     want = sum(1 for _, _, site in sites if site == ab)
     check(n == want, f'A/B {ab}: {want} site(s), all of them above ({n})')
 word = draw[draw.index('uint64_t FdlWordMake() {'):draw.index('inline uint64_t FdlWord() {')]
 check('const bool round3 = DrawRound3KeepsOn();' in word, 'FdlWordMake: round3 is the key')
-for name in ('kFwAliasedColour', 'kFwLinesAtSection', 'kFwVsTextureKept'):
+for name in ('kFwAliasedColour', 'kFwVsTextureKept'):
     check(len(re.findall(rf'Fw\(fw, {name}\)', draw)) >= 1, f'{name}: read by the fast path')
 
 h = read('app/src/renut_engine/gpu/banjo_renut_tuning.h')

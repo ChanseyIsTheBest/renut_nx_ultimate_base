@@ -20,8 +20,8 @@
 // virtual call through three small functions with their frames, registers in memory. Here:
 //   - one walk does both kinds. It goes link by link for all models at once: the lines of the next link are asked for while this link is
 //     read, so the waits overlap. What it finds is two short lists of meshes to draw, on the host's stack.
-//   - the three functions behind the virtual call (sub_820F1A80, sub_820EE938, sub_820EE710) are written into the loop, and it has
-//     the lines of the buffers of a mesh asked for four meshes ahead.
+//   - two of the three functions behind the virtual call (sub_820F1A80, sub_820EE938) are written into the loop, and it has the lines
+//     of the buffers of a mesh asked for four meshes ahead. The third (sub_820EE710) is the renderer's.
 //   - the effect's four functions are written in as well (sub_820EFAD8, sub_820EF9F8, sub_820EFA98, sub_820EFBB8).
 //
 // The lists are read once, before anything is drawn; the game reads them again as it goes. Nothing that runs here writes to a model,
@@ -42,11 +42,8 @@ REX_EXTERN(sub_8215A1F0);
 REX_EXTERN(sub_8215A370);
 REX_EXTERN(sub_8215B490);
 REX_EXTERN(sub_8215B638);
-REX_EXTERN(sub_823575F8);
-REX_EXTERN(sub_823576F0);
+REX_EXTERN(sub_820EE710);
 REX_EXTERN(sub_823588E0);
-REX_EXTERN(sub_82359010);
-void TtUnbindStream1(PPCRegister& r31);  // the renderer's SetStreamSource(1, none), in the place of the game's inlined one
 
 namespace tt::native {
 
@@ -191,26 +188,9 @@ struct Drawer {
       ctx.r3.u64 = global(base, kDevice), ctx.r4.u64 = declaration;
       sub_823588E0(ctx, base);
     }
-    const uint32_t which = m[37] == 0 ? 0u : global(base, 0x8261672Cu), second = ld32(m + 32);
-    const uint8_t* const buffers = at(base, ld32(m));
-    const uint8_t* const vertices = at(base, ld32(m[39] == 0 ? at(base, ld32(m) + 4 * which) : buffers + 48));
-    const uint32_t device = global(base, kDevice);
-    ctx.r3.u64 = device;
-    ctx.r4.u64 = ld32(at(base, ld32(at(base, ld32(m) + 4 * (which + 4)))) + 12);
-    sub_823576F0(ctx, base);
-    ctx.r3.u64 = device, ctx.r4.u64 = 0, ctx.r5.u64 = ld32(vertices + 16), ctx.r6.u64 = 0, ctx.r7.u64 = ld32(vertices + 212);
-    sub_823575F8(ctx, base);
-    if (second == 0) [[likely]] {
-      PPCRegister r;
-      r.u64 = device;
-      TtUnbindStream1(r);
-    } else {
-      const uint8_t* const v = at(base, second);
-      ctx.r3.u64 = device, ctx.r4.u64 = 1, ctx.r5.u64 = ld32(v + 16), ctx.r6.u64 = 0, ctx.r7.u64 = ld32(v + 212);
-      sub_823575F8(ctx, base);
-    }
-    ctx.r3.u64 = global(base, kDevice), ctx.r4.u64 = ld16(buffers + 64), ctx.r5.u64 = 0, ctx.r6.u64 = 0, ctx.r7.u64 = ld16(buffers + 54);
-    sub_82359010(ctx, base);
+    // Its buffers bound and drawn: the renderer has that function whole (d3d/hooks/state.cpp).
+    ctx.r3.u64 = ld32(m), ctx.r4.u64 = m[37] == 0 ? 0u : global(base, 0x8261672Cu), ctx.r5.u64 = ld32(m + 32), ctx.r6.u64 = m[39];
+    sub_820EE710(ctx, base);
   }
   [[gnu::noinline]] void DrawApart(uint32_t mesh) { Draw(mesh); }
   // The buffers' own lines: asked for once the line that points to them is here.

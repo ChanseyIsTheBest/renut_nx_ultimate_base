@@ -50,7 +50,8 @@ struct alignas(64) StateObject {
   float alpha_threshold = 0.0f;
   u8 base = 0;
   bool depth_writes = false, depth_restore = false, declaration_from_va = false, depth_only = false, depth_readonly = false, blend_used = false;
-  bool vs_texture_fetch : 1 = false, hooked : 1 = false, effect : 1 = false;  // (hooked: port 1892, FastState::hooked; effect: port 1896)
+  // (hooked: port 1892, FastState::hooked; effect: port 1896; fetch: tt_steady_fetch, FastState::steady_fetch)
+  bool vs_texture_fetch : 1 = false, hooked : 1 = false, effect : 1 = false, fetch : 1 = false;
   // (320) the entry's draw-time fields, and StateHead::pipelines_made when it was last seen to be the one made for this state: while no
   // entry is made, it is not read
   KeyHot hot;
@@ -144,10 +145,15 @@ struct TargetsName {
   u32 words[20];
   bool operator==(const TargetsName &) const = default;
 };
+// tabletennis-nx (2026-12-29): found by a mark, in sets of four. All 32 of them were compared in turn before, 80 bytes each, and a name that
+// had to make room came back with another number, which no object of its states has: four times as many now.
 struct TargetsNames {
-  TargetsName names[32] = {};
-  u32 number[32] = {};
-  u32 count = 0, next = 0, last = 0;
+  static constexpr u32 kSetBits = 5, kWays = 4;
+  u32 mark[1u << kSetBits][kWays] = {};
+  u32 number[1u << kSetBits][kWays] = {};
+  u8 next[1u << kSetBits] = {};
+  u32 count = 0;
+  TargetsName names[1u << kSetBits][kWays] = {};
 };
 TargetsNames g_targets_names;
 // A record, a host shader or a switch moved: every object is another's from here on.
@@ -171,22 +177,23 @@ TargetsNames g_targets_names;
                 u32(t.depth_larger) << 11;
   for (u32 i = 0; i < std::min<u32>(t.color_count, 4u); ++i)
     n.words[15 + i] = t.colors[i] ? t.colors[i]->color_info_word : 0u;
+  static_assert(sizeof(n) == 80);
+  u32 mark = draw_hash::kSeed;
+  for (u32 i = 0; i < 20; i += 2)
+    mark = draw_hash::Step(mark, n.words[i] | uint64_t(n.words[i + 1]) << 32);
   TargetsNames &k = g_targets_names;
-  for (u32 i = 0; i < 32; ++i) {
-    const u32 at = (k.last + i) & 31u;
-    if (k.number[at] && k.names[at] == n) {
-      k.last = at;
-      return f.targets_name = k.number[at];
-    }
-  }
+  const u32 set = draw_hash::Slot(mark, TargetsNames::kSetBits);
+  for (u32 way = 0; way < TargetsNames::kWays; ++way)
+    if (k.mark[set][way] == mark && k.number[set][way] && k.names[set][way] == n)
+      return f.targets_name = k.number[set][way];
   if (k.count == state_object::kTargetsMost) [[unlikely]] {  // (the numbers begin again, for names of another world)
     k = {};
     StateWorldMoved();
   }
-  k.last = k.next;
-  k.next = (k.next + 1) & 31u;
-  k.names[k.last] = n;
-  return f.targets_name = k.number[k.last] = ++k.count;
+  const u32 way = k.next[set]++ % TargetsNames::kWays;
+  k.names[set][way] = n;
+  k.mark[set][way] = mark;
+  return f.targets_name = k.number[set][way] = ++k.count;
 }
 
 [[gnu::cold, gnu::noinline]] void StateObjectsMake() { g_state_objects.table = new StateObjectTable; }
@@ -196,7 +203,8 @@ TargetsNames g_targets_names;
 // only what the next draw's is put over.)
 // (Second part: the first one that says no by its name, for the 10 s line. The tiles are only asked whether the kept viewport is of these.)
 // Port 1892: with renut_state_passes what a pass moved is noted in 'passed', a bit each, and does not send the draw away: it makes that good.
-[[gnu::always_inline]] inline StateSpecial StateSpecialLocked(const FastState &f, uint64_t ew, uint64_t fw, u32 &passed) {
+[[gnu::always_inline]] inline StateSpecial StateSpecialLocked(const FastState &f, uint64_t ew, uint64_t fw, u32 &passed,
+                                                                  const u8 *device_state) {
   auto &s = State();
   const bool stays = Ft(f.steady_ft, kFtStatePasses);
   const auto away = [&passed, stays](StateSpecial why) {
@@ -212,7 +220,8 @@ TargetsNames g_targets_names;
     return kSpDepth;
   if (native::g_occlusion_query_open) [[unlikely]]
     return kSpQuery;
-  if (fsr3::g_live || g_uip.active || g_cube_half.target_va || ((ew & kEwStrips) && g_smaa_strips.target)) [[unlikely]]
+  if (fsr3::g_live || g_uip.active || g_cube_half.target_va ||
+      ((ew & kEwStrips) && g_smaa_strips.target && !AnotherStripLocked(device_state))) [[unlikely]]
     return kSpOverlay;
   if (f.steady_primitive == kPointList) [[unlikely]]
     return kSpPoints;
@@ -245,11 +254,11 @@ TargetsNames g_targets_names;
   return banjo::renut_gpu::Line64Differs(reinterpret_cast<const u8 *>(&f), reinterpret_cast<const u8 *>(&g_draw_epochs), true) ||
          (f.steady_depth_restore && (g_surface_write_seq != f.sasrt_write_seq || g_depth_restores_held != 0));
 }
-[[gnu::noinline]] bool StateAskLocked(FastState &f, uint64_t ew, uint64_t fw) {
+[[gnu::noinline]] bool StateAskLocked(FastState &f, uint64_t ew, uint64_t fw, const u8 *device_state) {
   StateObjects &k = g_state_objects;
   f.steady_restate = kRestateNo;
   u32 passed = 0;
-  if (const StateSpecial special = StateSpecialLocked(f, ew, fw, passed); special != kSpNone) [[unlikely]] {
+  if (const StateSpecial special = StateSpecialLocked(f, ew, fw, passed, device_state); special != kSpNone) [[unlikely]] {
     k.said = special;
     return false;
   }
@@ -260,7 +269,7 @@ TargetsNames g_targets_names;
     for (u32 bits = passed; bits; bits &= bits - 1)
       ++k.passes[std::countr_zero(bits)];
   }
-  const int ab = banjo::renut_gpu::g_ab_off_plain;
+  const int ab = AbOfKept();
   if (k.fw != fw || k.ft != f.steady_ft || k.ab != ab) {
     k.fw = fw, k.ft = f.steady_ft, k.ab = ab;
     StateWorldMoved();
@@ -295,6 +304,7 @@ TargetsNames g_targets_names;
   f.shaders_fast = true;
   f.hooked = o.hooked;
   f.vs_texture_fetch = o.vs_texture_fetch;
+  f.steady_fetch = o.fetch;
   f.steady_vs_groups = o.vs_groups;
   f.steady_ps_groups = o.ps_groups;
   f.steady_base = o.base;
@@ -362,7 +372,7 @@ TargetsNames g_targets_names;
   if (!mask) {
     f.textures_valid = true;
     f.texture_mask = 0;
-    KeepTextureBytes(f, device_state, 0);
+    KeepTextureBytes(f, 0);
     f.texture_frame = TextureFrameLocked();
     f.texture_epoch = g_texture_epoch;
     f.depth_epoch = g_depth_epoch;
@@ -397,26 +407,27 @@ TargetsNames g_targets_names;
 // Behind every test, as SteadyRetextureLocked: the slots filled, the spec answers' words compared with the block's, the block's changed
 // lines pushed. false: FastDrawLocked goes on.
 // Port 1892: 'behind_pass': the targets are bound behind this, and the block may have to be pushed whole (a new list).
-[[gnu::noinline]] bool RestateSettleLocked(FastState &f, const StateObject &o, const u8 *device_state, uint64_t fw, u32 same_bytes,
-                                           bool refill, bool behind_pass) {
+[[gnu::noinline]] bool RestateSettleLocked(FastState &f, SpecKeep &keep, const u8 *device_state, uint64_t fw, u32 same_bytes,
+                                           bool refill, bool behind_pass, const SteadyFetch &fetch) {
   SharedConstants &sc = DrawSharedLocked();
   if (refill) {
     RefillTexturesLocked<true>(device_state, sc, f.targets, f.draw_texture_mask, same_bytes, true, fw, false, nullptr, nullptr, 0);
     f.steady_headers = kSteadyNotListed;
     if (!f.steady_seq || (f.bind_layout_epoch != g_layout_epoch && !behind_pass)) [[unlikely]]
-      return false;
+      return f.steady_seq && SteadyRebindsOn() ? false : WordsRefused(kWwFill, nullptr, sc);  // (SteadyRebindLocked's)
   }
-  SpecKeep &keep = *o.keep;
+  if (fetch.call && !SteadyFetchLocked(f, device_state, fetch, fw)) [[unlikely]]
+    return WordsRefused(kWwFetch, nullptr, sc);
   const bool held = f.spec_held_keep == &keep;
   const u32 seen = g_spec_lines_seen | (g_sc_dirty & ~g_sc_spec_exempt), lines = held ? seen : ~0u;
   if (keep.dims_epoch != Video::TextureSlotDimsEpochLocked()) [[unlikely]] {  // port 1877: another texture came or went
     if (!SpecSizesStand(keep, sc))
-      return false;
+      return WordsRefused(kWwWords, &keep, sc);
     ++g_steady_counts.spec_words;
     g_spec_lines_seen = 0;
   } else if (lines & kSpecLines) {
     if (SpecInputsCompare(keep, sc, lines) != kSpecSame)
-      return false;
+      return WordsRefused(kWwWords, &keep, sc);
     ++g_steady_counts.spec_words;
     g_spec_lines_seen = 0;
   } else {
@@ -507,7 +518,8 @@ TargetsNames g_targets_names;
 }
 // Behind its geometry: what the pass moved made good, in FastDrawLocked's order: the textures and the block's words, the export buffer, the targets,
 // the layout. kStWhyCount: the kept state is the draw's as if nothing had stood between (SteadyDrawLocked asks all of it once more).
-[[gnu::noinline]] u32 RestateBehindPassLocked(FastState &f, const Restate &r, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill) {
+[[gnu::noinline]] u32 RestateBehindPassLocked(FastState &f, const Restate &r, const u8 *device_state, uint64_t fw, u32 same_bytes, bool refill,
+                                              const SteadyFetch &fetch) {
   auto &s = State();
   // (The geometry may have ended the list or moved a target.)
   if (!s.list_open || g_bound.generation != s.list_generation || !banjo::renut_gpu::record::InlineOps(s.command_list))
@@ -516,7 +528,7 @@ TargetsNames g_targets_names;
       (f.steady_depth_restore && (g_surface_write_seq != f.sasrt_write_seq || g_depth_restores_held != 0)))
     return kStTargets;
   plume::RenderCommandList *const cmd = s.command_list;
-  if (!RestateSettleLocked(f, *r.object, device_state, fw, same_bytes, refill, true))
+  if (!RestateSettleLocked(f, *r.keep, device_state, fw, same_bytes, refill, true, fetch))
     return kStWords;
   // (Behind the fill, whose copies and conversions bind buffers of their own; a new list has none.)
   SharedConstants &sc = DrawSharedLocked();
@@ -551,13 +563,63 @@ TargetsNames g_targets_names;
       return kStEpochs;
     f.layout_epoch = g_layout_epoch;
   }
-  f.spec_held_dims = r.object->keep->dims_epoch;  // (RestateSettleLocked: of now, unless the fill moved it: the epochs' test)
+  f.spec_held_dims = r.keep->dims_epoch;  // (RestateSettleLocked: of now, unless the fill moved it: the epochs' test)
   if (!g_bound.layout)
     BindDrawLayoutLocked(cmd, s, true);
   if (!g_bound.pushed_ubos || !g_bound.shared_words_set)
     BindPushedLocked(cmd);
   std::memcpy(f.steady_bound, &g_bound, sizeof(f.steady_bound));
   return kStWhyCount;
+}
+// tabletennis-nx (2026-12-29): a draw of the kept state or of its state's object whose own geometry or textures moved what is bound (an image moved for
+// sampling, a conversion: the pass it was to be in has ended) was FastDrawLocked's to make good, 3 to 5 of a frame. That is what a pass between two draws
+// moves, and it is made good in the same place and order (RestateBehindPassLocked). A steady draw whose vertices begin elsewhere than the kept one's has
+// that in one word of the block, as a draw of an object has.
+// Off until it has run in the game: the verify does not compare the steady draws it binds again (A/B 100213 measures nothing while it is off).
+REXCVAR_DEFINE_BOOL(tt_steady_rebinds, false, "Tabletennis",
+                    "Renut's renderer: a draw of a kept state whose own textures or geometry ended the pass binds again what that took away, or gets another "
+                    "base vertex, and stays on the short way. The same commands. false: the fast draw's")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool SteadyRebindsOn() {
+  static constinit std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(tt_steady_rebinds)); }) && banjo::renut_gpu::TtAbOn(100213);
+}
+// 'filled': the textures are this draw's already. false: refused as before; what is bound is then noted as it is and the targets are asked for anew.
+[[gnu::cold, gnu::noinline]] bool SteadyRebindLocked(FastState &f, const Restate *restate, const u8 *device_state, const DrawCall &call, u32 vertex,
+                                                     u32 fields, uint64_t fw, uint64_t ft, u32 same_bytes, bool filled, bool refill,
+                                                     const SteadyFetch &fetch) {
+  const VideoState &s = State();
+  auto *const keep = const_cast<SpecKeep *>(static_cast<const SpecKeep *>(f.spec_held_keep));
+  if (!Ft(ft, kFtStatePasses) || !f.steady_seq || (!restate && !keep) || !s.list_open || g_bound.generation != s.list_generation ||
+      f.steady_bound[0] != g_bound.generation || !g_bound.pushed_shared_valid)
+    return false;
+  SharedConstants &sc = DrawSharedLocked();
+  const bool moved = f.steady_vertex != vertex;
+  if (moved) {  // (a restated draw's is set)
+    f.steady_vertex = vertex;
+    SetBaseVertex(sc, vertex);
+    ++g_steady_vertices;
+  }
+  const bool bound = !SameBytes<sizeof(f.steady_bound)>(f.steady_bound, &g_bound) || f.bind_layout_epoch != g_layout_epoch;
+  if (!bound && !moved)
+    return false;  // (the words: the pipeline is another)
+  if (!restate && refill && !filled) {  // (as SteadyRetextureLocked)
+    if (f.seq != f.steady_armed)
+      SteadyRunCount();
+    if (f.steady_ps && f.alpha_test_func != 7)
+      f.steady_alpha = true;
+  }
+  if (!bound)
+    return RestateSettleLocked(f, *keep, device_state, fw, same_bytes, refill && !filled, false, fetch);
+  const Restate own{nullptr, 0, false, false, false, false, keep};
+  if (RestateBehindPassLocked(f, restate ? *restate : own, device_state, fw, same_bytes, refill && !filled, fetch) != kStWhyCount) {
+    f.surface_epoch = 0;  // (as DrawStateLocked behind a pass)
+    return false;
+  }
+  if (!restate)
+    RestateBindsLocked(s.command_list, f, device_state, call.primitive, fields, ft);
+  ++g_steady_rebinds;
+  return true;
 }
 // A draw behind a kept state that ended for nothing but a pass (SteadyPassedLocked): the kept state is asked for all the same.
 [[gnu::noinline]] bool StateTakenUpLocked(FastState &f) {
@@ -664,7 +726,7 @@ TargetsNames g_targets_names;
   const bool passes = Ft(ft, kFtStatePasses);
   if (f.steady_restate != kRestateYes || (passes && (!SameBytes<sizeof(f.steady_bound)>(f.steady_bound, &g_bound) || StateEpochsMoved(f))))
       [[unlikely]] {
-    if (f.steady_restate == kRestateNo || !StateAskLocked(f, ew, fw))
+    if (f.steady_restate == kRestateNo || !StateAskLocked(f, ew, fw, device_state))
       return StateRefuseSpecial();
   }
   // The kept draw's targets, and what they hold (FastDrawLocked's targets_changed; the surfaces' epoch is SteadyDrawLocked's to ask).
@@ -765,7 +827,7 @@ TargetsNames g_targets_names;
   // The stages whose constants are pushed for another shader than the draw before's (its literals are in the buffer).
   const ShaderRecord *const drawn_ps = o->depth_only ? nullptr : o->ps;
   const Restate restate{o, (f.vs != o->vs ? 1u : 0u) | ((f.depth_only ? nullptr : f.ps) != drawn_ps ? 2u : 0u), k.behind_pass, other_targets,
-                        o->hooked};
+                        o->hooked, f.vs != o->vs || f.declaration != o->declaration || f.shader_strides != o->shader_strides, o->keep};
   StateObjectTake(f, *o, device_state, fields, ft);
   if (k.behind_pass) [[unlikely]] {  // (the tiles' rect is in the name, and the viewport put in place is of it)
     f.viewport_tiles = g_tiles.size();
@@ -779,6 +841,8 @@ TargetsNames g_targets_names;
     // (FastDrawLocked fills every slot again: it takes the shaders for the draw before's, and a slot bound through a depth resolve may
     // stand for one draw and not for another of the same slots)
     f.textures_valid = false;
+    if (restate.other_fetches)
+      f.fetch_kept = false;  // (tt_steady_fetch: it would take the draw before's fetch data for this shader's too)
     if (verify && SteadyVerifyArmed()) {  // port 1805: found, as far as the row and the rests go; FastDrawLocked draws it to be compared
       h.current = o;
       ++h.pays.found;
@@ -829,7 +893,7 @@ TargetsNames g_targets_names;
       e.misc != f.key_misc || keep->vs_entry != e.vs || keep->ps_entry != e.ps)
     return StateUnmadeFor(kUmEntry);
   if (f.key_spec_kp != f.kp || f.key_spec_keep != keep || f.key_spec_answers != keep->answers_gen || !keep->valid || !keep->answers_gen ||
-      keep->bound_fetches)
+      (keep->bound_fetches && !Ft(ft, kFtSteadyFetch)))
     return StateUnmadeFor(kUmSpec);
   const bool kinds = g_draw_sc_clip_plane || g_fetch_3d_mask != 0;  // port 1930
   if ((kinds && !StateKindsOn()) || g_draw_cube_mask != 0 || (f.kp_hot.notes & KeyHot::kNotePointSprite) ||
@@ -873,6 +937,7 @@ TargetsNames g_targets_names;
   o.depth_writes = f.steady_depth_writes;
   o.depth_restore = f.steady_depth_restore;
   o.vs_texture_fetch = f.vs_texture_fetch;
+  o.fetch = f.steady_fetch;
   o.hooked = f.hooked;
   o.effect = effect;  // (all three are the shader's for good, and unread_ask never 0 again when it was not)
   o.declaration_from_va = f.declaration_from_va;

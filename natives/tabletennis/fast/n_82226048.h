@@ -18,13 +18,15 @@
 // What is different here:
 //   1. The game first compares each state asked for with the device's and sets or clears its bit, one by one, and does the same for
 //      the textures: all of it overwritten, before anything reads it, by "everything is different". Only that is left, on vectors.
-//   2. A call of the renderer is direct (draw_state.h): the setter for a known state is known, the device's entry is only compared
-//      with it. The game searches 144 times for the host function of a guest address.
+//   2. The 144 states are the same nine for every sampler: the renderer compares the fetch constants with their final words, six vectors
+//      for four of them, and changes what differs (TtSamplersAnew). The game searches 144 times for the host function of a guest address.
+//      If the renderer declines, its setters are called one by one, directly (draw_state.h).
 //   4. The game looks for each of the 20 states in its table from the front (a thousand instructions). Their places never change:
 //      all the keys are compared at once, and the values go where they belong. Should a key ever be another, it searches.
 //
 // Cortex-A57 (tools/native_bench/cycles.py: llvm-mca on the instructions a recorded call executes), the copy against this:
 // without what both call (sub_8215AD30, sub_8215B638) 1,955 cycles against 847 (43 %), in other calls 1,918 against 800.
+// With the renderer's part of it, sub_8215B638 among it (40 recorded calls, 2026-12-29): 3,240 cycles with a setter a state, 570 now.
 //
 // It never declines and returns nothing.
 #pragma once
@@ -141,7 +143,8 @@ inline bool n_82226048(PPCContext& ctx, uint8_t* base) {
   AskForAll(base, way);
   sub_8215B638(ctx, base);
 
-  for (uint32_t sampler = 0; sampler < 16; ++sampler) {
+  const bool set = TtSamplersAnew(base, ld32(at(base, 0x825FBD68u)), Bias(base));
+  for (uint32_t sampler = set ? 16 : 0; sampler < 16; ++sampler) [[unlikely]] {
     const uint32_t bias = Bias(base);
     Set<24>(ctx, base, sampler, 0);
     Set<16>(ctx, base, sampler, 4);

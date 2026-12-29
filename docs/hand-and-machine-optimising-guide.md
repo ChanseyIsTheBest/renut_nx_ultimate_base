@@ -393,7 +393,8 @@ the first that leads elsewhere the walk goes on from there.
 **10. Write small callees in.** Joining two animation frames (`n_8224C4B0.h`): the class is known by its vtable's address, so one compare
 replaces the virtual calls, and an unknown class still gets the real call.
 
-Also: mark store cards once for a block, after its stores. Never byte-swap a value that is only moved. Put rare paths into a
+Also: mark store cards once for a block, after its stores, and only if it is one block: a range from a list to values elsewhere in the heap
+marks textures nobody wrote, and Renut hashes them at every check. Never byte-swap a value that is only moved. Put rare paths into a
 `[[gnu::noinline, gnu::cold]]` function. Leave out what the original computes and nobody reads.
 
 ### 3.4 What must be exact

@@ -244,12 +244,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--gen', required=True)
     ap.add_argument('--restore', action='store_true')
+    ap.add_argument('--module', action='append', default=[], help="another module's folder of this game: a store without a card there counts as well")
     ap.add_argument('--out', default='', help='write the changed files here instead (tests)')
     a = ap.parse_args()
     on, st = os.environ.get('RENUT_RESET_GUARD', '1') != '0' and not a.restore, []
-    if on and os.path.exists(os.path.join(a.gen, 'card_holes.txt')):
-        on = False
-        print('reset_guard: no loops taken: stores without a card, see %s' % os.path.join(a.gen, 'card_holes.txt'))
+    for folder in [a.gen, *a.module]:
+        # Port 2092: a module of the game that nobody gave the second marks (it has no card_reach.h) can store past a page's mark as well.
+        why = 'card_holes.txt' if os.path.exists(os.path.join(folder, 'card_holes.txt')) else '' if folder == a.gen or os.path.exists(os.path.join(folder, 'card_reach.h')) else 'no card_reach.h'
+        if on and why:
+            on = False
+            print('reset_guard: no loops taken: stores without a card, see %s (%s)' % (folder, why))
     for path in sorted(glob.glob(os.path.join(a.gen, 'hot', 'n_*.h'))):
         old = open(path, encoding='utf-8', newline='').read()
         new = restore(old) if BEGIN in old else old

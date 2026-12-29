@@ -107,6 +107,13 @@ Console: <CONSOLE>.
    the drawing thread sets the frame rate and false is faster, write renut_direct = false into the game's toml. Reported by
    MasaGratoR: no render thread may be slower in a game with few draws (below 1,000 a frame) made by a very busy thread
    (over 70 % of its core): do not leave the comparison out there.
+   If the range has ports 2083-2094 (29 December 2026: cheaper drawing without a render thread, from Table Tennis): run the
+   code generator again (the short looks of port 2092 wait for app/generated/card_reach.h), then two runs of the heaviest
+   scenes: one with tt_texture_page_hashes_verify, tt_fetch_words_kept_verify, tt_range_objects_verify,
+   tt_drop_stamps_verify and tt_begin_held_verify = true, one with banjo_renut_store_cards_verify = true (it turns the range
+   objects off, so it needs a run of its own). No line of the log may say DIFFERENCE, "differs" or "changed under clean
+   cards". A game that makes its own Direct3D objects: natives/tabletennis/setters/README.md. Then compare renut_direct
+   true and false again: the balance has moved.
 
 6. The console, only if <CONSOLE> allows it. Arrange the Switch with the other port sessions first (the shared claim
    file); never take it mid-run. On the SD card touch only <SD_FOLDER> and delete nothing (renames only, put the player's

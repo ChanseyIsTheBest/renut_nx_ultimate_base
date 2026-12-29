@@ -125,8 +125,10 @@ def source():
     # more (SteadyFieldsLocked takes it back) before the other way runs.
     inl = read('render', 'state_objects.inl')
     # (Port 1892: or behind a kept one with nothing between the two but what a pass moves. Not found, the state is taken back whatever the fields are.)
-    check('a state\'s object is asked for only behind the kept draw, with fields no steady draw has, by its switch, or behind a pass', re.search(
-        r'if \(steady::Follows\(f\.steady_seq, g_chain_hint\.seq\) \? \(g_chain_hint\.fields & ~kFieldsSteady\) != 0 && Ft\(f\.steady_ft, kFtStateObjects\)\s*'
+    check('a state\'s object is asked for only behind the kept draw, with fields no steady draw has, behind a hook or with another primitive, by its switch, or behind a pass', re.search(
+        r'if \(steady::Follows\(f\.steady_seq, g_chain_hint\.seq\) \? \(\(g_chain_hint\.fields & ~kFieldsSteady\) != 0 \|\| \(f\.hooked && StripsKeepStateOn\(\)\) \|\|\s*'
+        r'\(call\.primitive != f\.steady_primitive && StatePrimitiveOn\(\)\)\) &&\s*'
+        r'Ft\(f\.steady_ft, kFtStateObjects\)\s*'
         r': f\.steady_restate == kRestatePassed && StateTakenUpLocked\(f\)\) \{\s*'
         r'if \(const int drawn = RestateLocked\(device_state, call, replay, made\)\)[^;]*\s*return drawn > 0;\s*if \(SteadyFieldsLocked\(f, g_chain_hint\.fields\)\)[^\n]*\s*'
         r'f\.steady_seq = 0;', entry) is not None and entry.count('RestateLocked(') == 1)
@@ -163,7 +165,7 @@ def source():
           'f.steady_seq = 0;' in asks)
     notes = fast[fast.index('const bool can = '):]
     notes = notes[:notes.index('#endif')]
-    check('the fast draw notes what is its own', 'fetch_none && !exports_pending && !tex_objects;' in notes and 'f.steady_seq = can ? chain.seq : 0;' in notes and
+    check('the fast draw notes what is its own', '(fetch_none || Ft(ft, kFtSteadyFetch)) && !exports_pending && !tex_objects;' in notes and 'f.steady_fetch = !fetch_none && (' in notes and 'f.steady_seq = can ? chain.seq : 0;' in notes and
           'f.steady_bound[0] = g_bound.generation;' in notes and 'f.steady_headers = kSteadyNotMade;' in notes)
     # Every field of the kept state that only a steady draw reads is set by one of the two (or by what a steady draw does itself).
     state = t[t.index('struct FastState {'):]
@@ -186,8 +188,17 @@ def source():
     # Port 1801: a draw from its state's object goes through the same tests, twice; its slots and words are settled where a refill's are, and
     # only then is anything bound, before the constants.
     check('a restated draw is settled in the refill\'s place, whatever its textures', re.search(
-        r'\(restate \? RestateSettleLocked\(f, \*restate->object, device_state, fw, same_bytes, refill, false\)\s*: SteadyRetextureLocked\(', steady) is not None and
+        r'\(restate \? RestateSettleLocked\(f, \*restate->keep, device_state, fw, same_bytes, refill, false, fetch\)\s*: SteadyRetextureLocked\(', steady) is not None and
           re.search(r'if \(restate\)[^{]*\{[^}]*filled = false;', steady) is not None)
+    # tt_steady_fetch: what is read by address is asked for in the refill's place, before the spec answers' words are compared and the block goes out;
+    # a draw refused with another shader's answers in place keeps no fetch data.
+    settle = body(inl, '[[gnu::noinline]] bool RestateSettleLocked(')
+    for name, text in (('refill', refill), ('settling', settle)):
+        check('the %s asks for the fetch data behind the textures and before the words are compared' % name, text.count('SteadyFetchLocked(') == 1 and
+              text.index('RefillTexturesLocked<true>(') < text.index('SteadyFetchLocked(') < text.index('g_spec_lines_seen') < text.index('PushSharedDirty('))
+    again = body(inl, '[[gnu::noinline]] int RestateLocked(')
+    check('a refused draw of another shader keeps no fetch data', re.search(
+        r'if \(restate\.other_fetches\)\s*f\.fetch_kept = false;', again[again.index('if (!drawn)'):again.index('return StateRefuse(kSrDrawn);')]) is not None)
     check('one behind a pass is made good before the tests, not between them', steady.count('RestateBehindPassLocked(') == 1 and
           steady.index('RestateBehindPassLocked(') < steady.index('\nagain:\n') and 'if (restate->behind_pass) [[unlikely]] {' in steady)
     check('and binds behind the last test', steady.count('RestateBindsLocked(') == 1 and
@@ -199,11 +210,18 @@ def source():
     check('the run before is counted with its own textures, then the slots are filled as the fast draw fills them',
           refill.index('SteadyRunCount();') < refill.index(fill) and fast.count('RefillTexturesLocked<kUsual>(') == 1)
     check('its header list is made anew, a layout that moved is the fast draw\'s', refill.index(fill) < refill.index('f.steady_headers = kSteadyNotListed;') and
-          re.search(r'if \(!f\.steady_seq \|\| f\.bind_layout_epoch != g_layout_epoch\)[^;]*return false;', refill) is not None)
+          re.search(r'if \(!f\.steady_seq \|\| f\.bind_layout_epoch != g_layout_epoch\)[^;]*return f\.steady_seq && SteadyRebindsOn\(\) \? false : WordsRefused\(kWwFill, nullptr, sc\);', refill) is not None)
+    # tt_steady_rebinds: once a draw, never under the verify, and every test again behind it; what is bound again goes the way behind a pass.
+    rebind = body(inl, '[[gnu::cold, gnu::noinline]] bool SteadyRebindLocked(')
+    check('what a draw\'s own fill or geometry unbound is made good once and all asked again', steady.count('SteadyRebindLocked(') == 1 and re.search(
+        r'if \(\(why == kStBound \|\| why == kStWords\) && !rebound && !Fw\(fw, kFwVerify\) && SteadyRebindsOn\(\)\) \{\s*rebound = true;', steady) is not None and
+          re.search(r'filled = true;\s*why = kStWhyCount;\s*goto again;', steady[steady.index('SteadyRebindLocked('):]) is not None)
+    check('in a list that goes on, by the way behind a pass, then the steady draw\'s own binds', rebind.index('!s.list_open || g_bound.generation != s.list_generation') <
+          rebind.index('SetBaseVertex(') < rebind.index('RestateBehindPassLocked(') < rebind.index('f.surface_epoch = 0;') < rebind.index('RestateBindsLocked('))
     check('the pipeline stands by its spec words, asked before the block goes out', re.search(
-        r'lines = g_spec_lines_seen \| \(g_sc_dirty & ~g_sc_spec_exempt\);\s*if \(lines & kSpecLines\) \{\s*if \(!f\.spec_held_keep \|\| '
-        r'SpecInputsCompare\(\*static_cast<const SpecKeep \*>\(f\.spec_held_keep\), sc, lines\) != kSpecSame\)\s*return false;', refill) is not None and
-          refill.index('return false;\n    ++g_steady_counts.spec_words;') < refill.index('PushSharedDirty();'))
+        r'lines = g_spec_lines_seen \| \(g_sc_dirty & ~g_sc_spec_exempt\);\s*if \(lines & kSpecLines\) \{\s*const SpecKeep \*const keep = static_cast<const SpecKeep \*>\(f\.spec_held_keep\);\s*'
+        r'if \(!keep \|\| SpecInputsCompare\(\*keep, sc, lines\) != kSpecSame\)\s*return WordsRefused\(kWwWords, keep, sc\);', refill) is not None and
+          refill.index('return WordsRefused(kWwWords, keep, sc);\n    ++g_steady_counts.spec_words;') < refill.index('PushSharedDirty();'))
     check('a state of a slot no kept answer has is not steady', re.search(r'if \(!f\.textures_valid\)[^;]*\n\s*f\.steady_seq = 0;', steady) is not None)
     # What else the fast draw does for other textures: a new place must be looked at (does a refilled steady draw need it?).
     uses = [l.strip() for l in fast.split('\n') if re.search(r'\btextures_inputs\b', l.split('//')[0])]

@@ -34,11 +34,16 @@
 // the mean of four calls 1,247 cycles against 367 (29 %), of another session 428 against 128 (30 %).
 #pragma once
 
+#include "cpu/hot/natives/effect_marks.h"
+
 REX_EXTERN(sub_82358080);  // D3DDevice_SetVertexShaderConstantB(device, first, data, count)
 REX_EXTERN(sub_823580D8);  // D3DDevice_SetPixelShaderConstantB
 REX_EXTERN(sub_82358130);  // D3DDevice_SetVertexShaderConstantI
 REX_EXTERN(sub_82358180);  // D3DDevice_SetPixelShaderConstantI
 REX_EXTERN(sub_8235AE20);  // D3DDevice_SetTexture(device, sampler, texture)
+// The renderer's (d3d/hooks/state.cpp): textures bound one after the other, (sampler, texture) each, from the from-th on. Returns the first it did not
+// take (that one goes to SetTexture), or `count`.
+uint32_t TtSetTextures(uint8_t* base, uint32_t device, const uint32_t* textures, uint32_t count, uint32_t from);
 
 namespace tt::native {
 
@@ -209,21 +214,26 @@ TT_INLINE const uint8_t* host(uint8_t* base, uint32_t word) { return at(base, __
 TT_INLINE const uint8_t* OwnMasks(const uint8_t* pass, uint32_t own, uint32_t c) { return pass + kMasks + 8 * c * own; }
 TT_INLINE const uint8_t* PoolMasks(const uint8_t* pass, uint32_t own, uint32_t pool, uint32_t c) { return pass + kMasks + 64 * own + 8 * c * pool; }
 
-// The textures of one mask (not empty).
+// The textures of one mask (not empty). First which ones: each value lies on a line of its own that is seldom here, and the loads do not wait for
+// one another (2026-12-29). No bind writes a value. Then the binds, in the game's order.
 [[gnu::noinline]] inline bool Bind(PPCContext& ctx, uint8_t* base, uint32_t device, uint64_t mask, const uint8_t* records, const uint8_t* table,
                                    const uint8_t* values) {
-  const uint32_t r1 = ctx.r1.u32;
-  ctx.r1.u64 = r1 - kFrame;
+  uint32_t textures[2 * 64], count = 0;
   do {
     const size_t n = size_t(__builtin_clzll(mask));
     mask &= ~(kFirst >> n);
     const uint8_t* const record = here(records + n * 16);
-    ctx.r3.u64 = device;
-    ctx.r4.u64 = (ld32(record + 8) >> 22) & 0xFFu;
-    ctx.r5.u64 = ld32(here(values + Slot(record, table) * 16));
-    sub_8235AE20(ctx, base);
+    textures[2 * count] = (ld32(record + 8) >> 22) & 0xFFu;
+    textures[2 * count + 1] = ld32(here(values + Slot(record, table) * 16));
+    ++count;
   } while (mask);
-  ctx.r1.u64 = r1;
+  for (uint32_t k = 0; (k = TtSetTextures(base, device, textures, count, k)) < count; ++k) [[unlikely]] {
+    const uint32_t r1 = ctx.r1.u32;
+    ctx.r1.u64 = r1 - kFrame;
+    ctx.r3.u64 = device, ctx.r4.u64 = textures[2 * k], ctx.r5.u64 = textures[2 * k + 1];
+    sub_8235AE20(ctx, base);
+    ctx.r1.u64 = r1;
+  }
   return true;
 }
 
@@ -261,7 +271,24 @@ TT_INLINE const uint8_t* PoolMasks(const uint8_t* pass, uint32_t own, uint32_t p
 // The float parameters of one mask, kWord the shader's word in the record: values to registers, and their "to be sent" bits.
 // kAll: a parameter that reaches past the shader's 256 registers (no such effect is known); see Floats.
 constexpr uint64_t kAll = ~0ull;
-template <uint32_t kWord>
+
+// tabletennis-nx (2026-12-29): one register to the device, or four. Whether the device had other bits there (effect_marks.h).
+TT_INLINE bool Put1(uint8_t* to, const uint8_t* from) {
+  const uint64_t a = raw64(from), b = raw64(from + 8), was_a = raw64(to), was_b = raw64(to + 8);
+  straw64(to, a), straw64(to + 8, b);
+  return a != was_a || b != was_b;
+}
+TT_INLINE bool Put4(uint8_t* to, const uint8_t* from) {
+  const i4 a = bitsat(from), b = bitsat(from + 16), c = bitsat(from + 32), d = bitsat(from + 48);
+  const i4 other = any(simde_mm_xor_si128(a, bitsat(to)), simde_mm_xor_si128(b, bitsat(to + 16)), simde_mm_xor_si128(c, bitsat(to + 32)),
+                       simde_mm_xor_si128(d, bitsat(to + 48)));
+  straw(to, simde_mm_castsi128_ps(a)), straw(to + 16, simde_mm_castsi128_ps(b));
+  straw(to + 32, simde_mm_castsi128_ps(c)), straw(to + 48, simde_mm_castsi128_ps(d));
+  return nonzero(other);
+}
+
+// kChanged: only the registers that change set their bit.
+template <uint32_t kWord, bool kChanged>
 TT_INLINE uint64_t Copy(uint64_t mask, const uint8_t* records, const uint8_t* table, const uint8_t* values, uint8_t* registers, uint64_t send) {
   while (mask) {
     const size_t n = size_t(__builtin_clzll(mask));
@@ -272,14 +299,26 @@ TT_INLINE uint64_t Copy(uint64_t mask, const uint8_t* records, const uint8_t* ta
     const uint8_t* const from = here(values + Slot(record, table) * 16);
     uint8_t* const to = here(registers + size_t(word >> 8) * 16);
     if ((word & 0xFu) == 0) [[likely]] {
-      straw(to, ldraw(from));
-      send |= kFirst >> (word >> 10);
+      const uint64_t bit = kFirst >> (word >> 10);
+      if constexpr (kChanged) {
+        send |= Put1(to, from) ? bit : 0;
+      } else {
+        straw(to, ldraw(from));
+        send |= bit;
+      }
       continue;
     }
     // Several registers (a matrix: four) may reach into the next four's bit.
     const uint32_t more = (word >> 2) & 3u;
     if ((word & 3u) || (word >> 8) + more > 255u) [[unlikely]] return kAll;
-    send |= uint64_t(int64_t(kFirst) >> ((((word >> 8) & 3u) + more) >> 2)) >> (word >> 10);
+    const uint64_t bits = uint64_t(int64_t(kFirst) >> ((((word >> 8) & 3u) + more) >> 2)) >> (word >> 10);
+    if constexpr (kChanged) {
+      if (more == 3) [[likely]] {
+        send |= Put4(to, from) ? bits : 0;
+        continue;
+      }
+    }
+    send |= bits;
     if (more == 3) [[likely]] {
       const f4 v0 = ldraw(from), v1 = ldraw(from + 16), v2 = ldraw(from + 32), v3 = ldraw(from + 48);
       straw(to, v0), straw(to + 16, v1), straw(to + 32, v2), straw(to + 48, v3);
@@ -295,6 +334,7 @@ TT_INLINE uint64_t Copy(uint64_t mask, const uint8_t* records, const uint8_t* ta
 struct Sent {
   uint64_t vertex, pixel;
 };
+template <bool kChanged>
 [[gnu::noinline]] inline Sent CopyKind(const uint8_t* masks, const uint8_t* changed, uint32_t groups, const uint8_t* records,
                                        const uint8_t* table, const uint8_t* values, uint8_t* registers) {
   Sent sent{0, 0};
@@ -302,8 +342,8 @@ struct Sent {
   uint8_t* const pixel_registers = here(registers + 4096);
   for (uint32_t g = 0;;) {
     const uint64_t c = raw64(changed + 8 * g);
-    sent.vertex = Copy<4>(__builtin_bswap64(raw64(masks + 8 * g) & c), records, table, values, registers, sent.vertex);
-    sent.pixel = Copy<8>(__builtin_bswap64(raw64(pixel_masks + 8 * g) & c), records, table, values, pixel_registers, sent.pixel);
+    sent.vertex = Copy<4, kChanged>(__builtin_bswap64(raw64(masks + 8 * g) & c), records, table, values, registers, sent.vertex);
+    sent.pixel = Copy<8, kChanged>(__builtin_bswap64(raw64(pixel_masks + 8 * g) & c), records, table, values, pixel_registers, sent.pixel);
     if (++g == groups) return sent;
     records += 1024;
   }
@@ -318,9 +358,17 @@ struct Sent {
   uint8_t* const registers = at(base, (device + kVertex) & ~15u);
   const uint8_t* const from = at(base, __builtin_bswap32(o.values) & ~15u);
   const uint8_t* const pool_from = at(base, __builtin_bswap32(s.values) & ~15u);
-  const Sent a = CopyKind(OwnMasks(pass, own, 0), fx, own, host(base, o.records), host(base, o.table), from, registers);
-  const Sent b = CopyKind(PoolMasks(pass, own, pool, 0), at(base, pool_ea), pool, host(base, s.records), host(base, s.table), pool_from, registers);
-  const uint64_t vertex = a.vertex | b.vertex, pixel = a.pixel | b.pixel;
+  uint64_t vertex, pixel;
+  const auto copy = [&]<bool kChanged>() __attribute__((always_inline)) {
+    const Sent a = CopyKind<kChanged>(OwnMasks(pass, own, 0), fx, own, host(base, o.records), host(base, o.table), from, registers);
+    const Sent b = CopyKind<kChanged>(PoolMasks(pass, own, pool, 0), at(base, pool_ea), pool, host(base, s.records), host(base, s.table), pool_from,
+                                      registers);
+    vertex = a.vertex | b.vertex, pixel = a.pixel | b.pixel;
+  };
+  if (g_marks_changed_only && raw32(at(base, device + kDeviceRecordsAt)) == 0)
+    copy.template operator()<true>();
+  else
+    copy.template operator()<false>();
   // Such a one may lie in the other shader's registers, where the order counts: from the start, then, in the game's order. (All that is
   // written so far AnyPass writes as well.)
   if (vertex == kAll || pixel == kAll) [[unlikely]] return AnyPass(ctx, base);

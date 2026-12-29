@@ -62,7 +62,17 @@ first = scale[:scale.index('int filter_key')]
 want(re.search(r'if \(g_pass\.failed \|\|[^{]*surface->scale == UiScale\(\) \|\| UiRedirectedLocked\(\)[^{]*\{[^}]*\}?[^}]*return false;', first),
      'the upscale no longer leaves at once at the display\'s size')
 want('Fsr3Chosen()' in first and not re.search(r'command_list->|cmd->|barriers\(', first), 'something is recorded before the upscale leaves')
-want(re.search(r'g_smaa_strips = \{[^;]*;\s*return true;', hooks), 'the strips\' target is kept, and the draw after it may be a fast one')
+# tabletennis-nx (tt_strips_keep_state): the draw after a strip may be a fast one when the strip recorded nothing (its resolve was not drawn
+# out), and the passes that wait are run before it all the same, on every way it can take.
+# (Port 2081's branch hands over too: it always says that it recorded something. It is off with renut_smaa_after_last_strip: AaTurnLocked.)
+hooks, last_copy = re.subn(r'if \(turn == AaTurn::kLast && !scene\) \{[^}]*return true;\s*\}', '', hooks)
+want(last_copy == 1, "port 2081's branch does not say that it recorded something")
+want(re.search(r'const bool drawn_out = targets\.colors\[0\]->handed && [^;]*;\s*if \(drawn_out\)\s*DepthHandOverBeforeBindLocked\(', hooks) and
+     len(re.findall(r'DepthHandOverBeforeBindLocked\(', hooks)) == 1 and
+     re.search(r'g_smaa_strips = \{[^;]*;\s*return drawn_out \|\| !StripsKeepStateOn\(\);', hooks), 'a strip that recorded something says it did not')
+one = body(DRAW, 'inline bool DrawOneLocked(')
+want(re.search(r'if \(\(ew & kEwStrips\) && g_smaa_strips\.target\) \[\[unlikely\]\]\s*SmaaAfterStripsLocked\(device_state\);', one[one.index('const GuestDevice device'):one.index('FastDrawLocked<true>(')]),
+     'a fast draw goes before the passes that wait for the last strip')
 
 n = 0
 for smaa_after, fxaa_after, taa_after, smaa_only, fsr3, redirected, same in itertools.product((False, True), repeat=7):
@@ -112,7 +122,7 @@ objects = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.
 want(re.search(r'if \(o->hooked && !HookedFastLocked\(\*o->ps\)\)', objects), 'a final copy the redirect may move is drawn from its state\'s object')
 hooked_fast, drawn = (DRAW[DRAW.rindex(h):] for h in ('static bool HookedFastLocked(', 'static void HookedDrawnLocked('))
 want(re.search(r'!\(DrawSummaryOf\(ps\)\.ui_follow && UiRedirectedLocked\(\)\);', hooked_fast), 'a final copy the redirect may move is a fast draw')
-want(re.search(r'const bool passes = CompositeHooksLocked\(ps, targets, 0\);\s*if \(passes && FastBehindHookOn\(\)\)\s*HookPassedLocked\(g_fast_single, ps\);\s*'
+want(re.search(r'const bool passes = CompositeHooksLocked\(ps, targets, 0\);\s*if \(passes && FastBehindHookOn\(\)\)\s*HookPassedLocked\(g_fast_single, DrawSummaryOf\(ps\)\.composite\);\s*'
                r'else if \(passes \|\| !FastAfterCompositeOn\(\)\)\s*g_fast_single\.valid = false;', drawn),
      'the draw behind a composite\'s passes starts from the fast one\'s kept state')
 # Port 1894 (renut_fast_after_hook): behind the upscale, SMAA and FXAA the kept state stays, and of it is asked again what they may have moved.
@@ -120,14 +130,28 @@ on = body(DRAW, 'static bool FastBehindHookOn()')
 want(all(w in on for w in ('g_ab_off_plain != 1298', '&& FastAfterCompositeOn()', '&& !Fsr3Chosen()', '&& !banjo::renut_gpu::TaaChosen()', '&&\n         !g_smaa_strips.target')),
      'the kept state stays behind a pass it does not know (TAA, FSR 3.1, one that waits for the strips)')
 passed = body(DRAW, 'static void HookPassedLocked(')
-want(re.search(r'if \(DrawSummaryOf\(ps\)\.composite\) \{\s*CompositeHookUnbind\(\);\s*\+\+g_layout_epoch;\s*\}\s*SteadyPassedLocked\(\);', passed) and
+want(re.search(r'if \(composite\) \{\s*CompositeHookUnbind\(\);\s*\+\+g_layout_epoch;\s*\}\s*SteadyPassedLocked\(\);', passed) and
      'f.surface_epoch = f.layout_epoch = f.bind_layout_epoch = 0;' in passed and 'f.textures_valid = f.tex_bytes_valid = false;' in passed,
      'something a hook moves is not asked for again')
+strips = DRAW[DRAW.index('static void StripsPassedLocked() {'):]
+strips = strips[:strips.index('\n}')]
+want(re.search(r'if \(FastBehindHookOn\(\)\)\s*return HookPassedLocked\(f, true\);\s*CompositeHookUnbind\(\);\s*SteadyOffLocked\(\);\s*f\.valid = false;', strips),
+     'the draw behind the strips\' passes keeps more than the one behind a hook')
+want(re.search(r'std::exchange\(g_smaa_strips\.target, nullptr\)', body(DRAW, 'void SmaaAfterStripsLocked(')), 'the strips wait still when their passes ran')
+# Another strip by its state's object: only one SmaaAfterStripsLocked would do nothing for (its two early answers), and with the strips' key.
+another, after = body(DRAW, 'static bool AnotherStripLocked(const u8 *device_state) {'), body(DRAW, 'void SmaaAfterStripsLocked(')
+want('!StripsKeepStateOn() || g_smaa_strips.frame != TextureFrameLocked() || !device.valid()' in another and
+     'return ps && DrawSummaryOf(*ps).composite;' in another and
+     after.index('if (g_smaa_strips.frame != TextureFrameLocked())') < after.index('if (ps && DrawSummaryOf(*ps).composite)') <
+     after.index('std::exchange(g_smaa_strips.target, nullptr)'), 'another strip is told otherwise than SmaaAfterStripsLocked tells it')
+INL = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'app', 'src', 'renut_engine', 'gpu', 'render', 'state_objects.inl'),
+           encoding='utf-8').read().replace('\r\n', '\n')
+want('((ew & kEwStrips) && g_smaa_strips.target && !AnotherStripLocked(device_state))' in INL, 'a state is taken up before the strips\' passes')
 unbind = body(DRAW, 'void CompositeHookUnbind()')
 want(all(w in unbind for w in ('framebuffer = nullptr', 'pipeline = nullptr', 'layout = false', 'viewport_set = false', '++g_bound.viewport_serial')), 'a bind the passes leave')
 # (stored behind the hook, with the targets of before it and the epoch of now: so this comes last)
 want(re.search(r'const bool behind_hook = hooks_drew && FastBehindHookOn\(\);', DRAW) and
-     re.search(r'fast_usable\);\s*if \(behind_hook\) \[\[unlikely\]\]\s*HookPassedLocked\(g_fast_single, \*ps\);', DRAW), 'the whole way\'s kept state behind a hook')
+     re.search(r'fast_usable\);\s*if \(behind_hook\) \[\[unlikely\]\]\s*HookPassedLocked\(g_fast_single, DrawSummaryOf\(\*ps\)\.composite\);', DRAW), 'the whole way\'s kept state behind a hook')
 # (the fast draw asks by just these; the epochs begin at 1)
 want(re.search(r'const bool targets_changed = target_field \|\| f\.surface_epoch != SurfaceEpochLocked\(\) \|\|', fast) and
      re.search(r'if \(targets_changed \|\| !g_bound\.framebuffer \|\| g_bound\.framebuffer != f\.bound_framebuffer \|\|\s*f\.bind_layout_epoch != g_layout_epoch', fast) and

@@ -2246,3 +2246,12 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2080: `tools/native_bench/cycles.py` no longer calls two programs' results different because of its own call table (Table Tennis).
 - Port 2081: SMAA and CMAA2 can smooth the whole picture at the frame's last copy: characters and faces drawn over the scene, and menus (Beautiful Katamari). Key `renut_aa_whole_picture`, on for Katamari.
 - Port 2082: `tools/pgo_profile_check.py` no longer calls functions lost that only moved to another line since the training.
+- Port 2083: A changed vertex or index buffer is always noticed, also when the change crosses the border of two memory pages (Table Tennis).
+- Port 2084: A texture beside data that changes every frame is checked by its changed pages, not as a whole. Keys `tt_texture_page_hashes`, `tt_texture_page_heads`, `tt_texture_pages_ahead`, `tt_fill_handover_short`.
+- Ports 2085 to 2088: drawing without a render thread costs the game's drawing thread much less (Table Tennis on the console: 13.97 to 7.85 microseconds a draw, together with 2084, 2090 and its own setters). Keys: `docs/ultimate-fixes.md`. Beautiful Katamari, standing in the hub with 100 draws a frame: 1.6 % less on that thread, 0.9 % less CPU in all.
+- Port 2089: The late pad read keeps room for a sudden long frame. Key `tt_late_input_frames`.
+- Port 2090: The upload cleaner's thread is woken once a kick. Key `tt_kick_one_wake`.
+- Port 2091: A build with `SSASR_NO_AB` compiles again; the in-run A/B can change by frames (`tt_ab_frames`).
+- Port 2092: The generated code says itself how closely it marks changed memory; a game with several modules gets the same marks in all of them.
+- Port 2093: For games that make their own Direct3D objects: Direct3D setters in one go, with a guide (`natives/tabletennis/setters/README.md`).
+- Port 2094: Table Tennis' natives as they are now.

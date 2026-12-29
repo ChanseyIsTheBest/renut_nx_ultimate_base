@@ -136,7 +136,8 @@ def main():
     run = run[:run.index('\n}\n')]
     after = re.search(r'\n(  g_turn\.spent\.most = g_push_look\.hold;)[^\n]*\n  g_held\.Run\(', run)
     if not after or not re.search(r'case 1284: return std::min\(HeldKey\(\), 32u\);', turns) or not re.search(r'REXCVAR_DEFINE_INT32\(renut_direct_batch, 128, ', turns) or \
-            text.count('HeldPlaceFor<true>(') != 1 or 'HeldPlaceFor<true>(' not in text[text.index('void QueuePlainHeld('):text.index('void QueuePlainUsual(')]:
+            text.count('HeldPlaceFor<true>(') != 2 or 'HeldPlaceFor<true>(' not in text[text.index('void QueuePlainHeld('):text.index('void QueuePlainUsual(')] or \
+            'HeldPlaceFor<true>(' not in text[text.index('u32 QueueBeginHeld('):text.index('u32 QueueBeginUsual(')]:  # (tt_begin_held)
         print('WRONG a row\'s length is set or looked at in another way')
         return 1
     source = TEST.replace('@PLACE@', place).replace('@NEXT@', after[1].replace('g_turn.', 'g_turn_words.').replace('g_push_look', 'render_thread::g_push_look'))

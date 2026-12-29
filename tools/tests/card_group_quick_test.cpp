@@ -5,9 +5,11 @@
 #include "renut_engine/gpu/render/card_group_quick.h"
 #include "renut_engine/gpu/render/card_group_spans.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <random>
+#include <vector>
 
 static bool Long(const uint8_t *groups, uint32_t first, uint32_t last) {
   return renut::gpu::ForCardGroupSpans(first, last, [&](uint32_t lo, uint32_t hi) {
@@ -79,6 +81,22 @@ int main() {
     (want ? left_clean : left_written)++;
     if (got != want && failed++ < 20)
       std::printf("FAIL: pages %X-%X by their cards: %d, the loop %d\n", first, last, got, want);
+    if (first && last < 0x1FFFFu) {  // (the one pass that takes them: the same answer, bit 0 back in just the range's, each told with its page)
+      std::vector<uint32_t> want_pages, told;
+      for (uint32_t k = 0; k < n; ++k)
+        for (uint32_t v = 0; v < 4; ++v) {
+          const uint32_t base = views[v] - (v == 2), p = card[k] - base;
+          if (card[k] >= base + first && p <= (v == 3 ? std::min(last, 0xFFFu) : last) && (v != 3 || first < 0x1000u) && !(cards[card[k]] & 4))
+            want_pages.push_back(p), cards[card[k]] |= 4;  // (4: counted; two of the cards may be one)
+        }
+      const bool any = renut::gpu::CardsTakeWhereLeft(cards.get(), groups.get(), first, last, [&](uint32_t p) { told.push_back(p); });
+      std::sort(want_pages.begin(), want_pages.end()), std::sort(told.begin(), told.end());
+      bool bits = any != want && told == want_pages;
+      for (uint32_t k = 0; k < n; ++k)
+        bits &= (cards[card[k]] & 1) == (cards[card[k]] >> 2);
+      if (!bits && failed++ < 20)
+        std::printf("FAIL: pages %X-%X taken: %d, %zu told of %zu\n", first, last, any, told.size(), want_pages.size());
+    }
     for (uint32_t k = 0; k < n; ++k)
       cards[card[k]] = 1, groups[card[k] >> 6] = 1;
     groups[beside] = 1;

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Port 1879 (renut_fill_binds_short): a texture slot that no kept answer holds for is bound from the draws' short way of filling the slots.
+And tabletennis-nx's tt_fill_handover_short: one whose kept answer goes through a depth resolve or a target's image is answered there too.
 
 The program's own FillTextures, FillSlotMissed, FillTexturesLong, FillSlotBind, the slots' last answers and the memo's epochs (render/draw.cpp) and
 RefreshBindingLocked (render/textures.cpp) go through one row of random draws twice, with the key and without it: textures of every kind (guest
@@ -67,8 +68,8 @@ struct HostTexture {
   uint64_t used_frame = 0, checked_frame = 0;
   u32 version = 0, binds = 0;
 };
-struct HostSurface { u32 id; };
-struct DepthImage { u32 id; };
+struct HostSurface { u32 id; plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN; };
+struct DepthImage { u32 id; plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN; };
 //EFFECTS
 constexpr u32 kTextureEpochBuckets = 4096;
 u32 g_texture_page_epochs[kTextureEpochBuckets], g_texture_va_epochs[kTextureEpochBuckets];
@@ -104,8 +105,9 @@ u32 SlotTextureVa(const GuestDevice &d, u32 r) { return d.va[r]; }
 const HostSurface *g_draw_target = nullptr;
 bool HandOverSourceIsDrawTarget(const HostSurface *s) { return s == g_draw_target; }
 void TransitionTextureLocked(HostTexture *t, plume::RenderTextureLayout l) { Log(3, t->id, u32(l)); t->layout = l; ++g_layout_epoch; }
-void TransitionSurfaceLocked(HostSurface *s, plume::RenderTextureLayout) { Log(4, s->id); }
-void TransitionDepthImageLocked(DepthImage &d, plume::RenderTextureLayout) { Log(5, d.id); }
+// (Nothing for one in the layout already, as the program's: the slot's last answer leaves the call out while no layout moved, the memo's makes it.)
+void TransitionSurfaceLocked(HostSurface *s, plume::RenderTextureLayout l) { if (s->layout != l) Log(4, s->id), s->layout = l, ++g_layout_epoch; }
+void TransitionDepthImageLocked(DepthImage &d, plume::RenderTextureLayout l) { if (d.layout != l) Log(5, d.id), d.layout = l, ++g_layout_epoch; }
 u32 g_refresh_kind = 0;
 bool RefreshContentLocked(HostTexture &t, u32 va, const TextureFetch &) {
   World &w = g_world[IndexOf(va)];
@@ -135,7 +137,9 @@ TextureBinding BindTextureLocked(u32 va, const TextureFetch &fetch, BindEffects 
   case kPlain: fx->transition[0] = &t; fx->slot_texture = true; t.version = w.bytes; t.checked_frame = g_texture_frame; w.refuse = false; read(t); break;
   case kAliased: fx->transition[0] = &t; fx->float_sampled = i % 4 == 1; read(t); break;
   case kDepth: fx->transition[0] = &t; fx->depth_source = true; fx->words_viewed = i % 2; fx->float_sampled = i % 3 == 0; read(t); break;
-  case kHanded: (i % 2 ? (void)(fx->handover_surface = &g_surfaces[i]) : (void)(fx->handover_image = &g_images[i])); fx->words_viewed = i % 3 == 0; break;
+  case kHanded: (i % 2 ? (void)(fx->handover_surface = &g_surfaces[i]) : (void)(fx->handover_image = &g_images[i])); fx->words_viewed = i % 3 == 0;
+    if (i % 2) TransitionSurfaceLocked(&g_surfaces[i], plume::RenderTextureLayout::SHADER_READ); else TransitionDepthImageLocked(g_images[i], plume::RenderTextureLayout::SHADER_READ);
+    break;
   case kPair: fx->transition[0] = &t; fx->transition[1] = &g_host[i][v ^ 1]; fx->words_viewed = i % 2; read(t), read(g_host[i][v ^ 1]); break;
   }
   if (t.binds % 7 == 3) BumpTexturePage(fetch.BasePage());  // (its own: a view made)
@@ -179,7 +183,7 @@ bool g_fill_prefetched = false;
 void FillFirstPass(...) {}
 constexpr u32 g_fetch_3d_mask = 0, g_draw_cube_mask = 0;
 struct { u32 texture_slots = 0; } g_draw_sc_track;
-struct { u32 fill_left = 0, fill_bound = 0, fill_moved = 0, fill_differ = 0; } g_seldom;
+struct { u32 fill_left = 0, fill_bound = 0, fill_moved = 0, fill_differ = 0, fill_through = 0; } g_seldom;
 struct { u32 slot_last_stale = 0, whole = 0, slots = 0, of_frame = 0, held = 0, stood = 0, stood_bytes = 0; } g_fill_marks;
 u32 &g_slot_last_stale = g_fill_marks.slot_last_stale;
 uint64_t g_texture_fills = 0;
@@ -210,7 +214,7 @@ u32 Hash(const BindEffects &f) {
   for (const HostTexture *t : f.transition) h = h * 131 + (t ? t->id + 1 : 0);
   return h * 131 + (f.handover_surface ? f.handover_surface->id + 1 : 0) * 7 + (f.handover_image ? f.handover_image->id + 1 : 0);
 }
-u32 g_left = 0, g_bound = 0;
+u32 g_left = 0, g_bound = 0, g_through = 0;
 std::vector<Step> Run(bool key, u32 seed) {
   std::mt19937 r(seed);
   g_log.clear();
@@ -219,7 +223,7 @@ std::vector<Step> Run(bool key, u32 seed) {
     g_headers[i] = {};
     for (u32 &w : g_headers[i].Format) w = r();
     for (u32 v = 0; v < 2; ++v) g_host[i][v] = {.id = i * 2 + v};
-    g_surfaces[i].id = g_images[i].id = i;
+    g_surfaces[i] = {.id = i}, g_images[i] = {.id = i};
   }
   for (TextureSlotMemo &m : g_texture_slot_memo) m = {};
   for (SlotLast &l : g_slot_last) l = {};
@@ -229,7 +233,7 @@ std::vector<Step> Run(bool key, u32 seed) {
   std::memset(g_fill_last_words, 0, sizeof(g_fill_last_words));
   for (u32 s = 0; s < 32; ++s) SetSlotDefaults(g_draw_sc, s);
   ask_ahead::g_crowded = seed % 4 == 3;
-  g_switches = kFsMade | kFsMemos | kFsRefresh | kFsLastSkip | kFsQuick | kFsPassSkip | (seed % 8 ? kFsFilter : 0) | (seed % 4 ? kFsCards : 0) | (key ? kFsBinds : 0);
+  g_switches = kFsMade | kFsMemos | kFsRefresh | kFsLastSkip | kFsQuick | kFsPassSkip | (seed % 8 ? kFsFilter : 0) | (seed % 4 ? kFsCards : 0) | (key ? kFsBinds | kFsThrough : 0);
   std::vector<Step> out;
   BindEffects fx[26] = {};
   for (u32 n = 0; n < 700; ++n) {
@@ -245,7 +249,12 @@ std::vector<Step> Run(bool key, u32 seed) {
       case 1: g_headers[i].Format[r() % 6] ^= 1u << r() % 32; ++g_world[i].seen_words; break;
       case 2: g_world[i].kind = r() % kKinds; ++g_texture_epoch; BumpTexturePage(page(i)); break;
       case 3: BumpTextureVa((i + 1) * 64); break;
-      case 4: g_host[i][r() % 2].layout = plume::RenderTextureLayout::COLOR_WRITE; ++g_layout_epoch; break;
+      case 4: {
+        const u32 what = r() % 4;
+        (what < 2 ? g_host[i][what].layout : what == 2 ? g_surfaces[i].layout : g_images[i].layout) = plume::RenderTextureLayout::COLOR_WRITE;
+        ++g_layout_epoch;
+        break;
+      }
       case 5: ++g_depth_epoch; if (g_world[i].kind == kDepth) ++g_world[i].seen_words; break;
       case 6: g_draw_target = r() % 2 ? &g_surfaces[i] : nullptr; break;
       case 7: g_world[i].refuse = g_world[i].kind == kPlain; ++g_world[i].bytes; break;
@@ -289,7 +298,7 @@ std::vector<Step> Run(bool key, u32 seed) {
     s.fills = g_texture_fills, s.last_mask = g_fill_last_mask;
     out.push_back(std::move(s));
   }
-  if (key) g_left += g_seldom.fill_left, g_bound += g_seldom.fill_bound;
+  if (key) g_left += g_seldom.fill_left, g_bound += g_seldom.fill_bound, g_through += g_seldom.fill_through;
   return out;
 }
 int main() {
@@ -311,9 +320,9 @@ int main() {
       calls += a.log.size(), ++fills;
     }
   }
-  std::printf("%u fills with %llu calls the same; the long way behind the short one %u times (without the key %u), %u slots bound in the short way", fills,
-              (unsigned long long)calls, g_left, left_before, g_bound);
-  return g_bound > 1000 && g_left * 3 < left_before ? 0 : 2;
+  std::printf("%u fills with %llu calls the same; the long way behind the short one %u times (without the key %u), %u slots bound in the short way, %u answered there "
+              "through a depth resolve or an image", fills, (unsigned long long)calls, g_left, left_before, g_bound, g_through);
+  return g_bound > 1000 && g_through > 1000 && !g_left ? 0 : 2;
 }
 '''
 
@@ -342,14 +351,17 @@ def main():
         body('[[gnu::always_inline]] inline const DrawResources *memo_on_objects(').replace('banjo::renut_gpu::CpuMemosOn()', 'true'),
         body('[[gnu::noinline]] bool TextureWordsSame('), body('[[gnu::always_inline]] inline void KeepSlotLast('), body('[[gnu::noinline]] void FillSlotBind('),
         body('[[gnu::noinline]] void SlotLastDropStale('), body('[[gnu::noinline]] bool TextureMemoToFront('), body('[[gnu::noinline]] void SlotsBackToDefaults('),
-        body('[[gnu::noclone, gnu::noinline]] void FillTexturesLong('), body('[[gnu::noinline]] bool FillSlotMissed('), body('[[gnu::noinline, gnu::noclone]] void FillTextures(')])
+        body('[[gnu::noclone, gnu::noinline]] void FillTexturesLong('), cut(draw, 'enum class FillMissed', '\n', '\n'), body('[[gnu::noinline]] FillMissed FillSlotMissed('), body('[[gnu::noinline, gnu::noclone]] void FillTextures(')])
     refresh = body('bool RefreshBindingLocked(', textures)
     broken = {
         'real': None,
-        'an entry of this frame that holds bound again': ('  else if (m->frame == TextureFrameLocked() &&', '  else if (false &&'),
-        'bound without its place in the memo': ('    m = &TextureMemoVictim4(set);\n  else if', '    return false;\n  else if'),
+        'an entry of this frame that holds bound again': ('  } else if (m->frame == TextureFrameLocked() &&', '  } else if (false &&'),
+        'bound without its place in the memo': ('    m = &TextureMemoVictim4(set);\n  } else if', '    return FillMissed::kNothing;\n  } else if'),
+        'an image of the draw\'s own target sampled': ('    if (!(fx.handover_surface && HandOverSourceIsDrawTarget(fx.handover_surface))) [[likely]] {', '    {'),
+        'depth words of before a resolve': ('             !(m->fx.depth_source && m->depth_epoch != g_depth_epoch)) {', '             true) {'),
+        'a target\'s image left in its layout': ('      if (fx.handover_surface)\n        TransitionSurfaceLocked(fx.handover_surface, plume::RenderTextureLayout::SHADER_READ);\n      if (fx.handover_image)', '      if (fx.handover_image)'),
+        'the answered slot\'s last answer said to stand': ('u32(missed == FillMissed::kBound) << r;', '1u << r;'),
         'the slots answered not said to be': ('g_slot_last_stale |= done & ~bound;', ''),
-        'the bound slot\'s last answer not said to stand': ('  g_slot_last_stale &= ~(1u << r);\n', ''),
         'the frame not asked again': ('m.frame = frame;', 'm.frame = frame - 1;'),
     }
     bad = 0

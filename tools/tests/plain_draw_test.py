@@ -78,10 +78,11 @@ check('and under it, all of it, before anything of the draw is taken', -1 not in
 check('else the hook\'s way, the lock let go', held.rstrip().endswith('    }\n  }\n  DrawPlainOther(device_va, primitive, start, count, base_vertex, indexed);\n}'))
 # Port 1871: both locks at once (direct_draw_test.py runs it): what takes locks of its own is only looked at, and with anything there the draw goes the way above.
 both = body(queued, 'void QueuePlainHeld(')
-at = [both.find(o) for o in ('LoadWord(look.hold_both)', 'LoadWord(g_callback_line.waiting) == 0', 'VerticesWaitingNone(device_va)', 'LoadWord(g_draw_hot.note_last) == device_va',
-                             'c.mutex.door.TryBoth(me)', 'ChainMutex::BothHold lock(c.mutex);', 'LoadWord(c.usual_va) == device_va && HeldLooks(c) && sh.dev_va == device_va',
+at = [both.find(o) for o in ('LoadWord(look.hold_both)', 'LoadWord(g_callback_line.waiting) == 0', '(none || VerticesWaitBegunAlone(slot))', 'LoadWord(g_draw_hot.note_last) == device_va',
+                             'c.mutex.door.TryBoth(me)', 'ChainMutex::BothHold lock(c.mutex);', 'LoadWord(c.usual_va) == device_va && HeldLooks(c) && sh.dev_va == device_va', 'none ? Begun::kPut : PutBegun(slot, device_va, me);',
                              'HeldPlaceFor<true>(sh.dev_bytes)', 'WritePlainCall(draw->call, primitive, start, count, base_vertex, indexed);', 'WriteHeldDraw<true>(c, draw, 0, 0);')]
 check('port 1871: the same with both locks at once', -1 not in at and at == sorted(at) and 'UsualLooksOther(' not in both and
+      'const bool none = VerticesWaitingNoneIn(slot);' in both and
       both.rstrip().endswith('    }\n  }\n  QueueHeldApart(device_va, primitive, start, count, base_vertex, indexed);\n}'))
 check('any other plain draw starts from its beginning', hot.rstrip().endswith('QueuePlainUsual(device_va, primitive, start, count, base_vertex, indexed);\n}'))
 default = {m[0]: m[1] for m in re.findall(r'(\w+) = (\w+);', struct)}

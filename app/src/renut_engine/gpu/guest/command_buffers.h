@@ -139,6 +139,12 @@ inline u32 VerticesWaitingSlot(u32 device_va) { return (device_va * 2654435761u)
   return (w.recorded.load(std::memory_order_relaxed) | w.deferred.load(std::memory_order_relaxed)) == 0 &&
          w.image.load(std::memory_order_relaxed) != 0;
 }
+// tabletennis-nx (2026-12-29): nothing but a draw begun in the draw stream ('image' is 2: queued.cpp kWaitsHeld) waits for a device of this slot.
+[[gnu::always_inline]] inline bool VerticesWaitBegunAlone(size_t slot) {
+  const WaitingVertices &w = g_vertices_waiting[slot];
+  return (w.recorded.load(std::memory_order_relaxed) | w.deferred.load(std::memory_order_relaxed)) == 0 &&
+         w.image.load(std::memory_order_relaxed) == 2;
+}
 // Port 1635: whether a draw waits in the image ring for this device (or for another of its slot).
 [[gnu::always_inline]] inline bool VerticesWaitInImage(u32 device_va) {
   return g_vertices_waiting[VerticesWaitingSlot(device_va)].image.load(std::memory_order_relaxed) != 0;

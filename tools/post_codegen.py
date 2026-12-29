@@ -57,6 +57,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import codegen_stamp  # noqa: E402  (port 762)
 import prefetch_ahead  # noqa: E402  (port 1856)
+import card_pages  # noqa: E402  (port 2092: card_reach.h)
 
 
 def gen_file(gen, suffix):
@@ -651,13 +652,24 @@ def main():
     run(tool('codegen_batch9.py'), '--gen', gen, '--image', IMAGE)
     # Port 1286 (2026-12-27): a vector store's and a dcbz's card behind the store, as every other store's is (tools/card_order.py; the steps
     # above know the old order, so it is behind them). RENUT_CARD_ORDER=0: left in front.
+    # Port 2092 (2026-12-29): a game's other modules get the same marks (their stores reach the same objects and textures), and the tree's word that no store
+    # reaches further than 256 bytes past a marked page (card_reach.h: app/src/cpu/card_reach.h) stands only when all of them have it.
+    modules = module_folders(gen, scratch)
+    for folder in (gen, *modules):
+        card_pages.forget(folder)
     if os.environ.get('RENUT_CARD_ORDER', '1') != '0':
-        run(tool('card_order.py'), '--gen', gen)
+        for folder in (gen, *modules):
+            run(tool('card_order.py'), '--gen', folder)
         # Port 1288: the loops of idea 272 (one block that clears the same fields of every object of a list) leave out the objects on pages nobody
         # stored to (cpu/reset_guard.h). It counts on the order above. RENUT_RESET_GUARD=0: none.
         if os.environ.get('RENUT_RESET_GUARD', '1') != '0':
-            run(tool('card_spill.py'), '--gen', gen)
-            run(tool('reset_guard.py'), '--gen', gen)
+            for folder in (gen, *modules):
+                run(tool('card_spill.py'), '--gen', folder)
+            run(tool('reset_guard.py'), '--gen', gen, *(x for folder in modules for x in ('--module', folder)))
+            open_ones = [folder for folder in modules if not os.path.exists(os.path.join(folder, card_pages.REACH))]
+            if open_ones:
+                card_pages.forget(gen)
+                print('post_codegen: card_reach.h taken back: %s' % ', '.join(open_ones))
             # Batch 10, idea 5477: a long store group's two cards, card_spill.py's work, by one look. RENUT_CARD_PAIRS=0: two looks.
             if os.environ.get('RENUT_CARD_PAIRS', '1') != '0': run(tool('card_pairs.py'), '--gen', gen)
     # Batch 10, ideas 3603x / 3604x: how sure each promoted virtual call's one target is, written into the copies' running forms (the same

@@ -339,6 +339,12 @@ def sources():
     bad += in_order('QueuePlainHeld', body(q, 'void QueuePlainHeld('), 'LoadWord(look.hold_both)', 'c.mutex.door.TryBoth(me)', 'ChainMutex::BothHold lock(c.mutex);',
                     'LoadWord(c.usual_va) == device_va && HeldLooks(c) && sh.dev_va == device_va && render_thread::HeldMayFollow(look)', 'HeldPlaceFor<true>(', 'WriteHeldDraw<true>(',
                     'if (render_thread::PutHeld(', 'lock.turn_gone = true;', 'render_thread::RunFullRow(me);', 'return;', 'QueueHeldApart(')
+    # tabletennis-nx (tt_begin_held; begin_held_test.py runs it): a draw begun in the stream goes into the list under both locks too, before what follows it.
+    bad += in_order('PutBegun', body(q, 'Begun PutBegun('), 'EndBegun(slot);', 'if (!render_thread::PutHeld(', 'return Begun::kPut;', 'render_thread::RunFullRow(me);', 'return Begun::kTurnGone;')
+    bad += in_order('QueueBegun', body(q, 'void QueueBegun('), 'g_delta.mutex.door.TryBoth(me)', 'ChainMutex::BothHold lock(g_delta.mutex);', 'render_thread::HeldMayFollow(',
+                    'lock.turn_gone = PutBegun(', 'return;', 'QueueBegunOther(')
+    bad += in_order('QueueBeginHeld', body(q, 'static u32 QueueBeginHeld('), 'LoadWord(look.hold_both)', 'c.mutex.door.TryBoth(me)', 'ChainMutex::BothHold lock(c.mutex);',
+                    'render_thread::HeldMayFollow(look)', 'JoinBegun(', 'PutBegun(', 'lock.turn_gone = ', 'HeldPlaceFor<true>(', 'WriteHeldMarks(')
     bad += in_order('BothHold', body(q, 'inline ~BothHold() {'), 'if (turn_gone)', 'm_.door.flag.store(false, std::memory_order_release);', 'm_.door.LetBothGo();')
     bad += in_order('FinishWithin', body(rt, 'static void FinishWithin('), 'g_turn.Stay(me);', 'RunWaiting();', 'g_turn.Shorten(me);', 'while (g_turn.Left());')
     bad += in_order('FinishHeld', body(rt, 'void FinishHeld() {'), 'if (!g_direct || Rendering())', 'g_turn.MineShort(me)', 'return FinishWithin(me);', 'DirectFinish();')
@@ -350,8 +356,8 @@ def sources():
     bad += in_order('DropUsualPush', body(rt, '\nvoid DropUsualPush() {'), 'g_push_look.direct.store(false,', 'g_push_look.hold_both.store(false,')
     p = (GPU / 'backend/held_push.h').read_text(encoding='utf-8')
     bad += in_order('HeldMayFollow', p, 'bool HeldMayFollow(', 'return NothingHeldBack(look) && LoadWord(g_turn_words.count) == 0;')
-    if q.count('.TryBoth(') != 1 or q.count('render_thread::PutHeld(') != 1 or p.count('g_held.Put(') != 1:
-        print('FAIL: both locks are taken somewhere else too'); bad += 1
+    if q.count('.TryBoth(') != 3 or q.count('render_thread::PutHeld(') != 2 or p.count('g_held.Put(') != 1:
+        print('FAIL: both locks are taken somewhere else too'); bad += 1  # (QueuePlainHeld, QueueBegun, QueueBeginHeld; QueuePlainHeld, PutBegun)
     if q.count('render_thread::HoldPlain(') != 1 or q.count('PutHeldDraw<true>(') != 1 or rt.count('g_turn.ShortWord()') != 1:
         print('FAIL: the turn is handed to somebody else'); bad += 1
     bad += in_order('HoldLeave', body(rt, 'gnu::cold]] void HoldLeave('), 'item.plain = fn;', 'item.arg = arg;', 'DirectLeave(')

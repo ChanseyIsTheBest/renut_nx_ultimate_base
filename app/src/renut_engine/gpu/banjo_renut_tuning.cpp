@@ -1225,11 +1225,11 @@ REXCVAR_DEFINE_BOOL(banjo_renut_precise_barriers, true, "Banjo/Enhancements",
 
 // Port 659: see banjo_renut_tuning.h's DrawRound3KeepsOn.
 REXCVAR_DEFINE_BOOL(renut_draw_round3_keeps, true, "Renut",
-                    "Renut's renderer: seven small keeps of pgr4-nx's third render-thread round (the aliased-colour "
+                    "Renut's renderer: six small keeps of pgr4-nx's third render-thread round (the aliased-colour "
                     "call only with the depth restore, the fast-force and diagnostics tests only when configured, the "
-                    "ring run's lines prefetched, the fetch section's spec lines only when it runs, the vertex shader's "
+                    "ring run's lines prefetched, the vertex shader's "
                     "texture sampling kept, the give-back's sizes read early). Exact. false: each as before; in-run "
-                    "A/B 550, 553, 555, 556, 561, 567 and 570 each")
+                    "A/B 550, 553, 555, 556, 567 and 570 each")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // Port 798 (2026-12-15): the prefetch rule group the in-run A/B has off this half (targets 630 to 639: groups 1 to 10 of
@@ -1425,6 +1425,8 @@ struct Stats {
   // Port 1590 (renut_ab_reports_apart): the frames after a change of halves and after a report belong to no half until settle_end.
   bool settling = false;
   std::chrono::steady_clock::time_point settle_end{};
+  uint32_t half_frames = 0;  // tt_ab_frames: of the half that runs, or since the change that began the wait for it
+  bool settle_long = false;  // behind a report: until settle_end with tt_ab_frames too
   uint64_t render_ticks = 0;  // the render thread's CPU ticks at its last frame
   uint64_t first_mark = 0;    // port 1593: Main XThread's ticks at the half's start
 };
@@ -1836,7 +1838,7 @@ uint64_t FirstThreadTicks() {
   case 558: return "the spec answers kept per state in a table (renut_spec_table)";
   case 559: return "fast pipeline entries' spec part by a stamp (renut_spec_stamps)";
   case 560: return "the kept key's spec test by its keep (renut_key_spec_by_keep)";
-  case 561: return "the fetch section's spec-line snapshot only when it runs";
+  case 561: return "the fetch section's spec-line snapshot only when it runs (taken out: always so, FetchSectionLocked)";
   case 562: return "the six epochs by one combined epoch (taken out: +0.42 %)";
   case 563: return "the slots' dims epoch by the combined epoch (taken out with 562)";
   case 564: return "the hand-over's switches from the table (census struct, packet keys first)";
@@ -2172,6 +2174,18 @@ bool AbReportsApart() {
   static const bool on = REXCVAR_GET(renut_ab_reports_apart);
   return on;
 }
+// tabletennis-nx (2026-12-29): halves of some frames. In seconds the scene changes between two halves: the renderer's time a draw differs by 4 % from
+// one 10 s to the next here, and a cut of 0.3 % is not seen in a run. Halves some frames long draw nearly the same.
+REXCVAR_DEFINE_INT32(tt_ab_frames, 0, "Tabletennis",
+                     "The in-run A/B (banjo_renut_ab_target, _targets): a half is this many frames, and two after each change count to none (with renut_ab_reports_apart). "
+                     "For keys that change nothing a later frame depends on. 0: banjo_renut_ab_s seconds")
+    .range(0, 600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+constexpr uint32_t kAbSettleFrames = 2;
+uint32_t AbFrames() {
+  static const uint32_t frames = uint32_t(REXCVAR_GET(tt_ab_frames));
+  return frames;
+}
 bool AbBalanceOn() {
   static const bool on = REXCVAR_GET(renut_ab_balance);
   return on;
@@ -2330,8 +2344,9 @@ namespace banjo::renut_gpu {
 static void WriteStatsReportLocked(std::chrono::steady_clock::time_point now, double since, int target);
 // Port 1590: a half begins now: what the threads have used so far is not its.
 [[gnu::cold, gnu::noinline]] static void BeginHalfLocked(std::chrono::steady_clock::time_point now) {
-  g_stats.settling = false;
+  g_stats.settling = g_stats.settle_long = false;
   g_stats.half_start = now;
+  g_stats.half_frames = 0;
   g_stats.cpu_mark = uint64_t(ProcessCpuMs() * 19200.0);
   g_stats.main_mark = MainThreadTicks();
   g_stats.stage_mark = StageThreadTicks();
@@ -2350,7 +2365,7 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
   ++g_stats.total.game_frames;
   if (g_stats.settling) [[unlikely]] {  // port 1590: an A/B run, after a change of halves
     g_stats.last_frame = now;
-    if (now >= g_stats.settle_end)
+    if (AbFrames() && !g_stats.settle_long ? ++g_stats.half_frames >= kAbSettleFrames : now >= g_stats.settle_end)
       BeginHalfLocked(now);
     return;
   }
@@ -2361,7 +2376,9 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
   int target = AbTargetLocked();
   const bool apart = target && AbReportsApart();  // port 1590
   bool pair_ended = false;
-  if (target && std::chrono::duration<double>(now - g_stats.half_start).count() >= double(REXCVAR_GET(banjo_renut_ab_s))) {
+  ++g_stats.half_frames;
+  if (target && (AbFrames() ? g_stats.half_frames >= AbFrames()
+                            : std::chrono::duration<double>(now - g_stats.half_start).count() >= double(REXCVAR_GET(banjo_renut_ab_s)))) {
     // banjo-nx (2026-10-28): the ending half's CPU time (the first half's mark is taken at its first switch: none).
     const double cpu = ProcessCpuMs();
     if (g_stats.cpu_mark && cpu * 19200.0 > double(g_stats.cpu_mark))
@@ -2381,6 +2398,7 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
     g_stats.first_mark = first;
     g_stats.half ^= 1;
     g_stats.half_start = now;
+    g_stats.half_frames = 0;
     pair_ended = g_stats.half == 1;
     if (apart) {
       g_stats.settling = true;
@@ -2421,8 +2439,10 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
   if (apart && !pair_ended)  // port 1590: at the pair's end
     return;
   WriteStatsReportLocked(now, since, target);
-  if (apart)
+  if (apart) {
     g_stats.settle_end = std::chrono::steady_clock::now() + kAbSettle;
+    g_stats.settle_long = true;
+  }
 }
 
 // One half as the "[renut A/B]" lines say it. (Port 1590: three decimals, a change of 0.005 ms was lost in two; the middle frame and the
