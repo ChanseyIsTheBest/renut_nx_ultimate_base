@@ -80,6 +80,8 @@ bool PagesClean(const u8 *p, size_t bytes, uint64_t proven) {
     if (g_written[k] >= proven) return false;
   return true;
 }
+namespace flat_frame { uint8_t g_look = 0; }  // (port 2281: no frames are generated here)
+template <class D, class C, class R> void FlatNoteLocked(D, const C &, R) {}
 namespace {
 uint64_t g_oob_draws = 0, g_oob_dropped = 0, g_oob_empty = 0, g_oob_kept = 0, g_oob_memo_hits = 0;
 void OobReport() {}

@@ -1405,6 +1405,7 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
       UiTargetAtSwapLocked();  // banjo-nx (2026-12-30, banjo_gpu4_ui_into_swap)
       image = crop ? FrontBufferImageLocked(front_buffer, scaler.data()) : FrontBufferImageLocked(front_buffer);
       image.box = args.box;  // port 2250
+      FlatShownLocked(front_buffer);  // port 2281
       if (image.texture) {
         State().last_front_buffer = front_buffer;
         State().last_box = args.box;

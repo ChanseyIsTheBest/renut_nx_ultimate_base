@@ -573,6 +573,15 @@ constexpr uint32_t kSharedUboSlot = 2;  // plume_deko3d_commands.cpp SharedUboSl
     plume::Deko3DPushUniformSwapped(cmd, address, ubo_size, at, bytes, n, zero);
   });
 }
+// Port 2283 (CoverIs): told from a mask, which has 16 bits, by its highest bit (there is no room for one more op).
+constexpr uint32_t kCoverWord = 1u << 31;
+inline void PlaySampleMask(plume::RenderCommandList *cmd, uint32_t word) {
+  if (word & kCoverWord) [[unlikely]]
+    plume::Deko3DCoverIs(cmd, word & 3u, (word & 4u) != 0);
+  else
+    plume::Deko3DSetSampleMask(cmd, word);
+}
+
 // Port 1538's command, and port 1976's three, which are told by the length of what follows: a number (or, with its highest bit, what port 1978 says of
 // the next draw), an image and whether it is shared (or, port 1979, no image and one whose stencil is read next), and the end.
 [[gnu::noinline, gnu::cold]] void PlayBehind(plume::RenderCommandList *cmd, const uint8_t *p, size_t size) {
@@ -1167,7 +1176,7 @@ PlayKeys g_play_keys;  // the stage's thread alone
         plume::Deko3DDiscardNextDraw(cmd);
       break;
     case kD3NextDrawBehind: PlayBehind(cmd, p, size_t(next - p)); break;
-    case kD3SampleMask: plume::Deko3DSetSampleMask(cmd, At<CountHead>(p).count); break;
+    case kD3SampleMask: PlaySampleMask(cmd, At<CountHead>(p).count); break;
     case kD3NextPrimitive: plume::Deko3DSetNextPrimitive(cmd, At<CountHead>(p).count); break;
     case kD3BufferWait: {
       const BufferWaitHead &w = At<BufferWaitHead>(p);
@@ -1715,7 +1724,8 @@ void ResolveLayer(const plume::RenderTexture *dst, uint32_t layer, const plume::
 void DispatchRaw(const plume::RenderPipeline *pipeline, const plume::Deko3DRawBinds &binds, uint32_t x, uint32_t y, uint32_t z) {
   g_recorder.D3DispatchRaw(RawDispatchHead{pipeline, binds, x, y, z, 0u});  // port 1340
 }
-void SetSampleMask(uint32_t mask) { g_recorder.D3Word(kD3SampleMask, mask); }
+void SetSampleMask(uint32_t mask) { g_recorder.D3Word(kD3SampleMask, mask & 0xFFFFu); }
+void CoverIs(uint32_t mode, bool clear) { g_recorder.D3Word(kD3SampleMask, kCoverWord | (clear ? 4u : 0u) | (mode & 3u)); }  // port 2283
 void SetNextPrimitive(uint32_t primitive) { g_recorder.D3Word(kD3NextPrimitive, primitive); }
 void CondDrawNext(const plume::RenderTexture *image) { g_recorder.D3Ptr(kD3CondDrawNext, image); }  // port 1174
 void CondDrawOverwritten(const plume::RenderTexture *image) { g_recorder.D3Ptr(kD3CondDrawOverwritten, image); }

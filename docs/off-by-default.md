@@ -770,6 +770,7 @@ The default is in brackets where it is not `false`.
 | Key | What it does when on | Why it is off |
 | --- | --- | --- |
 | `renut_lsfg_skip_overlay_presents` | Overlay-only presents take the usual path | The picture is the same either way, and each stall costs a drain and LSFG's first frames after it |
+| `renut_lsfg_keep_2d_check` (port 2281; 0) | Every so many seconds the 2D is laid over its own scene and compared with the frame | A diagnosis: the game waits for it |
 | `renut_lsfg_present_cores` | The cores of LSFG's present thread | No gain was measured, and which cores are free is each game's own |
 | `display_sync_catch_up_ms` | Frames keep places on the refresh grid (12 in Enslaved-NX, 16 in Street12-NX) | Changes the pacing; up to that much more input lag while a scene is heavy; needs banjo_display_sync |
 | input_minus_hold_ms, game_menu_jump_row | Minus held opens the game menu at a row | A short press of minus then reaches the game only when it is let go |
@@ -938,7 +939,7 @@ Standing still in Beautiful Katamari's hub, against the same build without it.
 | `kinect_from_pad` | says that a Kinect sensor is there and makes the skeletons of the functions a port binds from controllers (port 2252) | only a Kinect title whose library's functions are bound has any use for it, and any other title that asks for the sensor would be told of one that never answers |
 | `banjo_gpu1_point_strip` | point sprites are drawn as strips of four corners with an instance a point, without a geometry shader (port 2248) | no gain in Nuts & Bolts (-0.10 +- 0.11 ms of the GPU); a game with very many large point sprites may differ |
 | `banjo_gpu7_index_ranges` | with `renut_view_cull`: of a mesh partly outside the view only the runs of triangles that may be seen are drawn (port 2249) | 1.37 ms more over all CPU threads a frame in Nuts & Bolts for no GPU time |
-| `renut_smaa_edges_short` | SMAA's edge pass asks first whether any step is an edge, and is done where none is (port 2339); the same bits | no gain in Katamari's hub (-0.04 +- 0.01 ms of the GPU); a picture with large plain areas may differ |
+| `renut_smaa_edges_short` | SMAA's edge pass asks first whether any step is an edge, and is done where none is (port 2339); the same bits | no gain in Katamari's hub (-0.04 +- 0.01 ms of the GPU); 0.06 ms less in Sonic Unleashed's town: it pays where few pixels have an edge |
 
 ## Keeping this page
 

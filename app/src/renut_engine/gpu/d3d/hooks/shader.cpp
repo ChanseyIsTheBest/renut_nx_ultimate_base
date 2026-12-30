@@ -40,6 +40,7 @@
 #include "renut_engine/gpu/d3d/state_census.h"  // port 1640
 #include "renut_engine/gpu/render/position_program.h"  // port 2166
 #include "renut_engine/gpu/render/draw.h"
+#include "renut_engine/gpu/render/flat_frame.h"  // port 2281: RecordsWanted
 #include "renut_engine/gpu/render/draw_cover_rule.h"  // port 1175
 #include "renut_engine/gpu/render/alpha_rule.h"  // port 1547
 #include "renut_engine/gpu/render/unseen_rule.h"  // port 1538
@@ -1520,9 +1521,9 @@ u32 CreateShaderRecord(const be_u32 *function, bool pixel) {
   shader->fetch_filters = ScanFetchFilters(container);  // port 145 (tw2de_nx's, 2026-10-31)
   if (!pixel && CoverProofWanted())  // port 1175
     shader->position = CoverProgramOf(shader->hash, container);
-  if (!pixel && ViewCullWanted())  // port 2166
+  if (!pixel && (ViewCullWanted() || flat_frame::RecordsWanted()))  // ports 2166 and 2281
     shader->view_program = ViewProgramOf(shader->hash, container);
-  if (CopyScanWanted())  // port 1181 (1533)
+  if (CopyScanWanted() || flat_frame::RecordsWanted())  // port 1181 (1533), port 2281
     ScanRestoreShader(container, pixel, shader->texcoord0, shader->copies_fetch);
   if (!pixel)
     AlphaTexelNoteVertex(shader->hash, container);  // banjo-nx (2026-12-30)
@@ -1609,10 +1610,10 @@ void RegisterGuestShader(u32 shader_va, u32 physical_va, bool pixel, bool here) 
   std::shared_ptr<const PositionProgram> position =  // port 1175
       !pixel && CoverProofWanted() ? CoverProgramOf(hash, container.data()) : nullptr;
   const position_program::Program *const view_program =  // port 2166
-      !pixel && ViewCullWanted() ? ViewProgramOf(hash, container.data()) : nullptr;
+      !pixel && (ViewCullWanted() || flat_frame::RecordsWanted()) ? ViewProgramOf(hash, container.data()) : nullptr;  // (or port 2281)
   std::shared_ptr<const PositionProgram> texcoord0;  // port 1181
   int8_t copies_fetch = -1;
-  if (CopyScanWanted())
+  if (CopyScanWanted() || flat_frame::RecordsWanted())  // (port 2281)
     ScanRestoreShader(container.data(), pixel, texcoord0, copies_fetch);
   if (!pixel)
     AlphaTexelNoteVertex(hash, container.data());  // banjo-nx (2026-12-30)

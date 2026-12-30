@@ -220,6 +220,7 @@ void BlitScaled(const plume::RenderTexture *dst, const plume::RenderTexture *src
 void ResolveLayer(const plume::RenderTexture *dst, uint32_t layer, const plume::RenderTexture *src);  // pgr4-nx
 void DispatchRaw(const plume::RenderPipeline *pipeline, const plume::Deko3DRawBinds &binds, uint32_t x, uint32_t y, uint32_t z);
 void SetSampleMask(uint32_t mask);
+void CoverIs(uint32_t mode, bool clear);
 void SetNextPrimitive(uint32_t primitive);
 void CondDrawNext(const plume::RenderTexture *image);  // port 1174
 void CondDrawOverwritten(const plume::RenderTexture *image);
@@ -616,6 +617,12 @@ inline void SetSampleMask(plume::RenderCommandList *cmd, uint32_t mask) {
     detail::SetSampleMask(mask);
   else
     plume::Deko3DSetSampleMask(cmd, mask);
+}
+inline void CoverIs(plume::RenderCommandList *cmd, uint32_t mode, bool clear) {  // port 2283 (plume::Deko3DCoverIs)
+  if (cmd == g_emit.proxy)
+    detail::CoverIs(mode, clear);
+  else
+    plume::Deko3DCoverIs(cmd, mode, clear);
 }
 inline void SetNextPrimitive(plume::RenderCommandList *cmd, uint32_t primitive) {
   if (cmd == g_emit.proxy)

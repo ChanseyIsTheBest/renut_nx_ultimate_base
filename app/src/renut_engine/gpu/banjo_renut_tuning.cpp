@@ -1967,6 +1967,8 @@ uint64_t FirstThreadTicks() {
   case 1361: return "CMAA2: its edges by red, green and blue; off: without blue (renut_cmaa2_edges_without_blue, port 2063: not the same picture; with renut_cmaa2_compute = false)";
   case 1364: return "CMAA2: the corners' colours by a compute pass, a draw fewer (renut_cmaa2_corner_colours, port 2067); off: added up by a draw of their own";
   case 1365: return "CMAA2: its edges with each pixel read once a group of blocks (renut_cmaa2_edges_shared, port 2068); off: 24 gathers a block. The same bits";
+  case 2281: return "frame generation without the 2D: the generator gets the scene alone, the 2D is laid over what it makes (renut_lsfg_keep_2d, port 2281); off: the 2D is generated too";
+  case 2283: return "frame generation without the 2D: the scene is seen through the 2D by the target's alpha (renut_lsfg_keep_2d_seen_through, port 2283); off: the 2D cut out";
   case 2337: return "CMAA2: its edges' pixels gathered four at a time, in 30 registers (renut_cmaa2_edges_gathered, port 2337); off: read one at a time (port 2068). The same bits";
   case 2338: return "SMAA: the weights look for an edge's two ends at once (renut_smaa_both_ends, port 2338); off: one after the other. The same bits";
   case 2339: return "SMAA: the edge pass is done where no step is an edge (renut_smaa_edges_short, port 2339); off: as pgr3_gpu_smaa_quad_rows has it. The same bits";

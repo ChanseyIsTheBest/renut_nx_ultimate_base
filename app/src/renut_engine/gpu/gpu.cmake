@@ -346,6 +346,7 @@ function(renut_gpu_setup TARGET)
         ${RENUT_GPU_DIR}/render/fsr3_original.cpp
         ${RENUT_GPU_DIR}/render/fsr3_record.cpp
         ${RENUT_GPU_DIR}/render/fsr3_scene.cpp
+        ${RENUT_GPU_DIR}/render/flat_frame.cpp  # port 2281
         ${RENUT_GPU_DIR}/render/taa.cpp
         ${RENUT_GPU_DIR}/render/cmaa2.cpp
         ${RENUT_GPU_DIR}/render/fxaa.cpp  # pgr4-nx (2026-12-11, FXAA: renut_aa_handheld / _docked)
@@ -400,6 +401,8 @@ function(renut_gpu_setup TARGET)
     renut_host_shader(${TARGET} unseen_range_ps ps_6_0)  # port 1538: renut_unseen_passes
     renut_host_shader(${TARGET} unseen_tiles_vs vs_6_0)
     renut_host_shader(${TARGET} lsfg_light_ps ps_6_0)  # port 1210 (fh1-nx): the generated frame of LSFG's light form
+    renut_deko3d_host_shader(${TARGET} lsfg_flat_light_ps ps_6_0)  # ports 2281 and 2283: the same with the real picture's 2D over it
+    renut_host_shader(${TARGET} lsfg_seen_ps ps_6_0)  # port 2283: how much of the scene the 2D leaves to be seen
     # pgr4-nx (2026-12-11, SMAA cheaper at the same quality): on the deko3d back end these read the push's textures as
     # BOUND ones (render/bound_textures.h: every draw of them binds the push's slots, render/smaa.cpp's Draw and
     # render/fxaa.cpp): uam's short texture forms, 15-18 % fewer instructions, the same samples.

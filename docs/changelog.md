@@ -2418,6 +2418,10 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2278: videos in the VC-1 advanced format (a build option) no longer jerk backwards at still pictures.
 - Port 2279: no missing parts of the picture behind draws that set the depth themselves (a blue cutscene in Devil May Cry 4).
 - Port 2280: games that wait until their frames are shown no longer hang at the first picture.
+- Port 2281: frame generation leaves the HUD, menus and text alone: they stay sharp, only the 3D scene is generated (menu row "LSFG: leave 2D alone", on).
+- Port 2282: with frame generation on, movies, menus and loading screens are shown as they are, nothing is generated between their pictures.
+- Port 2283: see-through parts of the HUD show the generated scene moving behind them.
+- Port 2284: with frame generation on, the game could end without a word behind a loading screen (seen in Sonic Unleashed); repaired.
 - Port 2310: on PC, a game that first asks for a file's attributes and then reads it no longer gets the dirty-disc screen.
 - Port 2311: when two threads crash together, the crash report is written whole.
 - Port 2312: for porters: the code generator script finds its log again when given a relative name.

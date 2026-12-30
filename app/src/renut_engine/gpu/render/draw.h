@@ -103,6 +103,7 @@ bool BoneCountWanted();  // banjo-nx (2026-12-30): also one that says why there 
 bool RowProgramWanted(bool copies);  // ... of a mesh's copies, or of vertices on bones (position_program.h's Copies and Skin)
 bool CoverProofTakes();  // renut_handover_cover_proof itself, on a renderer with the hand-over
 bool RestoreExchangeWanted();  // port 1181 (mf2_nx): ShaderRecord::texcoord0 and copies_fetch too
+void FlatShownLocked(u32 front_buffer);  // port 2281: the frame is over, the game shows this texture (render/flat_frame.h)
 bool CopyScanWanted();         // port 1533: those fields are to be read (the exchange, or its census)
 bool UnseenPassesWanted();     // port 1538: ShaderRecord::unseen too
 bool UnreadTexturesWanted();   // port 1549: ShaderRecord::unseen and unread_ask

@@ -152,6 +152,11 @@ namespace plume {
         reportChannel(reinterpret_cast<NvGpuChannel *>(reinterpret_cast<uint8_t *>(device->queue) + 0x18), where, 0);
     }
 
+    void Deko3DReportQueue(DkQueue queue, const char *where) {  // port 2284
+        if (queue && dkQueueIsInErrorState(queue))
+            reportChannel(reinterpret_cast<NvGpuChannel *>(reinterpret_cast<uint8_t *>(queue) + 0x18), where, 0);
+    }
+
     // The push constants' UBO binding in every stage, and the address window's storage binding (tools/deko3d_glsl.py).
     static constexpr uint32_t PushUboSlot = 5;
     static constexpr uint32_t TexSizeUboSlot = 3;  // banjo-nx (2026-10-19, txq)
@@ -1114,6 +1119,7 @@ namespace plume {
         boundShaders[0] = boundShaders[1] = boundShaders[2] = kDeko3DShadersUnknown;  // banjo-nx (2026-10-28)
         std::fill(std::begin(boundGroups), std::end(boundGroups), 0);
         depthMark = 0;  // port 1976 (the first targets bound say it)
+        cover = 0;  // port 2283
         boundVertex = 0;  // port 1662
         attribsSet = words::kAttribs;
         buffersSet = words::kBuffers;
@@ -2310,6 +2316,8 @@ namespace plume {
         const DkColorWriteState none{};
         if (p->colorWrite.masks)
             dkCmdBufBindColorWriteState(cl->cmd, colours ? &p->colorWrite : &none);
+        if (cl->cover && colours) [[unlikely]]
+            cl->bindCover();  // port 2283
     }
 
     static bool Deko3DWithoutSeconds();
@@ -2331,6 +2339,8 @@ namespace plume {
         dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, p->stencilWriteMask, p->stencilReference, p->stencilReadMask);
         if (down && p->colorWrite.masks)
             dkCmdBufBindColorWriteState(cmd, &p->colorWrite);
+        if (cover && down) [[unlikely]]
+            bindCover();  // port 2283
         t->counts.Drawn(plan, nextCounts & Deko3DMarkCounts::kTriangles,  // (everywhere in the colour target: is that all of the depth?)
                         (nextCounts & Deko3DMarkCounts::kEverywhere) && (sampleMaskSet & 1u) && framebuffer->reachWidth >= t->desc.width &&
                             framebuffer->reachHeight >= t->desc.height, (nextCounts & Deko3DMarkCounts::kEverywhere) != 0);
@@ -2366,6 +2376,8 @@ namespace plume {
         boundState = 0;
         if (p->colorWrite.masks)
             dkCmdBufBindColorWriteState(cmd, &p->colorWrite);
+        if (cover) [[unlikely]]
+            bindCover();  // port 2283
         draw();
         censusAfter(this);
         return true;
@@ -2763,8 +2775,8 @@ namespace plume {
             return;
         }
         const Deko3DGraphicsPipeline *p = static_cast<const Deko3DGraphicsPipeline *>(base);
-        if (depthMark) [[unlikely]]
-            return setPipelineMarked(p);  // port 1976
+        if (uint32_t(depthMark) | cover) [[unlikely]]
+            return cover ? setPipelineCovered(p) : setPipelineMarked(p);  // ports 2283, 1976
         const Deko3DGraphicsPipeline *const before = graphicsPipeline;
         const DkShader *want[3] = {p->stageShaders[0], p->stageShaders[1], p->stageShaders[2]};
         if (g_deko3dTwins) [[unlikely]]
@@ -3709,6 +3721,89 @@ namespace plume {
         boundState = 0;  // port 458: as setDepthBias
         if (depthMark) [[unlikely]]
             bindMark();  // port 1976
+    }
+
+    // ---- Port 2283 (the user, 2026-12-30: see-through parts of the HUD show the moving scene behind them; plume_deko3d_cover.h): the share of the
+    // picture below in the target's alpha. A pipeline is bound as ever, and then its colour state, write mask and first target's blending once more
+    // with the alpha's own factors; the three groups count as unknown, so whatever is bound next sends its own.
+    [[gnu::noinline, gnu::cold]] void Deko3DCommandList::bindCover() {
+        const Deko3DGraphicsPipeline *const p = graphicsPipeline;
+        if (!p || !p->valid || !p->blendCount || !(cover == Deko3DCover::kAll || p->takesCover))
+            return;
+        const bool blends = p->color.blendEnableMask & 1u;
+        const Deko3DCover::Alpha alpha = Deko3DCover::Of(blends, p->blend[0].dstColorBlendFactor, p->colorWrite.masks & 15u);
+        DkColorState color = p->color;
+        color.blendEnableMask |= 1u;
+        DkColorWriteState write = p->colorWrite;
+        write.masks = (write.masks & ~15u) | alpha.mask;
+        DkBlendState blend = p->blend[0];
+        if (!blends) {
+            blend.colorBlendOp = DkBlendOp_Add;
+            blend.srcColorBlendFactor = DkBlendFactor_One;
+            blend.dstColorBlendFactor = DkBlendFactor_Zero;
+        }
+        blend.alphaBlendOp = DkBlendOp_Add;
+        blend.srcAlphaBlendFactor = DkBlendFactor_Zero;
+        blend.dstAlphaBlendFactor = DkBlendFactor(alpha.target);
+        dkCmdBufBindColorState(cmd, &color);
+        dkCmdBufBindColorWriteState(cmd, &write);
+        dkCmdBufBindBlendStates(cmd, 0, &blend, 1);
+        uint32_t words[7];
+        Deko3DBlendWords(words, 0, blend);  // (deko3d 0.5.0's FuncAlphaDst)
+        dkCmdBufReplayCmds(cmd, words, 7);
+        boundGroups[2] = boundGroups[3] = boundGroups[4] = 0;
+        boundState = 0;
+    }
+
+    [[gnu::noinline, gnu::cold]] void Deko3DCommandList::setPipelineCovered(const Deko3DGraphicsPipeline *p) {
+        const uint16_t mode = std::exchange(cover, uint16_t(0));
+        Deko3DCommandList::setPipeline(p);
+        cover = mode;
+        if (graphicsPipeline && p->takesCover)
+            graphicsPipeline->takesCover = true;  // (its twin: banjo-nx, 2026-12-30)
+        bindCover();
+    }
+
+    [[gnu::noinline, gnu::cold]] void Deko3DCommandList::coverIs(uint32_t mode, bool clear) {
+        mode = mode > Deko3DCover::kAll ? uint32_t(Deko3DCover::kOff) : mode;
+        if (!clear && mode == cover)
+            return;
+        endPrePass(Deko3DPrePassStats::kClear);
+        if (clear && framebuffer && framebuffer->colorCount) {
+            if (sunkBound)
+                sendSunkBound(0);  // (a clear of the whole colour held back would come after this one)
+            clearScissor(nullptr, "Ca");
+            dkCmdBufClearColorFloat(cmd, 0, DkColorMask_A, 0.0f, 0.0f, 0.0f, 1.0f);
+            restoreScissors();
+            workSinceFragmentWait = true;
+        }
+        if (mode == cover)
+            return;
+        cover = uint16_t(mode);
+        const Deko3DGraphicsPipeline *const p = graphicsPipeline;
+        if (!p || !p->valid || !p->blendCount)
+            return;
+        if (mode != Deko3DCover::kGame) {  // (kGame leaves the others' as they are)
+            dkCmdBufBindColorState(cmd, &p->color);
+            dkCmdBufBindColorWriteState(cmd, &p->colorWrite);
+            dkCmdBufBindBlendStates(cmd, 0, p->blend, p->blendCount);
+            for (uint32_t i = 0; i < p->blendCount; i++)
+                dkCmdBufReplayCmds(cmd, p->blendWords[i], 7);
+            boundGroups[2] = boundGroups[3] = boundGroups[4] = 0;
+            boundState = 0;
+        }
+        if (mode)
+            bindCover();
+    }
+
+    void Deko3DCoverIs(RenderCommandList *commandList, uint32_t mode, bool clear) {
+        if (Deko3DCommandList *cl = static_cast<Deko3DCommandList *>(commandList))
+            cl->coverIs(mode, clear);
+    }
+    void Deko3DTakesCover(const RenderPipeline *pipeline) {
+        const Deko3DPipeline *p = static_cast<const Deko3DPipeline *>(pipeline);
+        if (p && p->type == Deko3DPipeline::Type::Graphics)
+            static_cast<const Deko3DGraphicsPipeline *>(p)->takesCover = true;
     }
 
     // ---- Port 1976 (renut_taa_marks; plume_deko3d_depth_marks.h): a draw's number in the stencil of the pixels whose depth it writes.

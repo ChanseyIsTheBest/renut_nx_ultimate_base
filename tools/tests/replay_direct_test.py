@@ -141,6 +141,8 @@ bool AnyPendingExports() { return g_exports; }
 struct { bool behind_pass = false; } g_state_objects;
 struct { bool want = false; } g_state_head;
 struct { const void *target = nullptr; } g_smaa_strips;
+namespace flat_frame { uint8_t g_look = 0; }  // (port 2281: no frames are generated here)
+template <class D, class C, class R> void FlatNoteLocked(D, const C &, R) {}
 struct { u32 target_va = 0, face = 0; uint64_t draws_skipped = 0; } g_cube_half;
 bool g_cube_key = false;
 bool Pgr3CubeHalfOn() { return g_cube_key; }

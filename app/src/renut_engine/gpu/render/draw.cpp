@@ -20,6 +20,7 @@
 #include "renut_engine/gpu/render/smaa.h"
 #include "renut_engine/gpu/render/export_buffers.h"  // port 2104 (tested: tools/tests/export_buffers_test.cpp)
 #include "renut_engine/gpu/render/taa.h"  // port 1866
+#include "renut_engine/gpu/render/flat_frame.h"  // port 2281
 #include "renut_engine/gpu/render/fxaa.h"  // pgr4-nx (2026-12-11, FXAA: renut_aa_*)
 #include "renut_engine/gpu/render/ui_scale.h"  // banjo-nx (2026-10-21, internal resolution)  // banjo-nx (2026-10-21): banjo_renut_smaa
 
@@ -1215,6 +1216,7 @@ struct BoundUploads {
 };
 struct BoundLast {
   bool blend_constant_set = false;
+  u8 cover = 0;  // port 2283: the 2D's alpha factors are on (FlatCoverLocked)
   // pgr4-nx (2026-12-08, A/B 502): the sample mask SetSampleMaskLocked last recorded on this list (UINT32_MAX: none).
   uint32_t sample_mask = UINT32_MAX;
   // pgr4-nx (2026-12-08, A/B 504): the memexport buffer the fast path last bound on this list (storage slot 14, which
@@ -35957,8 +35959,11 @@ struct HalfWords {  // port 2272: of a draw
   HostSurface *target = std::exchange(g_smaa_strips.target, nullptr);
   if (!Video::EnsureCommandListLocked())  // (a long frame may have been split since: no list, no pass)
     return;
-  if (CompositeHookRunLocked(target, g_smaa_strips.smaa, g_smaa_strips.fxaa, !g_smaa_strips.scale, g_smaa_strips.taa) || g_smaa_strips.taa ||
-      Fsr3Chosen()) {
+  bool passed = CompositeHookRunLocked(target, g_smaa_strips.smaa, g_smaa_strips.fxaa, !g_smaa_strips.scale, g_smaa_strips.taa) || g_smaa_strips.taa ||
+                Fsr3Chosen();
+  if (g_smaa_strips.scale && flat_frame::SceneDoneLocked(target)) [[unlikely]]  // port 2281: the scene without the 2D
+    passed = true;
+  if (passed) {
     if (StripsKeepStateOn())
       return StripsPassedLocked();
     CompositeHookUnbind();
@@ -37097,6 +37102,7 @@ REXCVAR_DEFINE_INT32(renut_split_view_composite, 1, "Renut",
     const bool smaa_only = DrawSummaryOf(ps).smaa_only;
     static std::atomic<int8_t> after_last_slot{0};
     if (::rex::LatchedFlag(after_last_slot, [] { return bool(REXCVAR_GET(renut_smaa_after_last_strip)); })) [[unlikely]] {
+      flat_frame::SceneWaitsLocked();  // port 2281
       g_smaa_strips = {targets.colors[0], TextureFrameLocked(), !smaa_only, smaa_after, fxaa_after, taa_after};  // port 1571
       return drawn_out || !StripsKeepStateOn();  // tabletennis-nx (2026-12-29): nothing is recorded here: the passes run before a later draw
     }
@@ -37107,12 +37113,17 @@ REXCVAR_DEFINE_INT32(renut_split_view_composite, 1, "Renut",
       g_smaa_strips.target = targets.colors[0], g_smaa_strips.frame = TextureFrameLocked();
       g_smaa_strips.scale = true, g_smaa_strips.smaa = smaa_after, g_smaa_strips.fxaa = fxaa_after, g_smaa_strips.taa = taa_after;
       g_smaa_strips.half = 1;
+      flat_frame::SceneWaitsLocked();  // port 2281
       ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwEntry] = 0;  // (EntrySwitchesMake: kEwStrips from the next draw on)
       return drawn_out || !StripsKeepStateOn();
     }
     const bool upscale = !smaa_only && (targets.colors[0]->scale != UiScale() || UiRedirectedLocked());  // (or may)
     if (CompositeHookRunLocked(targets.colors[0], smaa_after, fxaa_after, smaa_only, taa_after) || taa_after || Fsr3Chosen())  // (port 1341: one refused late may have moved the targets' layouts)
       CompositeHookUnbind();
+    if (!smaa_only && flat_frame::SceneDoneLocked(targets.colors[0])) [[unlikely]] {  // port 2281: the scene without the 2D
+      CompositeHookUnbind();
+      return true;
+    }
     return smaa_after || fxaa_after || taa_after || upscale || Fsr3Chosen();
   }
   return DrawSummaryOf(ps).ui_follow && UiRedirectedLocked();  // (its target may have been changed for this draw: FollowUiLocked)
@@ -40082,6 +40093,7 @@ namespace {
 #endif
   return turn.Done(device_state, call, replay, DrawBehindEntryLocked(device_state, call, replay, entry));
 }
+#include "renut_engine/gpu/render/flat_notes.inl"  // ports 2281 to 2283
 }  // namespace
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   // port 1095 (renut_unlock_recheck): before anything of the draw is bound. Port 2127 (pgr3-nx, 2026-12-29; renut_unlock_notes_relaxed,
@@ -40094,6 +40106,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   if ((call.own_declaration | g_last_own_declaration) != 0) [[unlikely]]
     NoteOwnDeclaration(call.own_declaration, g_last_own_declaration, kFieldDecl, g_chain_hint.fields,
                        g_chain_hint.packet_key);
+  if (flat_frame::g_look) [[unlikely]]  // port 2281: frames are being generated
+    FlatNoteLocked(device_state, call, replay);
   if (entry & kEwViewCull) [[unlikely]]
     return DrawSeenLocked(device_state, call, replay, entry);
   return DrawBehindEntryLocked(device_state, call, replay, entry);
@@ -40253,6 +40267,8 @@ bool DrawReplayedLocked(const u8 *device_state, const DrawCall &call, const Repl
     RecheckUnlockedLocked();
   if ((call.own_declaration | g_last_own_declaration) != 0) [[unlikely]]
     return DrawStateLocked(device_state, call, &replay);
+  if (flat_frame::g_look) [[unlikely]]  // port 2281
+    FlatNoteLocked(device_state, call, &replay);
   if (way.view_cull) {  // port 2166
     if (replay.view != recorded_view::kDrawn || way.views > 1) [[unlikely]]
       return recorded_view::IsTwin(replay.view) ? DrawTwinLocked(device_state, call, replay, way) : DrawReplayedAskedLocked(device_state, call, replay, way);
@@ -47119,6 +47135,7 @@ void SyncColorViewHalo3Locked(HostSurface *surface) {
   cmd->drawInstanced(3, 1, 0, 0);
   surface->synced_view = latest;
   surface->synced_writes = latest->writes;
+  flat_frame::CarriedLocked(latest, surface);  // port 2281
   ++surface->writes;  // banjo-nx (banjo_renut_resolve_skip): it holds other pixels now
   surface->write_seq = ++g_surface_write_seq;  // sasrt-nx (port 29): the EDRAM depth restore's order
   g_blur_color_write_last = surface->write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
@@ -47312,6 +47329,7 @@ void SyncColorView32bppLocked(HostSurface *surface) {
   surface->write_seq = latest->write_seq;
   surface->synced_view = latest;
   surface->synced_writes = latest->writes;
+  flat_frame::CarriedLocked(latest, surface);  // port 2281
   static uint32_t sync_logged = 0;
   if (LogLimited(sync_logged, 16))
     RGPU_INFO("[renut] SyncColorView: {}x{} EDRAM fmt {} ({:02X}) -> {} ({:02X})",
@@ -47695,6 +47713,11 @@ void ClearTargetsLocked(const u32 *target_words, const float *viewport, u32 flag
                                       clear_rect.bottom >= int32_t(targets.depth->height));
   if (Pw(pw, kPwTargetWatch)) [[unlikely]]
     ClearWatchedLocked(targets, flags, clear_rect, stencil);
+  if (flat_frame::g_look) [[unlikely]]  // port 2281
+    flat_frame::ClearedLocked((flags & 1u) && targets.color_count ? targets.colors[0] : nullptr,
+                              clear_rect.left <= 0 && clear_rect.top <= 0 && clear_rect.right >= int32_t(targets.width) &&
+                                  clear_rect.bottom >= int32_t(targets.height),
+                              (flags & 0x10u) != 0);
   const ClearD3DExtent extent(std::min(r.x2, d3d_w), std::min(r.y2, d3d_h));  // port 1063
   ClearTargets(targets, flags, clear_rect, color, depth, stencil);
 }
@@ -48644,6 +48667,8 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
     half_layers::EndLocked();  // port 1767
   if (g_smaa_strips.half) [[unlikely]]
     SmaaAfterStripsLocked(nullptr);  // port 2272: the picture is taken, whether the other half came or not
+  if (flat_frame::g_look) [[unlikely]]  // port 2281
+    FlatResolveLocked(targets, flags, source_rect, dest_texture_va, dest_format, dest_x, dest_y, dest_level, dest_slice);
   cpu_spike::InFrame();  // port 1190 (renut_diag_cpu_spike_ms, 0: none)
   // Port 1626: a whole level 0 without a bias, and no rare key (kPwResolveWhole).
   if ((dest_level | dest_slice | flags >> 26) == 0 && !Pw(PassWord(), kPwResolveWhole)) [[likely]] {

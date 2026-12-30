@@ -54,6 +54,12 @@
 #include "renut_engine/wake_boost.h"  // port 2045
 #if defined(RENUT_LSFG)
 #include "renut_engine/gpu/backend/lsfg_present.h"  // pgr4-nx (2026-12-11): frame generation (blacklight_reswitch's)
+#include "renut_engine/gpu/backend/lsfg_bare.h"  // port 2281
+#include "host_shaders/lsfg_seen_ps.deko3d.h"  // port 2283
+REXCVAR_DECLARE(bool, renut_lsfg_keep_2d);
+REXCVAR_DECLARE(bool, renut_lsfg_keep_2d_seen_through);
+REXCVAR_DECLARE(int32_t, renut_lsfg_flat_frames);
+REXCVAR_DECLARE(double, renut_lsfg_keep_2d_check);
 #endif
 #if defined(PLUME_DEKO3D)
 #include <plume_deko3d.h>  // banjo-nx: banjo_renut_capture_raw's format check
@@ -1149,6 +1155,8 @@ void StageLsfgBeforeDrawCall(const void *a) {
   lsfg_present::BeforeDraw(index);
 }
 
+#include "renut_engine/gpu/backend/present_bare.inl"  // ports 2281 to 2283
+
 [[gnu::noinline]] void PresentGeneratedLocked(VideoState &s, const PresentImage &image) {
   banjo::renut_gpu::record::WaitStageCall(g_last_present_call);  // the stage's last present or hand-over made
   g_last_present_call = 0;
@@ -1177,7 +1185,11 @@ void StageLsfgBeforeDrawCall(const void *a) {
   }
   const bool history_ready = history && h.texture[0] && h.texture[1] && h.framebuffer[0] && h.framebuffer[1];
   const uint32_t turn = g_lsfg_frame & 1u;
-  const bool draw_history = history_ready && lsfg_present::DrawIntoHistoryNow();
+  // Ports 2281 and 2282: a frame whose 2D is laid over the generated picture, or that the generator does not get, is drawn into a kept target: the
+  // generator's images hold no 2D then.
+  const BareWay way = BareWayLocked(s, image, out_w, out_h);
+  const bool apart = way.on && (way.step.bare || !way.step.chain);
+  const bool draw_history = !apart && history_ready && lsfg_present::DrawIntoHistoryNow();
   // The image of the swap images' format this frame is drawn into when not into a history image: a kept target of
   // the frame's turn (renut_lsfg_draw_into_slot; only where no history image could take the picture, so the handheld
   // forms and their A/B halves are as they were), else the one target of before.
@@ -1196,17 +1208,19 @@ void StageLsfgBeforeDrawCall(const void *a) {
     target.format = format;
     return target.texture && target.framebuffer;
   };
-  const bool keep = !draw_history && !history && lsfg_present::DrawIntoSlotNow() && ensure(g_lsfg_kept[0]) &&
+  const bool keep = !draw_history && (apart || (!history && lsfg_present::DrawIntoSlotNow())) && ensure(g_lsfg_kept[0]) &&
                     ensure(g_lsfg_kept[1]);
+  const uint32_t kept_turn = keep ? g_bare.kept_turn++ & 1u : 0u;  // (its own count: port 2281)
   if (!draw_history && !keep)
     (void)ensure(t);
   if (!Video::EnsureCommandListLocked())
     return;
-  ++g_lsfg_frame;  // (a present that records nothing keeps the turn)
+  if (!way.on || way.step.chain)
+    ++g_lsfg_frame;  // (a present that records nothing keeps the turn; port 2281: as one the generator does not get)
   static constinit gpu_profile::SiteLabel kProfileLabel{"present and overlays"};
   gpu_profile::Mark(s, kProfileLabel);
   plume::RenderCommandList *cmd = s.command_list;
-  LsfgTarget &kept = g_lsfg_kept[turn];
+  LsfgTarget &kept = g_lsfg_kept[kept_turn];
   plume::RenderTexture *target = draw_history ? h.texture[turn].get() : keep ? kept.texture.get() : t.texture.get();
   plume::RenderFramebuffer *target_fb =
       draw_history ? h.framebuffer[turn].get() : keep ? kept.framebuffer.get() : t.framebuffer.get();
@@ -1214,7 +1228,7 @@ void StageLsfgBeforeDrawCall(const void *a) {
     // The present thread may still show the real frame of two frames ago from this image: lsfg_present waits for it,
     // on the queue's own thread and before this list is submitted (in the stage's stream when the stage submits).
     // Its number there: 0 / 1 the history images, 2 / 3 the kept targets.
-    const uint32_t wait_for = draw_history ? turn : 2u + turn;
+    const uint32_t wait_for = draw_history ? turn : 2u + kept_turn;
     if (detail::StageSubmitPlanned(s))
       (void)banjo::renut_gpu::record::StageCall(&StageLsfgBeforeDrawCall, &wait_for, sizeof(wait_for));
     else
@@ -1233,12 +1247,19 @@ void StageLsfgBeforeDrawCall(const void *a) {
   RecordPlannedScanOut(s, image, plan);
   cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(out_w), float(out_h)));
   cmd->setScissors(plume::RenderRect(0, 0, int32_t(out_w), int32_t(out_h)));
+  if (way.seen)  // port 2283: this target's alpha is 1 so far, and has how much is seen through Renut's own 2D after it
+    banjo::renut_gpu::record::CoverIs(cmd, plume::Deko3DCover::kAll, false);
   if (s.overlay_hook)
     s.overlay_hook(cmd, target_fb, out_w, out_h);
   overlay::DrawLocked(cmd, out_w, out_h);
+  if (way.seen)
+    banjo::renut_gpu::record::CoverIs(cmd, plume::Deko3DCover::kOff, false);
   cmd->setFramebuffer(nullptr);
   cmd->barriers(plume::RenderBarrierStage::COPY,
                 plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
+  if (way.step.bare && way.on)
+    cmd->barriers(plume::RenderBarrierStage::COPY,
+                  plume::RenderTextureBarrier(g_bare.texture[g_bare.at].get(), plume::RenderTextureLayout::COPY_SOURCE));
   detail::SubmitAndAdvance(s, nullptr, nullptr);
   const uint32_t submitted = (s.frame + kFramesInFlight - 1) % kFramesInFlight;
   auto *swap = static_cast<plume::Deko3DSwapChain *>(s.swap_chain.get());
@@ -1249,7 +1270,18 @@ void StageLsfgBeforeDrawCall(const void *a) {
     images.history[1] = &static_cast<plume::Deko3DTexture *>(h.texture[1].get())->image;
   }
   images.drawn = draw_history ? int(turn) : -1;
-  images.kept = keep ? int(2u + turn) : -1;
+  images.kept = keep ? int(2u + kept_turn) : -1;
+  if (way.on) {  // ports 2281 to 2283
+    images.chain = way.step.chain && (!apart || keep);  // (no memory for the kept targets: shown as it is)
+    images.shown = way.step.shown;
+    images.restart = way.step.restart;
+    images.still = way.still;
+    if (way.step.bare) {
+      images.bare = &static_cast<plume::Deko3DTexture *>(g_bare.texture[g_bare.at].get())->image;
+      images.seen = way.seen;
+      g_bare.at = (g_bare.at + 1) % g_bare.count;
+    }
+  }
   g_lsfg_handed = true;
   if (detail::SubmitWasStaged(submitted)) {
     StageLsfgArgs args{swap, dk_image, s.fences[submitted].get(), images, g_shown_swap};
@@ -1343,7 +1375,9 @@ void PresentLocked(VideoState &s, const PresentImage *image, uint64_t swap = 0, 
       PresentGeneratedLocked(s, *image);
       return;
     }
+    g_bare.generated = g_bare.told = g_bare.taken = false;  // port 2281: this present shows the frame as it is
     if (g_lsfg_handed || lsfg_present::Active()) {
+      g_bare.active = false;  // (Drain empties the generator)
       banjo::renut_gpu::record::WaitStageCall(g_last_present_call);
       g_last_present_call = 0;
       lsfg_present::Drain();
@@ -1660,6 +1694,21 @@ void S4RequestScanOutLocked(const std::filesystem::path &file) {
   (void)slot;
 #endif
 }
+
+#if defined(RENUT_LSFG)
+// Ports 2281 to 2283: what the renderer asks and says (backend/lsfg_bare.h; the rest is present_bare.inl's).
+namespace lsfg_bare {
+bool WantedLocked() { return g_bare.generated && !g_bare.failed && KeepOn() && lsfg_present::LaysOver(); }
+bool SeenWantedLocked() { return SeenOn(); }
+bool Checking() { return REXCVAR_GET(renut_lsfg_keep_2d_check) > 0.0; }
+bool TakeLocked(const From &from, const char *&why) { return TakeBareLocked(State(), from, why); }
+bool SeenLocked(const From &from) { return SeenBareLocked(State(), from); }
+void ShownLocked(const Shown &shown) {
+  g_bare.told = true;
+  g_bare.shown = shown;
+}
+}  // namespace lsfg_bare
+#endif
 
 namespace {
 

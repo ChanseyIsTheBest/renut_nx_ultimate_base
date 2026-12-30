@@ -601,6 +601,45 @@ inline const LsfgRowsText kLsfgRowsText[blur::kMenuLanguages] = {
      "在此主機模式下畫格生成運作的尺寸。越小 GPU 工作越少，生成的畫格越柔和（會放大到螢幕）；真實畫格不變。不會超過螢幕本身的尺寸。"},
 };
 
+// Ports 2281 and 2282 (the user, 2026-12-30: "make LFSG do evyerthing but movies and the UI pls"): renut_lsfg_keep_2d's row; it acts at once.
+struct LsfgKeep2dText {
+  const char *label, *help;
+};
+inline const LsfgKeep2dText kLsfgKeep2dText[blur::kMenuLanguages] = {
+    {"LSFG: leave 2D alone",
+     "Frame generation makes pictures of the 3D scene only: the HUD, menus and text stay sharp, and movies play as they are. Off: everything on "
+     "the screen is generated."},
+    {"LSFG : ne pas toucher à la 2D",
+     "La génération d'images ne crée que des images de la scène 3D : l'interface, les menus et les textes restent nets, et les vidéos sont "
+     "montrées telles quelles. Non : tout ce qui est à l'écran est généré."},
+    {"LSFG: 2D unverändert lassen",
+     "Die Zwischenbildberechnung erzeugt nur Bilder der 3D-Szene: Anzeigen, Menüs und Texte bleiben scharf, Filme laufen, wie sie sind. Aus: "
+     "Alles auf dem Bildschirm wird berechnet."},
+    {"LSFG: non toccare il 2D",
+     "La generazione di fotogrammi crea solo immagini della scena 3D: interfaccia, menu e testi restano nitidi e i filmati si vedono come sono. "
+     "No: viene generato tutto ciò che è sullo schermo."},
+    {"LSFG: no tocar el 2D",
+     "La generación de fotogramas solo crea imágenes de la escena 3D: la interfaz, los menús y los textos se mantienen nítidos y los vídeos se "
+     "ven tal cual. No: se genera todo lo que hay en la pantalla."},
+    {"LSFG: nie zmieniaj 2D",
+     "Generowanie klatek tworzy tylko obrazy sceny 3D: interfejs, menu i teksty pozostają ostre, a filmy są pokazywane bez zmian. Wyłączone: "
+     "generowane jest wszystko, co widać na ekranie."},
+    {"LSFG: не трогать 2D",
+     "Генерация кадров создаёт только изображения 3D-сцены: интерфейс, меню и тексты остаются чёткими, а видеоролики идут как есть. Выкл.: "
+     "генерируется всё, что на экране."},
+    {"LSFG: não mexer no 2D",
+     "A geração de fotogramas cria apenas imagens da cena 3D: a interface, os menus e os textos ficam nítidos e os vídeos passam tal como são. "
+     "Não: é gerado tudo o que está no ecrã."},
+    {"LSFG：2Dはそのまま",
+     "フレーム生成は3Dの場面だけを作ります。画面表示、メニュー、文字はくっきりしたまま、ムービーはそのまま流れます。オフ：画面のすべてが生成されます。"},
+    {"LSFG: 2D는 그대로",
+     "프레임 생성이 3D 장면의 화면만 만듭니다. 화면 표시, 메뉴, 글자는 선명하게 유지되고 동영상은 그대로 재생됩니다. 끔: 화면의 모든 것이 생성됩니다."},
+    {"LSFG：不处理 2D",
+     "帧生成只生成 3D 场景的画面：界面、菜单和文字保持清晰，影片按原样播放。关闭：屏幕上的一切都会生成。"},
+    {"LSFG：不處理 2D",
+     "畫格生成只產生 3D 場景的畫面：介面、選單和文字保持清晰，影片照原樣播放。關閉：螢幕上的一切都會生成。"},
+};
+
 // Ports 1118 and 1120 (dmc_devil-nx F2, mw3-nx F2, 2026-12-26): one line above the help of LSFG's rows, when frame generation
 // is on and does not run (yet). {folder}: renut_lsfg_folder; {done}, {total}; {why}: in English.
 struct LsfgStatusText {
@@ -861,6 +900,8 @@ void LsfgPrepare(bool asked) {
       if (rex::cvar::GetFlagInfo(key))
         PutRow(s, label, key, choices, def, help);  // (not in the file at its default)
     };
+    const LsfgKeep2dText& kt = kLsfgKeep2dText[lang];  // ports 2281 and 2282
+    row(kt.label, "renut_lsfg_keep_2d", on_off(), 0, kt.help);
     row(lt.flow, "renut_lsfg_flow", {C(lt.full, "1", "1"), C(lt.half, "2", "2"), C(lt.quarter, "4", "4")}, 2, lt.flow_help);
     row(std::string(lt.size) + " (" + mode.handheld + ")", "renut_lsfg_height_handheld",
         {C("640x360", "360", "360"), C("960x540", "540", "540"), C("1280x720", "720", "720")}, 2, lt.size_help);
@@ -1183,7 +1224,8 @@ std::string GameMenuCurrentRaw(const GameMenuDialog::Setting& s) { return Curren
     add_all({lt.flow, lt.flow_help, lt.full, lt.half, lt.quarter, lt.size, lt.size_help, kThrottleText[lang].label,
              kThrottleText[lang].help, kModeText[lang].handheld, kModeText[lang].docked, kLsfgStatusText[lang].looking,
              kLsfgStatusText[lang].making, kLsfgStatusText[lang].no_dll, kLsfgStatusText[lang].failed, kRumbleText[lang].label,
-             kRumbleText[lang].help, kLsfgDynamicText[lang].label, kLsfgDynamicText[lang].help});
+             kRumbleText[lang].help, kLsfgDynamicText[lang].label, kLsfgDynamicText[lang].help, kLsfgKeep2dText[lang].label,
+             kLsfgKeep2dText[lang].help});
     const PagesText& pt = kPagesText[lang];  // port 1865
     add_all({pt.graphics, pt.controls, pt.game, pt.system, pt.resolution, pt.anti_aliasing, pt.frame_generation, pt.player, pt.rumble,
              pt.all, pt.unlocked, pt.locked, pt.none, pt.help, pt.keys});

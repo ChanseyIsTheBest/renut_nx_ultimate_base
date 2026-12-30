@@ -28,6 +28,7 @@
 #include "renut_engine/gpu/render/composite_after_rule.h"  // the user (2026-12-18, Katamari)
 #include "renut_engine/gpu/render/ui_scale.h"  // port 2081: UiScaleWillRunLocked
 #include "renut_engine/gpu/render/fsr3.h"  // port 2081: Fsr3Chosen
+#include "renut_engine/gpu/render/flat_frame.h"  // port 2281: TakesLocked
 
 #include <bit>
 #include <chrono>
@@ -789,7 +790,9 @@ banjo::renut_gpu::AaTurn AaTurnLocked(uint64_t ps_hash, bool scene, const HostSu
     return AaTurn::kAsBefore;
   static banjo::renut_gpu::WholePicture picture;
   const uint32_t lost = picture.lost;
-  const AaTurn turn = picture.Take(TextureFrameLocked(), scene, UiScaleWillRunLocked(target), banjo::renut_gpu::TaaOn() || Fsr3Chosen());
+  const AaTurn turn = picture.Take(TextureFrameLocked(), scene, UiScaleWillRunLocked(target),
+                                   // (port 2281: and a picture without the 2D is taken behind the scene, which has to be smoothed then)
+                                   banjo::renut_gpu::TaaOn() || Fsr3Chosen() || flat_frame::TakesLocked());
   if (picture.lost != lost && lost < 8) [[unlikely]]
     RGPU_INFO("[smaa] renut_aa_whole_picture: a frame's last copy did not come: 60 frames as without it");
   static uint32_t said = 0;

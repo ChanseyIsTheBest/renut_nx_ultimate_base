@@ -4494,17 +4494,10 @@ namespace plume {
     // deko3d 0.5.0 writes the colour destination factor into FuncAlphaDst (SwitchWakerHD's deko3d patch 1, Tenkaichi-3-NX's
     // deko_blend_state.h): the target's IndependentBlend registers (method 0x781 + 8 * target, six of them) are
     // written again with the right alpha factor after dkCmdBufBindBlendStates.
-    static uint32_t blendFactorWord(DkBlendFactor f) { return (uint32_t(f) & 0x1Fu) | ((uint32_t(f) & 0x20u) ? 0xC000u : 0u); }
-
-    static void blendWords(uint32_t words[7], uint32_t target, const DkBlendState &s) {
-        words[0] = (1u << 29) | (6u << 16) | (0u << 13) | (0x781u + 8u * target); // increasing, 6 words, 3D subchannel
-        words[1] = s.colorBlendOp;
-        words[2] = blendFactorWord(s.srcColorBlendFactor);
-        words[3] = blendFactorWord(s.dstColorBlendFactor);
-        words[4] = s.alphaBlendOp;
-        words[5] = blendFactorWord(s.srcAlphaBlendFactor);
-        words[6] = blendFactorWord(s.dstAlphaBlendFactor);
-    }
+    // (Deko3DBlendWords, plume_deko3d.h: port 2283 needs it behind a bind too.)
+    static_assert(Deko3DCover::kZero == DkBlendFactor_Zero && Deko3DCover::kOne == DkBlendFactor_One && Deko3DCover::kSrcAlpha == DkBlendFactor_SrcAlpha &&
+                  Deko3DCover::kInvSrcAlpha == DkBlendFactor_InvSrcAlpha && Deko3DCover::kConstAlpha == DkBlendFactor_ConstAlpha &&
+                  Deko3DCover::kInvConstAlpha == DkBlendFactor_InvConstAlpha);
 
     // Port 1457: the pipeline's constants and one more.
     [[gnu::noinline]] static std::vector<RenderSpecConstant> specConstantsWith(const RenderGraphicsPipelineDesc &desc, uint32_t id, uint32_t value) {
@@ -4729,7 +4722,7 @@ namespace plume {
                     p->usesBlendConstant = p->usesBlendConstant || f == RenderBlend::BLEND_FACTOR || f == RenderBlend::INV_BLEND_FACTOR ||
                                            f == RenderBlend::CONSTANT_ALPHA || f == RenderBlend::INV_CONSTANT_ALPHA;
             }
-            blendWords(p->blendWords[i], i, s);
+            Deko3DBlendWords(p->blendWords[i], i, s);
         }
         PLUME_FEW_TURNS
         for (uint32_t i = p->blendCount; i < 8; i++)

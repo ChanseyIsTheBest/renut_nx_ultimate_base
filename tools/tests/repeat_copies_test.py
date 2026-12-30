@@ -539,6 +539,7 @@ def hooks(commands):
     inside('void Deko3DCommandList::setFramebuffer(', 'framebuffer = f;', 'if (repeatAny) [[unlikely]]\n            repeatTargets(f);', 'o.sameTargetsKept', 'bindTargets(f);')
     inside('void Deko3DCommandList::clearScissor(', 'if (repeatAny) [[unlikely]]\n            repeatCleared();')
     inside('void Deko3DCommandList::clearColorNow(', 'clearScissor(', 'dkCmdBufClearColorFloat(')
+    inside('void Deko3DCommandList::coverIs(', 'clearScissor(', 'dkCmdBufClearColorFloat(')  # port 2283
     inside('void Deko3DCommandList::clearDepthStencilNow(', 'clearScissor(', 'dkCmdBufClearDepthStencil(')
     inside('void Deko3DCommandList::sendSunkAlone(', 'if (repeatAny) [[unlikely]]\n            repeatWritten(t);', 'dkCmdBufBindRenderTargets(', 'dkCmdBufClear')
     inside('bool Deko3DCommandList::useTextures(', 'if (repeatAny) [[unlikely]]\n            repeatWritten(d);')
@@ -550,7 +551,7 @@ def hooks(commands):
         inside('void Deko3DCommandList::%s(' % name, 'useTextures(')
     # Every other place that writes an image: known, and each of them one of the above, a decompression (no texel changes), the poison of port 1174
     # (its key and this one are not used together: DrawHandedResolveLocked returns before) or the start's own tests.
-    known = {'dkCmdBufCopyBufferToImage(': 1, 'dkCmdBufCopyImage(': 2, 'dkCmdBufResolveImage(': 1, 'dkCmdBufBlitImage(': 2, 'dkCmdBufClearColorFloat(': 5,
+    known = {'dkCmdBufCopyBufferToImage(': 1, 'dkCmdBufCopyImage(': 2, 'dkCmdBufResolveImage(': 1, 'dkCmdBufBlitImage(': 2, 'dkCmdBufClearColorFloat(': 6,
              'dkCmdBufClearDepthStencil(': 4}
     code = re.sub(r'//[^\n]*', '', commands)
     for call, count in known.items():

@@ -45,6 +45,7 @@
 #include "plume_deko3d_texel_step.h"  // port 2471
 #include "plume_deko3d_code_gap.h"  // port 2430
 #include "plume_deko3d_retire_rule.h"  // port 2449
+#include "plume_deko3d_cover.h"  // port 2283
 
 namespace plume {
     // banjo-nx (2026-11-20): plume's atomic statistics bumps (Deko3DStats: binds, barriers, the GPU round's counts),
@@ -613,6 +614,7 @@ namespace plume {
         bool noUserClip = false;
         bool dynamicStencilReference = false;
         bool dynamicDepthBias = false;
+        mutable bool takesCover = false;  // port 2283 (Deko3DTakesCover): one of the game's draws
         uint8_t ownDepth = 0;  // port 2279 (Deko3DOwnDepth): 1 its pixel shader gives the depth it writes, 2 with a test that lets everything through
         std::atomic<bool> provisional{false};  // (see pending, below; counted in g_deko3dProvisionalPipelines)
         Deko3DGraphicsPipeline();   // banjo-nx (2026-11-01): counted (Deko3DPipelineCount)
@@ -719,6 +721,17 @@ namespace plume {
     PLUME_DEKO3D_HIDDEN extern Deko3DStateLine *g_deko3dStateLines;
     // After summarise(), once: the pipeline's numbers, and the words of the states that no pipeline had before. Any thread.
     void Deko3DGiveStateNumbers(DkDevice device, Deko3DGraphicsPipeline &p);
+    // A target's blending as the six registers behind dkCmdBufBindBlendStates (deko3d 0.5.0's wrong FuncAlphaDst: plume_deko3d.cpp).
+    inline void Deko3DBlendWords(uint32_t words[7], uint32_t target, const DkBlendState &s) {
+        const auto factor = [](uint32_t f) { return (f & 0x1Fu) | ((f & 0x20u) ? 0xC000u : 0u); };
+        words[0] = (1u << 29) | (6u << 16) | (0u << 13) | (0x781u + 8u * target); // increasing, 6 words, 3D subchannel
+        words[1] = s.colorBlendOp;
+        words[2] = factor(s.srcColorBlendFactor);
+        words[3] = factor(s.dstColorBlendFactor);
+        words[4] = s.alphaBlendOp;
+        words[5] = factor(s.srcAlphaBlendFactor);
+        words[6] = factor(s.dstAlphaBlendFactor);
+    }
 
     struct Deko3DComputePipeline : Deko3DPipeline {
         const DkShader *shader = nullptr;
@@ -951,7 +964,11 @@ namespace plume {
         uint64_t boundVertex = 0;
         uint8_t attribsSet = 32, buffersSet = 16;
         uint16_t depthMark = 0;  // port 1976 (Deko3DDepthMarks): the bound depth target's draws are marked: their number and one
+        uint16_t cover = 0;      // port 2283 (Deko3DCover::Mode): beside it, the two are asked about together at a bind
         void setPipelineMarked(const Deko3DGraphicsPipeline *p);
+        void setPipelineCovered(const Deko3DGraphicsPipeline *p);
+        void bindCover();
+        void coverIs(uint32_t mode, bool clear);
         void bindMark();
         void markTargets(const Deko3DTexture *depth);
         void loseMarks(const Deko3DTexture *t, uint64_t why);
@@ -1751,6 +1768,9 @@ namespace plume {
     // (plume_deko3d_ctrl_chunks.h). Every command buffer in the program is cleared and destroyed through these two.
     void Deko3DCmdBufClear(DkCmdBuf cmd);
     void Deko3DCmdBufDestroy(DkCmdBuf cmd);
+    // Port 2284 (Sonic Unleashed's deko3d port, 2026-12-31): the report of a lost GPU ("GPU FAULT") for a queue that is not the device's own (LSFG's
+    // present queue), when it is in error. deko3d itself says nothing and ends the program at the queue's next use.
+    void Deko3DReportQueue(DkQueue queue, const char *where);
     // At the device's start, on its thread: the layout those two rely on, proven on a scratch command buffer.
     void Deko3DProveCtrlChunks(DkDevice device);
     // Port 1661 (host code round 2, 2026-12-27; Deko3DOptions::ownWords): at the device's start, on its thread: every form of
@@ -1846,6 +1866,10 @@ namespace plume {
     // changes (Deko3DCommandList::sampleMaskSet; 0xFFFF: every sample). Targets of one sample are written whatever it says: a pass of the
     // renderer's own between a game's draws (a drawn resolve, the composite's) is not under the mask of the draw before it.
     void Deko3DSetSampleMask(RenderCommandList *commandList, uint32_t mask);
+    // Port 2283 (plume_deko3d_cover.h): from here on the pipelines are bound with the alpha factors of a share ('mode': Deko3DCover::Mode, kOff at a
+    // list's start), and before that ('clear') the first bound target's alpha is made 1. Deko3DTakesCover: a pipeline of the game's draws (kGame).
+    void Deko3DCoverIs(RenderCommandList *commandList, uint32_t mode, bool clear);
+    void Deko3DTakesCover(const RenderPipeline *pipeline);
     // sasrt-nx (2026-11-08, sasrt_gpu_export_list_topology; the fourth GPU round): the next draw recorded with this
     // DkPrimitive instead of its pipeline's (with the rasterizer off: only which vertices the vertex shader runs for).
     void Deko3DSetNextPrimitive(RenderCommandList *commandList, uint32_t primitive);

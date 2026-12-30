@@ -920,6 +920,9 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
     const auto *vs = static_cast<const ShaderCacheEntry *>(key.vertex_shader);
     const auto *ps = static_cast<const ShaderCacheEntry *>(key.pixel_shader);
     pipeline->setName(fmt::format("vs_{:016x} ps_{:016x}", vs ? vs->hash : 0, ps ? ps->hash : 0));
+#if defined(PLUME_DEKO3D)
+    plume::Deko3DTakesCover(pipeline.get());  // port 2283: a draw of the game's
+#endif
     return pipeline;
   }
   return nullptr;

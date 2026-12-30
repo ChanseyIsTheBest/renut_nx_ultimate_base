@@ -83,7 +83,7 @@ struct Deko3DGraphicsPipeline : RenderPipeline {
   Deko3DDepthMarks::Kind markKind = Deko3DDepthMarks::kNone; uint32_t markedNumber = 0, groupNumber[8] = {}, stateNumber = 0, setGroups = 0;
 };
 ''')
-    s = swap(s, '  uint16_t depthMark = 0; void markTargets(const Deko3DTexture *) {} void loseMarks(const Deko3DTexture *, uint64_t) {}\n  void takeMarksOut(const Deko3DTexture *) {} const Deko3DTexture *countsTaken(Deko3DMarkCounts::Plan &) const { return nullptr; } void leaveCounts(const Deko3DTexture *, const RenderRect *, uint32_t);\n', '''  uint16_t depthMark = 0; uint32_t boundState = 0, boundGroups[8] = {};
+    s = swap(s, '  uint16_t depthMark = 0; void markTargets(const Deko3DTexture *) {} void loseMarks(const Deko3DTexture *, uint64_t) {}\n  void takeMarksOut(const Deko3DTexture *) {} const Deko3DTexture *countsTaken(Deko3DMarkCounts::Plan &) const { return nullptr; } void leaveCounts(const Deko3DTexture *, const RenderRect *, uint32_t);\n', '''  uint16_t cover = 0; void bindCover() {}  // (port 2283)\n  uint16_t depthMark = 0; uint32_t boundState = 0, boundGroups[8] = {};
   void setPipelineMarked(const Deko3DGraphicsPipeline *p); void bindMark(); void markTargets(const Deko3DTexture *depth); void loseMarks(const Deko3DTexture *t, uint64_t why); void setStencilReference(uint32_t);
   void takeMarksOut(const Deko3DTexture *); const Deko3DTexture *countsTaken(Deko3DMarkCounts::Plan &) const; void leaveCounts(const Deko3DTexture *, const RenderRect *, uint32_t);
   template <class Draw> bool drawCounting(Draw &&draw, uint32_t count, uint32_t kind); void shareStencil(const Deko3DTexture *); uint32_t nextCounts = 0; uint8_t referenceSet = 0; const Deko3DTexture *condNext = nullptr;
@@ -491,7 +491,7 @@ def main():
     # The text the program has a stand-in for.
     text = src['text']
     pipeline = function(text, 'void Deko3DCommandList::setPipeline(')
-    at = [pipeline.index(s) for s in ('if (depthMark) [[unlikely]]\n            return setPipelineMarked(p);', 'graphicsPipeline = p;', 'if (sunkStencil & p->stencilEnabled)', 'if (!p->valid)',
+    at = [pipeline.index(s) for s in ('if (uint32_t(depthMark) | cover) [[unlikely]]\n            return cover ? setPipelineCovered(p) : setPipelineMarked(p);', 'graphicsPipeline = p;', 'if (sunkStencil & p->stencilEnabled)', 'if (!p->valid)',
                                       'const bool state = p->stateNumber != boundState;', 'boundState = p->stateNumber;', 'differ = words::Differ(boundGroups, p->groupNumber) & p->setGroups;')]
     check('a pipeline is bound as the stand-in does it', at == sorted(at))
     gives = function(text, 'void Deko3DGiveStateNumbers(')

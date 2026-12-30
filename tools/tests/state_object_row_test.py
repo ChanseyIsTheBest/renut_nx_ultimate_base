@@ -209,6 +209,8 @@ VideoState &State() { return g_state; }
 struct { bool active = false; } g_uip;
 struct { u32 target_va = 0; } g_cube_half;
 struct { const void *target = nullptr; } g_smaa_strips;
+namespace flat_frame { uint8_t g_look = 0; }  // (port 2281: no frames are generated here)
+template <class D, class C, class R> void FlatNoteLocked(D, const C &, R) {}
 bool AnotherStripLocked(const u8 *) { return false; }  // (no strips here)
 bool StripsKeepStateOn() { return true; }
 bool StatePrimitiveOn() { return true; }
