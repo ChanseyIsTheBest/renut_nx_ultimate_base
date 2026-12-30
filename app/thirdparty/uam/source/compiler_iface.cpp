@@ -1,7 +1,13 @@
 #include <cstring>
 #include <cstdlib>
+#include <algorithm>  // uam patch 44
 #include "compiler_iface.h"
 #include "uam_log.h"
+
+extern "C" unsigned nv50_ir_get_banjo_flags();
+extern "C" void nv50_ir_set_banjo_order(unsigned how, unsigned* plans, int most, int limit);  // uam patch 44: nv50_ir.cpp
+extern "C" int nv50_ir_banjo_order_count();
+extern "C" int nv50_ir_banjo_order_clocks();
 
 namespace
 {
@@ -219,7 +225,7 @@ nvc0_program_assign_varying_slots(struct nv50_ir_prog_info *info)
 
 DekoCompiler::DekoCompiler(pipeline_stage stage, int optLevel) :
 	m_stage{stage}, m_glsl{}, m_tgsi{}, m_tgsiNumTokens{}, m_info{}, m_code{}, m_codeSize{},
-	m_nvsh{}, m_dkph{}
+	m_nvsh{}, m_dkph{}, m_banjoFlags{nv50_ir_get_banjo_flags()}
 {
 	m_nvsh.version = 3;
 	m_nvsh.sass_version = 3;
@@ -356,6 +362,7 @@ bool DekoCompiler::CompileGlslUnguarded(const char* glsl)
 	m_info.bin.smemSize = glsl_program_compute_get_shared_size(m_glsl); // Total size of glsl shared variables. (translation process doesn't actually need this, but for the sake of consistency with nouveau, we keep this value here too)
 	m_info.driverPriv = m_glsl;
 	int ret = nv50_ir_generate_code(&m_info);
+	m_clocks = nv50_ir_banjo_order_clocks();
 	if (ret < 0)
 	{
 		uam_logf("Error compiling program: %d\n", ret);
@@ -709,7 +716,7 @@ void DekoCompiler::RaiseGprs(const char* glsl)
 
 std::unique_ptr<DekoCompiler> DekoCompiler::CompileBest(pipeline_stage stage, const char* glsl, int optLevel)
 {
-	std::unique_ptr<DekoCompiler> best = ChooseBest(stage, glsl, optLevel);
+	std::unique_ptr<DekoCompiler> best = TryOrder(ChooseBest(stage, glsl, optLevel), stage, optLevel, glsl);
 	if (best)
 		best->RaiseGprs(glsl);
 	return best;
@@ -859,6 +866,52 @@ std::unique_ptr<DekoCompiler> DekoCompiler::TryRescue(std::unique_ptr<DekoCompil
 	return best;
 }
 
+// Uam patch 44 (Unleashed Recompiled, 2026-12-30; on unless the second flags word's bit 16777216 is set): the chosen program again with its
+// instructions in other orders (nv50_ir_peephole_order.inl). The first run looks at all plans and makes the best by its own
+// estimate, two more make the next ones. What counts is a warp's clocks for each warp that fits into a core plus a quarter of its
+// instructions (four are issued a clock): the console's hub scene follows that with 4 numbers of registers and barriers. One is taken
+// when that is less by a thirtieth of the clocks and it needs no step of 8 registers more, no more scratch memory and no more
+// code than a fiftieth. Else the program stays as it was, byte for byte.
+std::unique_ptr<DekoCompiler> DekoCompiler::TryOrder(std::unique_ptr<DekoCompiler> best, pipeline_stage stage,
+	int optLevel, const char* glsl)
+{
+	if (!best || stage != pipeline_stage_fragment || (nv50_ir_get_banjo_flags2() & 16777216u) || !(nv50_ir_get_banjo_flags() & 16u) ||
+		strstr(glsl, "SPIRV_CROSS_CONSTANT_ID_910 1u"))
+		return best;
+	static constexpr int kRuns = 3;
+	const unsigned flags = nv50_ir_get_banjo_flags();
+	const auto steps = [](const DekoCompiler& c) { return std::max<uint32_t>(3, (c.m_dkph.num_gprs + 7) / 8); };
+	const auto waits = [&](const DekoCompiler& c) { return uint64_t(c.m_clocks) * 1024 / std::min<uint32_t>(64, 256 / steps(c) & ~3u); };
+	const auto cost = [&](const DekoCompiler& c) { return waits(c) + c.m_codeSize * 24; };  // (32 bytes of code are 3 instructions)
+	const uint32_t mostSteps = steps(*best), mostCode = best->m_codeSize + best->m_codeSize / 50;
+	const uint32_t mostScratch = best->m_dkph.per_warp_scratch_sz;
+	uint64_t least = cost(*best) - waits(*best) / 30;
+	const DekoCompiler* source = best.get();
+	std::unique_ptr<DekoCompiler> kept;
+	unsigned plans[kRuns];
+	int count = 1;
+	nv50_ir_set_banjo_flags(best->m_banjoFlags);
+	for (int run = 0; run < count; run ++)
+	{
+		nv50_ir_set_banjo_order(run ? plans[run] : 0, run ? nullptr : plans, kRuns, int(mostSteps * 8));
+		std::unique_ptr<DekoCompiler> alt(new DekoCompiler(stage, optLevel));
+		const bool ok = alt->CompileTgsiOf(*source);
+		if (!run)
+			count = nv50_ir_banjo_order_count();
+		if (!ok || steps(*alt) > mostSteps || alt->m_codeSize > mostCode || alt->m_dkph.per_warp_scratch_sz > mostScratch ||
+			cost(*alt) >= least)
+			continue;
+		least = cost(*alt);
+		kept = std::move(alt);
+	}
+	nv50_ir_set_banjo_order(0, nullptr, 0, 0);
+	nv50_ir_set_banjo_flags(flags);
+	if (!kept)
+		return best;
+	kept->TakeGlslProgram(*best);
+	return kept;
+}
+
 bool DekoCompiler::CompileTgsiOf(const DekoCompiler& other)
 {
 	jmp_buf fatal;
@@ -886,6 +939,7 @@ bool DekoCompiler::CompileTgsiOfUnguarded(const DekoCompiler& other)
 	m_info.driverPriv = other.m_glsl;
 	if (nv50_ir_generate_code(&m_info) < 0)
 		return false;
+	m_clocks = nv50_ir_banjo_order_clocks();
 	m_data = glsl_program_get_constant_buffer(other.m_glsl, m_dataSize);
 	RetrieveAndPadCode();
 	GenerateHeaders();

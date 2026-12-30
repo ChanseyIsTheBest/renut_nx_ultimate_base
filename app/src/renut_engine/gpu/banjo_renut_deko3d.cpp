@@ -1,5 +1,6 @@
 // banjo-nx (2026-10-17): Renut's renderer on plume's deko3d back end (banjo_renut_deko3d.h, docs/deko3d-renderer.md).
 #include "renut_engine/gpu/backend/stage_round.h"  // port 1660
+#include "renut_engine/gpu/backend/pre_pass.h"  // port 2173
 #include "renut_engine/gpu/banjo_renut_deko3d.h"
 
 #include <algorithm>
@@ -624,6 +625,41 @@ constexpr uint32_t kDkshMagic = 0x48534B44u;  // "DKSH", the first word of every
 constexpr uint32_t kZstdMagic = 0xFD2FB528u;  // a zstd frame's first word
 constexpr uint32_t kCacheMaxDict = 4u << 20;
 
+// Port 2196 (after chaves-kart-nx 0.0.5, whose players had to delete deko3d_shaders.bin.idx by hand): an index left by an older cache
+// passes the start's check when both files' first and last records are alike, and the ones between can stand elsewhere (the same shaders
+// by another compiler: sizes are steps of 256 bytes). A record's own head, the 12 bytes before its DKSH, says whose it is: it is read
+// with it, and an index that sent the read to another shader's record is made again from the cache.
+REXCVAR_DEFINE_BOOL(renut_dksh_record_check, true, "Renut",
+                    "deko3d: a shader read from deko3d_shaders.bin is taken only when the record's own key and size are the ones asked "
+                    "for; an index that points elsewhere is made again from the cache. false: the index is believed. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+constexpr size_t kRecordHead = 12;  // a record: its key (8 bytes), its size (4), its DKSH or frame
+bool RecordCheckOn() {
+  static const bool on = REXCVAR_GET(renut_dksh_record_check);
+  return on;
+}
+bool RecordHeadIs(const uint8_t *head, uint64_t key, uint32_t size) {
+  uint64_t k;
+  uint32_t s;
+  std::memcpy(&k, head, sizeof(k));
+  std::memcpy(&s, head + sizeof(k), sizeof(s));
+  return k == key && s == size;
+}
+// The record of 'key' whose DKSH is at 'offset' (dksh holds its size) read in one go; false: not read, or ('other') another's record.
+bool ReadRecord(FILE *f, long offset, uint64_t key, std::vector<uint8_t> &dksh, bool &other) {
+  other = false;
+  const size_t size = dksh.size();
+  if (!RecordCheckOn() || offset < long(kRecordHead))
+    return std::fseek(f, offset, SEEK_SET) == 0 && std::fread(dksh.data(), 1, size, f) == size;
+  dksh.resize(size + kRecordHead);
+  const bool read = std::fseek(f, offset - long(kRecordHead), SEEK_SET) == 0 && std::fread(dksh.data(), 1, dksh.size(), f) == dksh.size();
+  other = read && !RecordHeadIs(dksh.data(), key, uint32_t(size));
+  if (read && !other)
+    std::memmove(dksh.data(), dksh.data() + kRecordHead, size);
+  dksh.resize(size);
+  return read && !other;
+}
+
 bool RecordMagicOk(uint32_t magic, uint32_t size) {
   return (magic == kDkshMagic && size >= 64) || (magic == kZstdMagic && size >= 16);
 }
@@ -660,6 +696,7 @@ struct DkshCache {
   std::shared_ptr<const std::vector<uint8_t>> image;
   long image_wanted = 0;  // how much of the file to read (set before the thread starts), 0: none
   uint64_t image_hits = 0;
+  bool index_made_again = false;  // port 2196: once a run
 };
 DkshCache g_cache;
 
@@ -832,7 +869,7 @@ bool DkshOfRecord(std::vector<uint8_t> &dksh, ZSTD_DDict *dict, DkshUnpacked &un
 // The record at 'offset' (dksh holds its size) through this thread's handle; false: read it under the lock instead.
 // Port 638: a version 2 record's frame unpacked with 'dict' (null: not a version 2 cache) into dksh; 'unpacked' says
 // how much (0: it was a plain DKSH).
-bool ReadDkshUnlocked(const std::string &path, long offset, std::vector<uint8_t> &dksh, ZSTD_DDict *dict,
+bool ReadDkshUnlocked(const std::string &path, long offset, uint64_t key, std::vector<uint8_t> &dksh, ZSTD_DDict *dict,
                       DkshUnpacked &unpacked) {
   DkshReader &r = t_dksh_reader;
   if (r.refused || path.empty())
@@ -850,8 +887,8 @@ bool ReadDkshUnlocked(const std::string &path, long offset, std::vector<uint8_t>
     }
     std::setvbuf(r.file, nullptr, _IONBF, 0);
   }
-  if (dksh.size() < sizeof(uint32_t) || std::fseek(r.file, offset, SEEK_SET) != 0 ||
-      std::fread(dksh.data(), 1, dksh.size(), r.file) != dksh.size())
+  bool other;
+  if (dksh.size() < sizeof(uint32_t) || !ReadRecord(r.file, offset, key, dksh, other))
     return false;
   return DkshOfRecord(dksh, dict, unpacked);
 }
@@ -918,6 +955,8 @@ bool LookupDkshInMemory(DkshCache &c, uint64_t key, std::vector<uint8_t> &dksh) 
   }
   if (!image)
     return false;
+  if (RecordCheckOn() && at >= kRecordHead && !RecordHeadIs(image->data() + at - kRecordHead, key, uint32_t(size))) [[unlikely]]
+    return false;  // port 2196 (the read under the lock makes the index again)
   dksh.assign(image->data() + at, image->data() + at + size);
   DkshUnpacked unpacked;
   if (!DkshOfRecord(dksh, c.dict, unpacked))
@@ -1564,7 +1603,7 @@ auto OnlyWhatEnds(Lookup lookup) {
             dksh.resize(it->second.second);
           }
           DkshUnpacked unpacked;  // port 638: a version 2 frame unpacked here
-          if (ReadDkshUnlocked(c.path, offset, dksh, c.dict, unpacked)) {
+          if (ReadDkshUnlocked(c.path, offset, key, dksh, c.dict, unpacked)) {
             const uint64_t n = g_dksh_unlocked_reads.fetch_add(1, std::memory_order_relaxed) + 1;
             std::lock_guard<std::mutex> lock(c.mutex);
             c.hits++;
@@ -1592,8 +1631,25 @@ auto OnlyWhatEnds(Lookup lookup) {
         bool read = false;
         {  // port 525: the one handle's position is the stores' too (file_mutex inside mutex, never the other way)
           std::lock_guard<std::mutex> file_lock(c.file_mutex);
-          read = std::fseek(c.file, it->second.first, SEEK_SET) == 0 &&
-                 std::fread(dksh.data(), 1, dksh.size(), c.file) == dksh.size();
+          bool other;
+          read = ReadRecord(c.file, it->second.first, key, dksh, other);
+          if (other && !c.index_made_again) [[unlikely]] {  // port 2196: the index is another cache's
+            c.index_made_again = true;
+            const size_t before = c.index.size();
+            c.index.clear();
+            WalkCacheRecords(c, c.records_at, c.end);
+            if (REXCVAR_GET(banjo_deko3d_cache_index))
+              WriteCacheIndex(c);
+            REXLOG_WARN("[deko3d] DKSH cache {}: its index named another shader's record: made again ({} records, {} before)", c.path,
+                        c.index.size(), before);
+            it = c.index.find(key);
+            if (it == c.index.end()) {
+              c.misses++;
+              return false;
+            }
+            dksh.resize(it->second.second);
+            read = ReadRecord(c.file, it->second.first, key, dksh, other);
+          }
         }
         if (!read ||
             (std::memcpy(&magic, dksh.data(), sizeof(magic)), magic != kDkshMagic && magic != kZstdMagic)) {
@@ -1779,6 +1835,7 @@ namespace banjo::renut_gpu::deko3d {
 
 [[gnu::cold]] std::string Report() {
   SaveTargetPeak();  // port 699: the preload's start; every 10 s, a write only when the set grew
+  renut::gpu::pre_pass::Report();  // port 2173: a line of its own
   const plume::Deko3DStats &st = plume::GetDeko3DStats();
   return ReportBody(st, st.shaderCompiles) +
          fmt::format("; specialised pipelines a draw asked for, their variants compiled at once "

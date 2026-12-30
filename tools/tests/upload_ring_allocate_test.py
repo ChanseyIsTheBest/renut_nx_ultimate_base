@@ -59,6 +59,7 @@ struct UploadRing {
   };
   std::vector<Chunk> chunks_;
   size_t current_ = 0;
+  static inline uint32_t s_past_first_ = 0;  // port 2127: the rings past their first chunk (only 'a' goes through the program's NextChunk)
   uint64_t offset_ = 0;
   static constexpr uint64_t kChunkSize = 65536;
   int fail = 0;  // the chunks that cannot be made from now on
@@ -130,7 +131,7 @@ int main() {
       if (!pick(12))
         a.fail = b.fail = pick(3);
       if (!pick(25))  // the frame's end
-        a.current_ = b.current_ = 0, a.offset_ = b.offset_ = kChunkGuard;
+        UploadRing::s_past_first_ -= a.current_ != 0, a.current_ = b.current_ = 0, a.offset_ = b.offset_ = kChunkGuard;
       static const uint64_t kSizes[] = {0, 1, 16, 64, 256, 4096, 20000, 61440, 65536, 65537, 200000};
       const uint64_t alignment = 1ull << pick(13);
       uint64_t size = pick(3) ? kSizes[pick(11)] : pick(30000);
@@ -151,11 +152,16 @@ int main() {
                     (unsigned long long)room, (unsigned long long)alignment);
         return 1;
       }
+      if (UploadRing::s_past_first_ != (a.current_ != 0)) {
+        std::printf("run %d call %d: the rings past their first chunk miscounted\n", run, k);
+        return 1;
+      }
       if ((a.current_ != before) != (steady_off != said)) {
         std::printf("run %d call %d: another chunk and nothing said, or the other way round\n", run, k);
         return 1;
       }
     }
+    UploadRing::s_past_first_ -= a.current_ != 0;
   }
   std::printf("%llu calls, %llu to another chunk, %llu refused, %llu to the last byte\n", (unsigned long long)calls,
               (unsigned long long)moved, (unsigned long long)refused, (unsigned long long)exact);

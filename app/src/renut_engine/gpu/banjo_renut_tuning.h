@@ -145,7 +145,9 @@ extern std::atomic<int> g_ab_off;
 // banjo-nx (2026-11-20, render-thread batch #3): g_ab_off as a plain int, written with it at each A/B switch (AbApply, on
 // the render thread): the draw path's checks read this one, which the compiler can keep in a register between them.
 extern int g_ab_off_plain;
+extern int g_ab_off_kept;  // port 2136: the same as kept things have it in their names: 0 for a number that changes none (gpu/ab_kept.h)
 #endif
+bool AbListed(int target);  // banjo-nx (2026-12-29): in banjo_renut_ab_targets, for what must be laid out for both halves. Not under g_stats.mutex
 // tabletennis-nx (2026-12-29): the targets of this port's keys (from 100000 up, banjo_renut_ab_target's rule): whether key n's part is on in the half
 // that runs. Target 100000 has all of them off at once, one that ends in 00 its hundred: 1001xx textures and passes, 1002xx issuing draws,
 // 1003xx vertex data, 1004xx draw records, 1005xx Direct3D's calls. The word is asked again in each half where a key is a bit of a switch word.
@@ -657,11 +659,11 @@ bool RecordWorkerAbOn();
 // banjo-nx (2026-11-20, render-thread batch #31): inline (a call into this file at ~1 draw in 1 in Showdown Town, from
 // every texture path's memo answers) and skipped with log_level "off" (the 10 s line is all that reads it).
 extern std::atomic<uint64_t> g_words_viewed, g_words_copied;
-[[gnu::always_inline]] inline void CountDepthWords(bool viewed) {
+[[gnu::always_inline]] inline void CountDepthWords(bool viewed, uint32_t n = 1) {
   if (!Latch().counts)
     return;
   std::atomic<uint64_t> &c = viewed ? g_words_viewed : g_words_copied;
-  c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
 }
 // vivapinata-nx (2026-11-12, vivapinata_depth_resolve_skip_unread, A/B 156; port 115): left out (0), drawn late from an
 // unchanged source (1), drawn late from newer content or not at all (2).
@@ -675,10 +677,10 @@ RENUT_COUNTED(CountDepthResolveSkip, (int what), (what))
 // 2026-10-18, a census: binds of a depth resolve's float (R32F) target, not its words. banjo-nx (2026-11-20, batch #31):
 // inline and skipped with log_level "off", as CountDepthWords (1.0 million calls a 10 s in the city: a draw's).
 extern std::atomic<uint64_t> g_depth_float_sampled;
-[[gnu::always_inline]] inline void CountDepthFloatSampled() {
+[[gnu::always_inline]] inline void CountDepthFloatSampled(uint32_t n = 1) {
   if (!Latch().counts)
     return;
-  g_depth_float_sampled.store(g_depth_float_sampled.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  g_depth_float_sampled.store(g_depth_float_sampled.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
 }
 // banjo_deko3d_depth_compression / banjo_deko3d_zcull (2026-10-18): read before the deko3d device is made.
 bool Deko3DDepthCompressionOn();

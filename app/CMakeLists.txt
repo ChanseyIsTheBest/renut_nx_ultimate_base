@@ -1378,7 +1378,10 @@ if(NOT REXGLUE_PLATFORM_SWITCH AND NOT REXGLUE_MODULE_LIBRARY_TYPE STREQUAL "STA
     list(REMOVE_DUPLICATES _renut_check_targets)
     foreach(_renut_module ${_renut_check_targets})
         if(TARGET ${_renut_module} AND NOT _renut_module MATCHES "^(renut|renut_recomp)$")
-            target_sources(${_renut_module} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpu/banjo_module_checks.cpp")
+            get_target_property(_renut_module_type ${_renut_module} TYPE)
+            if(NOT _renut_module_type STREQUAL "OBJECT_LIBRARY")  # pgr4-nx: Geometry Wars' objects are linked into the program, which has its own
+                target_sources(${_renut_module} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/cpu/banjo_module_checks.cpp")
+            endif()
         endif()
     endforeach()
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/cpu/banjo_module_checks.cpp" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

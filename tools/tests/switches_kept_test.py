@@ -76,7 +76,7 @@ namespace native {
 bool g_tags_narrow = false;
 constexpr uint8_t kRound3Blend = 1, kRound3SsFilter = 2, kRound3Viewport = 4, kRound3Scissor = 8, kRound3SurfaceInfo = 16, kRound3Predication = 32,
                   kRound3StreamWords = 64, kRound4ListLines = 16, kRound4AskDraw = 32, kRound4AskBinding = 64, kRound4AskRecords = 128,
-                  kRound4AskStream = 1, kRound4AskGroups = 2;
+                  kRound4AskStream = 1, kRound4AskGroups = 2, kRound4QuickMore = 4, kRound4ShortDesc = 8;
 struct { uint8_t round3 = 0, round4 = 0; } g_setter_hot;
 }  // namespace native
 namespace render_thread { bool DirectOn() { return Fixed("direct", false); } void RefreshPushHot() { ++g_pushes; } }
@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
     if (rng() % 24 == 0)
       switch (rng() % 8) {
         case 0: {
-          static constexpr int kTargets[] = {0, 606, 84, 695, 699, 712, 728, 745, 750, 1000, 1134, 1170, 1174, 1260, 646, 215, 1270, 1271, 1272};
+          static constexpr int kTargets[] = {0, 606, 84, 695, 699, 712, 728, 745, 750, 1000, 1134, 1170, 1174, 1260, 646, 215, 1270, 1271, 1272, 4901, 4903};
           g_ab_off_plain = kTargets[rng() % std::size(kTargets)];
           g_ab_off = rng() % 4 ? g_ab_off_plain : kTargets[rng() % std::size(kTargets)];  // (one is stored before the other)
           break;

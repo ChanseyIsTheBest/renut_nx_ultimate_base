@@ -547,7 +547,8 @@ def fy_file(s, K=FrameWords11B, y='f'):
             if g is not None and any(q[0] != '+' for q in call):
                 P = pos[g.nm[6:]]; A = [call.get(q[0], 'nullptr') for q in P]
                 while A and A[-1] == 'nullptr': A.pop()
-                m = re.search(r'(%s\(ctx, base, s[^;{}()]*)\);' % g.nm, l); l = l[:m.end(1)] + ', ' + ', '.join(A) + ');' + ''.join(' if (%s) *%s = %s;' % (w_o + q[1:], w_o + q[1:], w_w + q[1:]) for q in call if q[0] == '+') + l[m.end():]
+                m = re.search(r'(%s\(ctx, base, s[^;{}()]*)\);' % g.nm, l); A = ['nullptr'] * (len(g.P) - (m.group(1).count(',') - 2)) + A      # (an earlier pass's parameters, left out at this call: pgr4-nx, 2026-12-29)
+                l = l[:m.end(1)] + ', ' + ', '.join(A) + ');' + ''.join(' if (%s) *%s = %s;' % (w_o + q[1:], w_o + q[1:], w_w + q[1:]) for q in call if q[0] == '+') + l[m.end():]
             L[i] = l
         if own: L[x.a] = '\tuint64_t ' + ', '.join('%s = 0' % (w_w + fy_name(k)) for k in sorted(own)) + ';\n' + L[x.a]
     for f, x in h.F.items():

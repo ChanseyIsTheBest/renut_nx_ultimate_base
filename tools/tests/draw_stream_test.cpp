@@ -319,6 +319,60 @@ void OutOfTurn(uint32_t seed0) {
   Check(none > 100 && seed > 2000, "out of turn: the ring fills up then, and gives no place");
 }
 
+// pgr4-nx, host slice 2 (2026-12-30): records read by a Reading, some at a time, leave the ring as Done does with each: two rings with the same records;
+// what the writer looks at is the same after every record, the reader's own words after every Reading; rows' ends, and records out of their turn, too.
+template <typename DrawStream>
+void ReadingMatches(uint32_t seed0) {
+  auto a = std::make_unique<DrawStream>(), b = std::make_unique<DrawStream>();
+  std::mt19937 rng(seed0);
+  a->Make(DrawStream::kLeast);
+  b->Make(DrawStream::kLeast);
+  a->Use(true);
+  b->Use(true);
+  uint32_t number = 0;
+  std::deque<std::pair<uint32_t, uint64_t>> waiting;
+  bool same = true;
+  uint64_t told = 0, read = 0, out = 0;
+  for (int step = 0; step < 60000; ++step) {
+    for (uint32_t w = rng() % 20; w; --w) {
+      const uint32_t bytes = rng() % 200 == 0 ? uint32_t(DrawStream::kMost) : 1 + rng() % 1500;
+      uint8_t *const at = a->Begin(), *const bt = b->Begin();
+      same = same && !at == !bt;
+      if (!at || !bt)
+        break;
+      const uint64_t end = a->EndOf(bytes);
+      same = same && end == b->EndOf(bytes);
+      a->Commit(end);
+      b->Commit(end);
+      waiting.emplace_back(++number, end);
+    }
+    if (!waiting.empty()) {
+      typename DrawStream::Reading reading(*b);
+      for (uint32_t r = 1 + rng() % 16; r && !waiting.empty(); --r) {
+        if (rng() % 500 == 0 && waiting.size() > 1) {  // (one out of its turn: neither takes it)
+          a->Done(waiting[1].first, waiting[1].second);
+          reading.Done(waiting[1].first, waiting[1].second);
+          ++out;
+        }
+        const uint64_t before = a->done_.load();
+        a->Done(waiting.front().first, waiting.front().second);
+        reading.Done(waiting.front().first, waiting.front().second);
+        waiting.pop_front();
+        same = same && a->done_.load() == b->done_.load();
+        told += a->done_.load() != before;
+        ++read;
+      }
+    }
+    if (rng() % 5 == 0) {
+      a->RowDone();
+      b->RowDone();
+    }
+    same = same && a->done_.load() == b->done_.load() && a->read_ == b->read_ && a->read_end_ == b->read_end_ && a->row_end_ == b->row_end_;
+  }
+  Check(same, "a Reading: the same words as Done's");
+  Check(read > 300000 && told > 5000 && out > 300, "a Reading: enough of them");
+}
+
 // Port 1873: a row's first look in one piece is MoreRoom's: two rings with the same records, one that looks as the program does, one by MoreRoom alone:
 // the same words in both after every step, whatever was unread, on or off, with a lap or none.
 template <typename DrawStream>
@@ -558,6 +612,7 @@ int main() {
     MoreMatches<DrawStream>(i);
     MoreMatches<ImageStream>(i);
     MoreMatches<renut::gpu::DrawStreamOf<1024, 0>>(i);  // (the resolves' ring)
+    ReadingMatches<DrawStream>(i);
   }
   Windows();
   Laps<DrawStream>(0, 0, true, 48 * 1024, 200 * 1024);

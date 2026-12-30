@@ -369,18 +369,26 @@ Do this once the game plays on the PC, and for a Switch port before the PGO trai
 hour, nearly all of it the machine's.
 
 **1. Start from nothing.** The base's rules are addresses in Beautiful Katamari's code. Delete
-`app/src/cpu/hot/prefetch_ahead.txt` and `app/src/cpu/hot/silent_stores.txt`. A game without them gets no rules and no harm.
+`app/src/cpu/hot/prefetch_ahead.txt` and `app/src/cpu/hot/silent_stores.txt`. A game without them gets no rules and no harm. After each run of post_codegen.py look for `prefetch_ahead: no plain load ... at` in its log: a rule named there is in no program. A store, a dcbz or a constant of the image at that address is in order; a load is not (port 2137).
 
 **2. Keep two copies of the generated code:**
 
 - `RAW`: `app/generated` as `rexglue codegen --ignore-stamp` wrote it, before `tools/post_codegen.py`.
 - `GEN`: `app/generated` after `tools/post_codegen.py`, the one the next step builds. A recording names lines of exactly these files,
   so it is worthless without them. Both tools below stop with "not the generated code the ... was built from" when they get another tree.
+  A port whose own code lies in `generated/default` may give either folder (port 2209: the tools take `default` by themselves).
 
 **3. Build the recorder:** a PC build ([building.md](building.md)) in a folder of its own, with `-DRENUT_MISS_CENSUS=ON`.
+Look at the build's log: "353 written, 6 unchanged" means that the build made the code again. A new build folder compiles its own rexglue, whose
+version may differ from the one you generated with, and then the build writes `RAW` over `GEN` (or runs every step of post_codegen.py again, half
+an hour). The recording must belong to `GEN`: keep a copy of the finished tree outside `app/generated`, and for this build alone let a small
+script stand in for tools/post_codegen.py that copies the finished files back (only those that differ) and stops when files are missing. A
+stand-in that does nothing leaves `RAW` there, and the hot files do not compile (`REX_CARD_RUN_DECL_G` undeclared). Put the real
+post_codegen.py back behind it (rr6-nx and sasrt-nx, December 2026).
 
 **4. Record.** Run it with `--banjo_cpu_enhancements=false` (the optimised copies are not recorded) and go to a busy place, the ones this port measures.
-It runs at a few frames a second. Then, in the program's folder:
+With `RENUT_MISS_REST=1` in the environment (port 2123) the game loads and plays at nearly its usual speed until a recording is asked for, and rests again behind
+it; without it, it runs at a few frames a second from the start, and a loading screen may never end. Then, in the program's folder:
 
 ```
 touch logs/miss_trace.go
@@ -408,7 +416,11 @@ python tools/silent_stores.py --make logs/miss_silent.txt --gen GEN --raw RAW --
 python tools/prefetch_tune.py logs/miss_trace_1.bin logs/miss_trace_2.bin logs/miss_trace_3.bin --sites logs/miss_trace_sites.txt --gen GEN --raw RAW --replay miss_replay.exe --silent app/src/cpu/hot/silent_stores.txt --out app/src/cpu/hot/prefetch_ahead.txt
 ```
 
-A quarter of an hour to an hour on 16 threads. It prints each rule as it takes it, and keeps the rules so far in the --out file's name
+A quarter of an hour to an hour on 16 threads. The time goes with what is replayed: a set of rules is tried on every recording but the last, so nine
+recordings take three times as long as three, and a game with many waiting threads longer again (Sonic Transformed, nine recordings: some 15 times
+Ridge Racer 6's work a set, hours instead of half an hour). Search on two or three that differ the most, `--rounds 2` (Ridge Racer 6: 3.12, 4.03 and
+4.21 % behind the first, second and third round), and judge on the others with `--rounds 0 --start RULES`. On a machine that others use too, start it
+at the lowest priority (`start /low /b python ...`): with all its threads at the normal one, an emulator beside it stands still. It prints each rule as it takes it, and keeps the rules so far in the --out file's name
 with `.part` behind it: give that to `--start` if the search was stopped. At the end it prints what the rules are worth on the test
 recording, thread by thread. (Each recording's last 40 % runs once before it is counted, `--warm`: a recording has some four frames, and a trail knows
 nothing in its first.)
@@ -430,7 +442,7 @@ python tools/trail_tune.py logs/miss_trace_1.bin logs/miss_trace_2.bin logs/miss
 Then time it: one build, `memory_trail` on and off, `tools/console_scenes.py`. `--start FILE` (with `--fans`) goes on from a rules file as it stands.
 
 **A game in a hurry** needs no recording at all: build the recorder (step 3), play to a busy place, wait a minute, and take the loads from the list it
-writes while it runs. In the model that is within 2 % of the long way, and the trail alone is worth as much as the search of step 7:
+writes while it runs (at rest from the start: `touch logs/miss_start.go` at the busy place, `touch logs/miss_rest.go` a minute later, so the list has that place alone). In the model that is within 2 % of the long way, and the trail alone is worth as much as the search of step 7:
 
 ```
 python tools/trail_tune.py --census logs/miss_census.txt --gen GEN --raw RAW --out app/src/cpu/hot/prefetch_ahead.txt
@@ -550,6 +562,10 @@ and -2 to -2.6 % in the levels, the drawing thread the same. At 1963 MHz they ar
 
 ## Checking on the console
 
+**Rules on and off in one run:** a build with `-DRENUT_PREFETCH_AB=ON`, the rules in groups in app/src/cpu/hot/prefetch_ab.txt, and `banjo_renut_ab_targets = "630"` (group g is target 629 + g); the trail's asks on
+trial are 688, the run-ahead helper's 660. Look at the main thread's ms, and with a standing camera use `python tools/renut_ab_pairs.py LOG --fit --from S`. Before port 2146 the targets 630 to 636 also switched a graphics
+key each: numbers taken with them have both in them.
+
 1. The log's first frame says `[prefetch] a look-ahead's read where nothing is: 0, and the program goes on (as it should)`. If it says
    anything else, build with `-DRENUT_PREFETCH_AHEAD=OFF` and report it.
 2. Measure with and without: the same scene, the same clocks, **each thread's CPU time**, not the frame rate (a game at its cap
@@ -563,6 +579,18 @@ and -2 to -2.6 % in the levels, the drawing thread the same. At 1963 MHz they ar
    that finds none free waits for one. Katamari's main thread (2026-12-15, 145,000 samples at normal clocks): 6.9 % at prefetches, 3.7 % more
    at loads made only to find the next one; three loops have most of it. A place to look at, not a gain to have: the list that took these
    prefetches away was 11.7 % slower ("Fans", above).
+6. **A thread that waits by spinning hides every gain** (rr6-nx, 2026-12-30): what the rules save it spins longer, so its CPU time and that of all threads stay the same.
+   Ridge Racer 6's main thread spins 8 to 12 ms of each frame for the hand-over to its drawing thread. The sign: it is as busy in a menu as in the game. Measure the time in that loop in a
+   build of its own and compare the thread's time without it.
+7. **A clock of your own on the Switch reads `cntpct_el0`** (libnx armGetSystemTick), never `cntvct_el0`: Horizon ends the program at the first read. Give a measuring build its minute in the emulator first,
+   but do not count on that for this fault: look for the name in the code.
+8. A 10 s line with a loading screen or a change of scene in it is worth nothing in an A/B inside one run: go through the lines one by one, not only their mean.
+
+What other games got on the Switch, each measured by its own port (30 December 2026): Ridge Racer 6, 14 cars, 90 rules: 0.09 ms of the main thread's 3.70 ms of work a frame, the trail not worth its helper (left out).
+Sonic Unleashed (its own renderer, this trail), standing in the hub: 1.2 ms of the game thread's 21.7 with the helper at 9 % of a core, 2.2 ms at some 15 % (the model had promised a third of the thread).
+The same port later that morning, in the same place (medians of its reports of the game thread's time a frame): 21.17 ms without the predictor (56 reports), 19.56 with it at a limit of 20 % of a core (34),
+21.34 with the helper following and asking for nothing (34). The helper took 14.5 % of a core and never met that limit; the GPU took 16.1 ms in all three. So writing the trail costs that thread 0.1 to 0.2 ms,
+and the rules give 1.6 to 1.8. At a limit of 9 % the helper was over it all the time and gave 1.07 ms. **This base's limit stays 9 %**: its owner allowed the 20 % for that port only.
 
 The model is fitted to the clocks above. A trip to the memory is a time, not a number of cycles, so at other clocks give the search
 the cycles it takes there, `--model "--memory N"`. At the console's **normal clocks** (CPU 1020, memory 1600 MHz, handheld) that is about **200**

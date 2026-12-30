@@ -45,7 +45,10 @@ void setBanjoFlags(unsigned flags);
 // undone); 16384 every alternative of a pixel shader is made, also one that can only repeat another (port 1941 undone), 32768
 // every pass over the GLSL in every round (port 1942 undone): the same DKSH, so these two are no part of a cache's name.
 // Ports 2009 to 2011 (nv50_ir_peephole_lights.inl): 65536 patch 38 undone, 131072 patch 39, 524288 patch 40, 262144 and 1048576 patch 41
-// (the pairs, the exports); 2097152 patch 42 made, 4194304 patch 43 made, 8388608 a pixel shader's fetches in it too. 0 by default.
+// (the pairs, the exports); 2097152 patch 42 made, 4194304 patch 43 made, 8388608 a pixel shader's fetches in it too.
+// Port 2187, on unless the bit is set: 16777216 patch 44 (nv50_ir_peephole_order.inl): a pixel shader's instructions in the order that needs fewer registers; 33554432 patch
+// 45: the six barriers given out by what the waits cost; 67108864 and 134217728 patch 46: texture reads at the same coordinates share their registers,
+// and a read's second group is not filled up; 268435456 what nobody in its block waits for on barrier 5. 0 by default.
 void setBanjoFlags2(unsigned flags);
 
 }  // namespace uam

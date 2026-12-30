@@ -52,7 +52,42 @@ static void Play(CodeOrder &o, const Frame &frame, Count &n, bool count) {
     n.told += count && told && at;
     Check(behind < 16, "the next one's number");
     then = behind;
-    Check(o.write < CodeOrder::kFront + CodeOrder::kCalls && o.read >= CodeOrder::kFront && o.read + CodeOrder::kAhead < sizeof(o.list[0]),
+    Check(o.write < CodeOrder::kFront + (o.fold ? CodeOrder::kCalls : CodeOrder::kCallsBefore) && o.read >= CodeOrder::kFront && o.read + CodeOrder::kAhead < sizeof(o.list[0]),
+          "a place past its list");
+  }
+  o.Frame();
+}
+
+// pgr4-nx, host slice 5 (2026-12-30, renut_code_ahead_fold, A/B 4900): a frame whose main pass is drawn in tiles sets the predication (5) at
+// every draw. As CodeStep has it: such a call right after another is not noted. How many steps of the frame find their place, and are the
+// passes behind the row asked for?
+struct Tiled {
+  size_t steps = 0, kept = 0, behind = 0, behind_asked = 0, folded = 0;
+};
+static void PlayTiled(CodeOrder &o, const Frame &frame, size_t row_end, Tiled &n, bool count) {
+  uint32_t asked = 0;  // the sites asked for (or run) since the row's end, a bit each
+  for (size_t at = 0; at < frame.size(); ++at) {
+    const uint32_t site = frame[at];
+    if (at == row_end)
+      asked = 0;
+    if (count && at > row_end) {  // (the one that ends the row could not know)
+      ++n.behind;
+      n.behind_asked += asked >> site & 1;
+    }
+    asked |= 1u << site;
+    if (site == 5 && o.Again(site)) {
+      n.folded += count;
+      continue;
+    }
+    const uint32_t before = o.read;
+    o.Step(site, [&](uint32_t next) {
+      Check(next > 0 && next < 16, "a site asked for that is none");
+      asked |= 1u << next;
+    });
+    n.steps += count;
+    n.kept += count && o.read != before;
+    Check(o.write < CodeOrder::kFront + (o.fold ? CodeOrder::kCalls : CodeOrder::kCallsBefore) && o.read >= CodeOrder::kFront &&
+              o.read + CodeOrder::kAhead < sizeof(o.list[0]),
           "a place past its list");
   }
   o.Frame();
@@ -111,11 +146,31 @@ int main() {
     Check(change > 0 || n.in_time + n.first == n.cold, "frames that repeat: all in time but the first call");
     Check(change > 0.1 || n.in_time > n.cold * 70 / 100, "frames that change a little: seven of ten in time");
   }
+  // host slice 5: tiled frames, the row of another length each frame (what is drawn changes)
+  for (const bool fold : {false, true}) {
+    static CodeOrder o;
+    o = {};
+    o.fold = fold;
+    Tiled n;
+    for (int f = 0; f < 400; ++f) {
+      Frame frame = {1, 4, 2, 4, 6, 7, 1, 4, 4, 6, 7, 1, 2, 4, 6};
+      frame.insert(frame.end(), 500 + r() % 200, 5);
+      const size_t row_end = frame.size();
+      for (const uint32_t site : {7, 7, 1, 4, 2, 6, 7, 1, 4, 8, 7, 3, 9})
+        frame.push_back(site);
+      PlayTiled(o, frame, row_end, n, f > 0);
+    }
+    std::printf("code_ahead_test: a tiled frame, rows %s: %zu steps, %zu find their place, %zu folded; of %zu calls behind the row %zu asked for\n",
+                fold ? "as one call" : "as they come", n.steps, n.kept, n.folded, n.behind, n.behind_asked);
+    Check(!fold || (n.kept == n.steps && n.behind_asked == n.behind), "a tiled frame keeps its place, and what follows is asked for");
+    Check(fold || (n.folded == 0 && n.kept < n.steps / 2), "the off half is as it was");
+  }
   // anything at all: more calls than a list holds, frames without any
   static CodeOrder o;
   Count n;
   for (int f = 0; f < 3000; ++f) {
-    Frame frame(r() % 3 ? r() % 40 : r() % 700);
+    Frame frame(r() % 3 ? r() % 40 : r() % 2500);
+    o.fold = f / 100 % 3 != 0;  // (the A/B's halves change it between frames)
     for (uint32_t &s : frame)
       s = 1 + r() % 9;
     Play(o, frame, n, false);

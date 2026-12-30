@@ -80,8 +80,11 @@ struct Clk {
 };
 using TimePoint = Clk::time_point;
 namespace fmt {  // the few forms the lines use: {:.Nf}
+template <class T> double Number(T v) {  // (pgr4-nx: a port's line may have a name in it)
+  if constexpr (std::is_constructible_v<double, T>) return double(v); else return 0.0;
+}
 template <class... A> std::string format(const char *f, A... a) {
-  double v[] = {double(a)..., 0.0}; int n = 0; std::string out;
+  double v[] = {Number(a)..., 0.0}; int n = 0; std::string out;
   for (; *f; ++f) {
     if (*f == '{') { char b[64]; std::snprintf(b, sizeof b, "%.*f", f[3] - '0', v[n++]); out += b; while (*f != '}') ++f; } else out += *f;
   }

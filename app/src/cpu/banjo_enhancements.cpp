@@ -264,6 +264,11 @@ REXCVAR_DEFINE_BOOL(switch_overlay_sliding_fps, true, "Banjo/Enhancements",
                     "second, renewed at each pass of the profiler's thread, the same in both its rows. false: once a second, and an "
                     "average of ten single present intervals, which jumps when presents come in bursts")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 2180 (naughty-bear-nx 4680d612): read by name by switch_perf.cpp (rex/ui/overlay_frames.h).
+REXCVAR_DEFINE_BOOL(switch_overlay_shown_frames, true, "Banjo/Enhancements",
+                    "Switch: with frame generation on, the FPS a console overlay (Status Monitor) shows are the frames put on the display, as the "
+                    "game's own counter says; without it nothing changes. false: the game's frames alone, half of them")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Port 1249 (nfsmw-nx, StevensND): read by name by switch_perf.cpp's StreamCoreStep.
 REXCVAR_DEFINE_INT32(switch_stream_free_core3, 1, "Banjo/Enhancements",
                      "Switch: a heavy game thread on the fourth core runs on the other three while a capture tool is attached to the "

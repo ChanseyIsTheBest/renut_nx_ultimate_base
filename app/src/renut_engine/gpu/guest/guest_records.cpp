@@ -49,6 +49,13 @@ REXCVAR_DEFINE_INT32(renut_early_physical_mb, 0, "Renut",
     .range(0, 64)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// pgr3-nx perf slice 2 (2026-12-29): OursFast, below.
+REXCVAR_DEFINE_BOOL(renut_records_outside_plain, true, "Renut",
+                    "Renut's records: the look whether one of the game's own resources is the renderer's (every bind and unbind of a setter, "
+                    "several a draw) reads the count of the marks outside the table without an order, which waited for the reference count's "
+                    "release store just before. The same answers. In-run A/B 3202. false: an acquire load, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace renut::gpu::records {
 
 namespace {
@@ -88,8 +95,15 @@ std::mutex g_pages_mutex;  // making a page
 // (else a base no resource's address fits), and why an address the table has no entry for goes to the locked path: the marks
 // the table could not hold, and one more until Init has found the switch on. With it off (or before Init) every address goes
 // to the locked path, as before (before Init the containers held what the table would have said: nothing).
-std::atomic<u32> g_fast_base{kNoTableBase};
-std::atomic<u32> g_outside{1};
+// pgr3-nx perf slice 2 (2026-12-29): both on one line with OursFast's switch (OursFast, below).
+struct alignas(64) FastWords {
+  std::atomic<u32> base{kNoTableBase};
+  std::atomic<u32> outside{1};
+  std::atomic<bool> outside_plain{false};  // renut_records_outside_plain, this frame's (SetOursFastPlain)
+};
+constinit FastWords g_fast_words;
+std::atomic<u32> &g_fast_base = g_fast_words.base;
+std::atomic<u32> &g_outside = g_fast_words.outside;
 
 // The first mark in a 64 KiB of the heap.
 [[gnu::noinline, gnu::cold]] std::atomic<u8> *MakePage(std::atomic<std::atomic<u8> *> &slot) {
@@ -250,6 +264,14 @@ bool HeapBlock(u32 *base_va, u32 *bytes, void **host) {  // port 1640
   return true;
 }
 
+HeapUse HeapUsage() {  // port 2182
+  std::lock_guard lock(g_heap_mutex);
+  if (!g_heap)
+    return {};
+  const O1HeapDiagnostics now = o1heapGetDiagnostics(g_heap);
+  return {now.capacity, now.allocated, now.peak_allocated};
+}
+
 void *AllocRaw(size_t size) {
   std::lock_guard lock(g_heap_mutex);
   if (!g_heap) {
@@ -364,9 +386,25 @@ int OwnedFast(u32 guest_va) {
   return fast < 0 ? -1 : (fast & kOwnedBit) != 0;
 }
 
+// pgr3-nx perf slice 2 (2026-12-29; renut_records_outside_plain, in-run A/B 3202): OursFast is resource.cpp Rr6IsRenutObject's look at every bind and
+// unbind of a setter, several a draw (0.23 ms a frame of the Main XThread in the eight-car race without a render thread). For an address outside the
+// table (each of the game's own textures and buffers) it read the count of the marks outside the table with an acquire load, which waits until the
+// reference count's release store of the bind or unbind just before is through (5 of its 19 samples stood there, 3 more at the jump before it). The
+// count is read without an order now: 0 answers "not ours" by itself, and anything else sends the caller to the locked containers, whose lock orders
+// what they read. The table's own two loads keep theirs (a record's mark tells its caller to use the record). The same answers.
 int OursFast(u32 guest_va) {
-  const int fast = Fast(guest_va);
-  return fast < 0 ? -1 : fast != 0;
+  const u32 granule = TableGranule(guest_va, g_fast_words.base.load(std::memory_order_relaxed));
+  if (granule < kTableGranules) [[likely]] {
+    if (const std::atomic<u8> *page = g_pages[TablePage(granule)].load(std::memory_order_acquire)) [[likely]]
+      return page[TableEntry(granule)].load(std::memory_order_acquire) != 0;
+  }
+  const u32 outside = g_fast_words.outside_plain.load(std::memory_order_relaxed) ? g_fast_words.outside.load(std::memory_order_relaxed)
+                                                                                  : g_fast_words.outside.load(std::memory_order_acquire);
+  return outside ? -1 : 0;
+}
+void SetOursFastPlain(int ab) {
+  static const bool key = REXCVAR_GET(renut_records_outside_plain);
+  g_fast_words.outside_plain.store(key && ab != 3202, std::memory_order_relaxed);
 }
 
 } // namespace renut::gpu::records

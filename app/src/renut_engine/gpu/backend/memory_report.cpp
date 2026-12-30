@@ -27,6 +27,7 @@ extern "C" char *fake_heap_start, *fake_heap_end;  // libnx: the malloc heap's b
 // banjo-nx (2026-11-01): the guest memory core (sdk guest_memory_switch.cpp): the backing committed from the heap.
 extern "C" size_t RexGmCommittedBytes(void);
 extern "C" size_t RexGmChunkCount(void);
+extern "C" __attribute__((weak)) int RexSbrkTraceDrain(char *out, size_t cap, uint64_t *dropped);  // port 2104 (app/src/blur_small_alloc.cpp)
 #endif
 
 #include <rex/cvar.h>
@@ -35,6 +36,7 @@ extern "C" size_t RexGmChunkCount(void);
 #include "renut_engine/gpu/backend/backend.h"
 #include "renut_engine/gpu/backend/heap_snapshot.h"  // port 1166
 #include "renut_engine/gpu/guest/command_buffers.h"
+#include "renut_engine/gpu/guest/guest_records.h"  // port 2182
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/render/pipeline.h"
@@ -237,6 +239,16 @@ static void ReportMemoryNow() {
                 Mb(taken), Mb(heap), Mb(room), every > 0 ? fmt::format("every {} reports", every) : std::string("off"));
     }
   }
+#if defined(__SWITCH__)
+  // Port 2104 (sasrt-nx, sasrt_diag_sbrk_trace): how the heap grew since the last report, each time with its callers.
+  if (RexSbrkTraceDrain) {
+    static char text[64 * 1024];
+    uint64_t dropped = 0;
+    const int n = RexSbrkTraceDrain(text, sizeof(text), &dropped);
+    if (n > 0 || dropped)
+      RGPU_INFO("[sbrk] {} growths of the heap since the last report ({} not kept):\n{}", n, dropped, text);
+  }
+#endif
   {  // port 1166: the first at the second report, once the game has loaded
     static uint32_t reports = 0;
     const int every = REXCVAR_GET(renut_heap_snapshot_every);
@@ -292,6 +304,19 @@ static void ReportMemoryNow() {
     RGPU_INFO("Memory: guest: {:.0f} MB committed in {} chunks; decommits asked for {:.0f} MB and freed {:.0f} MB (a "
               "chunk goes only when a decommit covers all of it)", Mb(committed), chunks, Mb(asked), Mb(freed));
 #endif
+  }
+  // Port 2182 (naughty-bear-nx 354c2b42: a level of its ran out of the console's 512 MB, 64 of them set aside for Renut's records, which
+  // need 0.2 there): how near the game is to their end, and what the records need of them (renut_record_heap_mb). A free page is one no
+  // allocation has; the largest piece can be far smaller.
+  if (auto *const memory = REX_KERNEL_MEMORY()) {
+    if (const auto *const physical = memory->GetPhysicalHeap()) {
+      const records::HeapUse use = records::HeapUsage();
+      const uint64_t page = physical->page_size();
+      RGPU_INFO("Memory: the game's physical memory: {:.1f} MB free of {:.0f} MB; Renut's records in it {:.1f} MB, at most {:.1f} so far, of "
+                "{:.0f} MB (renut_record_heap_mb)",
+                Mb(physical->unreserved_page_count() * page), Mb(physical->total_page_count() * page), Mb(use.used), Mb(use.peak),
+                Mb(use.capacity));
+    }
   }
   RGPU_INFO("Memory: GPU: {} render targets {:.0f} MB (x{:.3g} scale), {} textures {:.0f} MB (of "
             "which {} resolve targets {:.0f} MB), memexport {:.0f} MB",

@@ -1320,7 +1320,12 @@ GameMenuDialog::GameMenuDialog(rex::ui::ImGuiDrawer* drawer, std::filesystem::pa
                           });
 }
 
+// pgr4-nx (2026-12-11, blacklight_reswitch's): the menu open, for frame generation's pause
+// (renut_engine/gpu/backend/lsfg_present.cpp); the overlay always has a frame of its own, so its draws cannot tell.
+std::atomic<bool> g_renut_game_menu_open{false};
+
 GameMenuDialog::~GameMenuDialog() {
+  g_renut_game_menu_open.store(false, std::memory_order_relaxed);  // port 2182: a game waiting for it (renut_menu_pauses_game) goes on, and ends
   rex::ui::UnregisterBind("bind_game_menu");
   rex::ui::UnregisterBind("bind_game_menu_row");  // port 1124 (nothing where it is not registered)
   if (state_ != State::kClosed)
@@ -1333,10 +1338,6 @@ void GameMenuDialog::Toggle() {
   else if (state_ == State::kOpening || state_ == State::kOpen)
     BeginClose();
 }
-
-// pgr4-nx (2026-12-11, blacklight_reswitch's): the menu open, for frame generation's pause
-// (renut_engine/gpu/backend/lsfg_present.cpp); the overlay always has a frame of its own, so its draws cannot tell.
-std::atomic<bool> g_renut_game_menu_open{false};
 
 void GameMenuDialog::Open() {
   // The menu's language: the game's (the language key's choice, "System" the console's), as the game shows it: its own

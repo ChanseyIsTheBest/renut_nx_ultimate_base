@@ -3799,6 +3799,15 @@ REXCVAR_DEFINE_BOOL(renut_host_round3, true, "Renut",
                     "in-run A/B 735-749): grouped setter writes, switches from lines a draw reads anyway, the kernel "
                     "fast paths' table. Off: as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_quick_setters_more, true, "Renut",
+                    "Host slice 5: SetVertexShaderConstantB and SetPixelShaderConstantB, the render states 77, 81 and 84 and the "
+                    "sampler states 10, 11 and 15 of the drawing device done whole in their hooks, as the states set most are. The "
+                    "same words, the same marks. In-run A/B 4901")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_surface_desc_short, true, "Renut",
+                    "Host slice 5: Get2DSurfaceDesc works out a level's width and height alone, not its alignment, pitch and size, "
+                    "which it does not tell. The same words. In-run A/B 4903")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(renut_host_round4, true, "Renut",
                     "Renut's renderer: the draw thread's fourth round of host-code changes, the ones kept after the hub "
                     "split (753, 758; each its in-run A/B): a Begin*Vertices draw's index storage asked for before its "
@@ -3929,9 +3938,15 @@ bool BeginsUsual() {
     static std::atomic<int8_t> ahead_slot{0};  // port 1591
     const bool ahead = ::rex::LatchedFlag(ahead_slot, [] { return bool(REXCVAR_GET(renut_draw_lookups_ahead)); });
     r.next_ahead = ahead && ab != 646;
+    static std::atomic<int8_t> more_slot{0};  // host slice 5
+    const bool more = ::rex::LatchedFlag(more_slot, [] { return bool(REXCVAR_GET(renut_quick_setters_more)); });
+    static std::atomic<int8_t> desc_slot{0};
+    const bool desc = ::rex::LatchedFlag(desc_slot, [] { return bool(REXCVAR_GET(renut_surface_desc_short)); });
     native::g_setter_hot.round4 = uint8_t((r4 && !::banjo::renut_gpu::H30AbOff(ab, 758) ? native::kRound4ListLines : 0) |
                                           (ahead && ab != 646 ? native::kRound4AskDraw : 0) | (ahead && ab != 647 ? native::kRound4AskBinding : 0) |
                                           (render_thread::DirectOn() && ab != 1260 && DirectAskAheadOn() ? native::kRound4AskRecords : 0) |
+                                          (more && ab != 4901 ? native::kRound4QuickMore : 0) |  // host slice 5
+                                          (desc && ab != 4903 ? native::kRound4ShortDesc : 0) |
                                           (ab != 1271 ? native::kRound4AskStream : 0) | (ab != 1272 ? native::kRound4AskGroups : 0));  // port 1841
   }
   render_thread::RefreshPushHot();  // pgr4-nx (2026-12-11, A/B 611): the push's line, at the same time
@@ -4275,6 +4290,36 @@ constexpr bool TouchBitsInRows() {
          (!kShortTouchBit || (kReadTouchBits & ~kShortTouchBit) < kShortTouchBit);
 }
 static_assert(TouchBitsInRows(), "a marked delta's header and copies count on it (MarkedDelta)");
+// pgr4-nx, host slice 2, 2026-12-30 (PutRecord): for each touch bit's chunk the fields of each of its words, and kWordRead for every word there is: a
+// line a chunk, which a compare of the chunk's sixteen words masks as it is. So neither the words' mask is put together, nor is the chunk's entry looked
+// up behind it, nor asked whether it has one field or several (kChunkFieldOneTable, kChunkFieldMixedTable): the same fields.
+constexpr u32 kWordRead = 1u << 31;
+struct ChunkWordFieldsTable {
+  u32 of[64][16] = {};
+};
+constexpr ChunkWordFieldsTable MakeChunkWordFieldsTable() {
+  ChunkWordFieldsTable t{};
+  for (u32 b = 0; b < 64; ++b)
+    if ((kReadTouchBits >> b) & 1)
+      for (u32 w = 0; w < DeltaChunkSize(kTouchBit.chunk[b]) / 4; ++w)
+        t.of[b][w] = FieldOfOffset(kTouchBit.at[b] + 4 * w) | kWordRead;
+  return t;
+}
+alignas(64) constexpr ChunkWordFieldsTable kChunkWordFields = MakeChunkWordFieldsTable();
+constexpr bool ChunkWordFieldsRight() {  // (word by word: the fields of several words are those of each together, here and there)
+  for (u32 b = 0; b < 64; ++b)
+    for (u32 w = 0; ((kReadTouchBits >> b) & 1) && w < DeltaChunkSize(kTouchBit.chunk[b]) / 4; ++w) {
+      const ChunkFieldParts &p = kChunkFieldTable.c[kTouchBit.chunk[b]];
+      u32 fields = 0;
+      for (u32 k = 0; k < p.n; ++k)
+        if ((p.mask[k] >> w) & 1)
+          fields |= p.field[k];
+      if (kChunkWordFields.of[b][w] != (fields | kWordRead) || (fields & kWordRead))
+        return false;
+    }
+  return true;
+}
+static_assert(ChunkWordFieldsRight(), "a chunk's fields by its words are those of kChunkFieldTable");
 
 // Port 594 (Theft4-NX U45, ffaa3ac, its t4_marked_tail_compare; made general): the device chunks a port's game changes
 // with no setter mark or dirty tag, compared at every marked delta. Theft4's GTA IV writes its viewport chunk (0x3140)
@@ -4363,6 +4408,27 @@ std::atomic<int8_t> g_own_declaration_latch{0};
   NoteOwnDeclarationSeen();
   return kOwnDeclarationBits;
 }
+// pgr4-nx, host slice 2, 2026-12-30: the chunks of KeepAlwaysBits are there because the game may change them with no mark, which it hardly ever does.
+// With a render thread each draw compares them with the shadow and leaves them out while they are the same. A held draw's record (port 1815) has
+// what is named as it is, so there each of them was 64 bytes written at every call, read back, compared and put into the renderer's copy when the
+// draw was made, for nothing (PGR4: +0x2F80 at each of 3,700 draws a frame, a ninth of the records' bytes; a game that calls SetFVF: up to seven
+// chunks a draw). Now they are compared at the call here too: see AlwaysHere.
+REXCVAR_DEFINE_BOOL(renut_direct_always_here, true, "Renut",
+                    "With renut_direct_held_marks: the device chunks that every draw looks at though no call of the game marked them "
+                    "(ssasr_renut_host50_always_compare, the device's own vertex declaration) are compared where the draw is held and left out of its "
+                    "record while they are as the draw before had them. Exact. In-run A/B 4600. false: written into every record")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+bool AlwaysHereOn() {
+  static const bool on = REXCVAR_GET(renut_direct_always_here);
+  return on && banjo::renut_gpu::g_ab_off_plain != 4600;
+}
+// Which of 'always' AlwaysHere looks at, and that the shadow has none of them yet: at each rebase and whenever 'always' is made anew. (The short chunk
+// is named at every draw as before: no game has it among them.)
+void KeepAlwaysHere(const DeltaChain &c) {
+  native::TouchSlot &marks = native::g_touch[native::g_setter_hot.dev_slot];
+  marks.looked = c.holds && AlwaysHereOn() ? c.always & ~kShortTouchBit : 0;
+  marks.kept = 0;
+}
 // Port 1412: the chunks every usual delta compares though nothing marked them (AlwaysCompareBits, and the own
 // declaration's once it was seen), in one word of the chain's second line, and the declaration word whose sight adds
 // the latter: 1 (no guest declaration's address) when it is seen already or the key is off. Under the chain's lock: at
@@ -4372,6 +4438,7 @@ std::atomic<int8_t> g_own_declaration_latch{0};
   const bool on = OwnDeclarationOn(), seen = g_own_declaration_seen.load(std::memory_order_relaxed);
   c.always = AlwaysCompareBits() | (on && seen ? kOwnDeclarationBits : 0);
   c.own_word = on && !seen ? __builtin_bswap32(device_va + kDeviceOwnDeclarationBegin) : 1u;
+  KeepAlwaysHere(c);
 }
 [[gnu::cold, gnu::noinline]] void OwnDeclarationMet(const u8 *bytes) {
   const u32 device_va = native::g_setter_hot.dev_va;  // (a usual draw's: QueueDraw's test)
@@ -4541,6 +4608,7 @@ static_assert(~kReadTouchBits != 0);
     ++g_held_settles;
     ++g_held_settled;
   }
+  native::g_touch[native::g_setter_hot.dev_slot].kept = 0;  // (AlwaysHere: these chunks too are the renderer's copy's from here on)
   if (c.stale == kStaleWhole) {  // port 1812: nothing of it since the rebase
     std::memcpy(c.shadow, g_delta_device, d3d::kDeviceSnapshotSize);
     c.stale = c.StaleGroups() = 0;
@@ -6113,6 +6181,8 @@ std::string SnapshotDeltaReport() {
     line += fmt::format(" (renut_direct_verify: {} looks, {} differ in all)", checked, g_direct_differ.load(std::memory_order_relaxed));
   // Port 1569: and the setters (ports 1401 to 1405, 1409).
   line += fmt::format("; the setters' short way kept by {}", setters_kept);
+  line += native::g_setter_hot.recorders_plain ? "; the recording devices' setters take it too (banjo_renut_recorders_plain, A/B 4258)"
+                                               : "; the recording devices' setters take the general way";  // banjo-nx (2026-12-29)
   line += fmt::format("; the switches read whole at {} frames' ends (renut_switches_kept)", g_switches_read.exchange(0, std::memory_order_relaxed));  // port 1842
   if (setters_missing)
     line += ", missing: " + native::PlainDeviceNames(setters_missing);
@@ -6453,11 +6523,41 @@ struct Named {
   uint64_t vs, ps;          // the constant groups to look at
 };
 static_assert(sizeof(Named) == sizeof(DeltaHeader));  // (a held draw's record has it in the delta's header's place)
+// pgr4-nx, host slice 2, 2026-12-30: what a held draw's record is to have of the chunks: those that its marks name ('marked'), and of the ones that every
+// draw looks at (DeltaChain::always, KeepAlwaysHere) those that are not as the record before has left them. The shadow has the bytes of the others,
+// whatever 'stale' says of it. The renderer's copy will have the same ones when this draw is made, and there a chunk that is equal names nothing
+// (PutNamed: no change, no field, the same bytes stored), so it is left out. One that has changed, or that the shadow does not have yet (the first draw
+// behind a rebase, a mark, SettleShadow), goes into the record and into the shadow. One that the marks name goes into the record alone: 'kept' forgets it.
+[[gnu::cold, gnu::noinline]] void KeepAlwaysInShadow(const DeltaChain &c, uint64_t bits, const u8 *bytes) {
+  for (; bits; bits &= bits - 1) {
+    const u32 at = TouchBitOffset(u32(std::countr_zero(bits)));
+    std::memcpy(c.shadow + at, bytes + at, kDeltaUnitBytes);
+  }
+}
+[[gnu::always_inline]] inline uint64_t AlwaysHere(const DeltaChain &c, native::TouchSlot &marks, uint64_t marked, const u8 *bytes) {
+  const uint64_t look = marks.looked & ~marked, kept = marks.kept;
+  uint64_t named = marked | c.always, into = look & ~kept;
+  for (uint64_t bits = look & kept; bits; bits &= bits - 1) {
+    const uint64_t bit = bits & (0 - bits);
+    const u32 at = TouchBitOffset(u32(std::countr_zero(bits)));
+    if (banjo::renut_gpu::Line64Differs(bytes + at, c.shadow + at, true)) [[unlikely]]
+      into |= bit;
+    else
+      named &= ~bit;
+  }
+  marks.kept = look;
+  if (into) [[unlikely]]
+    KeepAlwaysInShadow(c, into, bytes);
+  return named;
+}
+// 'kHeld': for a record (WriteHeldMarks).
+template <bool kHeld>
 [[gnu::always_inline]] inline Named TakeNamed(DeltaChain &c, u8 *bytes) {
   auto *const device = reinterpret_cast<d3d::Device *>(bytes);
   const native::SetterHot &sh = native::g_setter_hot;
   // (MarkedDelta<true>'s masks, taken and cleared as there)
-  uint64_t touched = native::TakeMarks(native::g_touch[sh.dev_slot]) & kReadTouchBits;
+  native::TouchSlot &marks = native::g_touch[sh.dev_slot];
+  uint64_t touched = native::TakeMarks(marks) & kReadTouchBits;
   const uint64_t tagged =
       native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]), uint64_t(device->m_Pending[4]), true) & kReadTouchBits;
   u32 word;  // (at every draw, whatever is marked: the game's SetFVF writes it with no mark, port 601)
@@ -6472,6 +6572,8 @@ static_assert(sizeof(Named) == sizeof(DeltaHeader));  // (a held draw's record h
   const uint64_t always = c.always;
   if (++c.stream_draws == c.check_at) [[unlikely]]
     touched |= CheckUnmarkedStream(tagged | touched, always, bytes);
+  if constexpr (kHeld)
+    return {AlwaysHere(c, marks, tagged | touched, bytes), touched, vs, ps};  // (behind the check, which may have made 'always' anew)
   return {tagged | touched | always, touched, vs, ps};
 }
 // Where PutNamed finds them: in the device, or one behind the other in a record (HeldDelta's order, which is PutNamed's).
@@ -6556,7 +6658,7 @@ static_assert(kShortTouchBit == 0 || kReadTouchBits < kShortTouchBit * 2, "the s
 constexpr uint64_t kStaleAny = kReadTouchBits & (0 - kReadTouchBits);  // (in 'stale' with every draw: never 0 with a group stale)
 template <bool kNext>
 [[gnu::always_inline]] inline void DirectDelta(DeltaChain &c, u8 *bytes, uint64_t seq) {
-  const Changed changed = PutNamed<kNext>(TakeNamed(c, bytes), seq, FromDevice{bytes});
+  const Changed changed = PutNamed<kNext>(TakeNamed<false>(c, bytes), seq, FromDevice{bytes});
   c.stale |= changed.chunks | kStaleAny;
   c.StaleGroups() |= changed.vs | changed.ps;
 }
@@ -6750,6 +6852,163 @@ const u8 *HeldAsDelta(const Named &n, const u8 *from) {
   DrawHeldRest(draw);
   g_draw_stream.Done(draw.number, draw.end);
 }
+// ---------------------------------------------------------------------------
+// pgr4-nx, host slice 2, 2026-12-30 (renut_direct_rows_short): the plain draws of a row, one behind the other in one loop. RunHeldDraw with the list's turn
+// was 365 to 416 instructions a draw beside the draw itself (PGR4: 1.13 ms of a frame of 3,700 draws, two or three chunks and three groups each), here
+// 268 to 308. In a row most of what stands around them is done for nobody: the hint is cleared for whoever draws next, which is the next record, that sets
+// it; the reader's word of the stream, the count of draws and the switches are read and written for each; its lines of constants are asked for in two
+// loops, each with a jump that is guessed wrong. What a chunk has changed takes one look at its line of kChunkWordFields. The same values in the renderer's
+// copy, the hint and the dirty groups at each draw (PutNamed<true>'s; renut_direct_rows_verify), the same calls in the same order, and behind the last draw
+// everything is as RunHeldDraw leaves it. (direct_draw_test.py)
+// ---------------------------------------------------------------------------
+REXCVAR_DEFINE_BOOL(renut_direct_rows_short, true, "Renut",
+                    "With renut_direct_held_marks: the plain draws that lie one behind the other among the held ones are run by one loop, and what each has "
+                    "changed is found with one table line a chunk. Exact. In-run A/B 4601. false: a call and its own housekeeping each")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_direct_rows_verify, false, "Renut/Diagnostics",
+                    "With renut_direct_rows_short: each such draw's chunks and groups are put into the renderer's copy of the device both ways, and the copy, "
+                    "the changes named and the fields compared. A difference is counted and logged (renut_direct_verify's line). Off by default: a check")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// PutNamed<true> for a record: the fields it has named.
+[[gnu::always_inline]] inline u32 PutRecord(const Named &n, uint64_t seq, const u8 *at) {
+#if defined(__aarch64__) || defined(RENUT_DELTA_WRITE_NEON)
+  // (The copy's first line of either stage's groups in front of the chunks, as AskGroups does with each of them: the ones behind it are asked for by the
+  // core itself, which has several of their turns in hand at a time. None: a line of the copy nobody waits for.)
+  __builtin_prefetch(g_delta_device + kDeltaVertexF + u32(std::countl_zero(n.vs)) * kDeltaUnitBytes);
+  __builtin_prefetch(g_delta_device + kDeltaPixelF + u32(std::countl_zero(n.ps)) * kDeltaUnitBytes);
+  static_assert(kDeltaPixelF + 65 * kDeltaUnitBytes <= d3d::kDeviceSnapshotSize);
+  uint64_t changed = n.touched;
+  uint32x4_t all = vdupq_n_u32(0);
+  // The fields of the words that differ in four of them; the new ones are put in their place.
+  const auto put = [](u32 *was, uint32x4_t now, const u32 *of) {
+    const uint32x4_t same = vceqq_u32(vld1q_u32(was), now);
+    vst1q_u32(was, now);
+    return vbicq_u32(vld1q_u32(of), same);
+  };
+  for (uint64_t bits = n.named & ~kShortTouchBit; bits; bits &= bits - 1) {
+    const u32 b = u32(std::countr_zero(bits));
+    u32 *const was = reinterpret_cast<u32 *>(g_delta_device + TouchBitOffset(b));
+    const u32 *const now = reinterpret_cast<const u32 *>(at), *const of = kChunkWordFields.of[b];
+    const uint32x4_t n0 = vld1q_u32(now), n1 = vld1q_u32(now + 4), n2 = vld1q_u32(now + 8), n3 = vld1q_u32(now + 12);
+    at += kDeltaUnitBytes;
+    asm("" : "+r"(at));  // (else it is worked out again behind the loop, from a count of the bits)
+    const uint32x4_t differ = vorrq_u32(vorrq_u32(put(was, n0, of), put(was + 4, n1, of + 4)), vorrq_u32(put(was + 8, n2, of + 8), put(was + 12, n3, of + 12)));
+    all = vorrq_u32(all, differ);
+    changed |= uint64_t(vmaxvq_u32(differ) >> 31) << b;
+  }
+  if constexpr (kShortTouchBit != 0) {
+    if (n.named & kShortTouchBit) {
+      constexpr u32 b = u32(std::countr_zero(kShortTouchBit));
+      uint32x4_t differ = vdupq_n_u32(0);
+      for (u32 k = 0; k < kShortTouchBytes; k += 16)
+        differ = vorrq_u32(differ, put(reinterpret_cast<u32 *>(g_delta_device + kShortTouchAt + k), vld1q_u32(reinterpret_cast<const u32 *>(at + k)),
+                                       kChunkWordFields.of[b] + k / 4));
+      static_assert(kShortTouchBytes % 16 == 0);
+      at += kShortTouchBytes;
+      all = vorrq_u32(all, differ);
+      changed |= uint64_t(vmaxvq_u32(differ) >> 31) << b;
+    }
+  }
+  const uint64x2_t two = vreinterpretq_u64_u32(all);
+  const uint64_t either = vgetq_lane_u64(two, 0) | vgetq_lane_u64(two, 1);
+  const u32 fields = u32(either | either >> 32) & ~kWordRead;
+  FromRecord from{at};
+  g_chain_vs_dirty |= from.Groups(n.vs, kDeltaVertexF);
+  g_chain_ps_dirty |= from.Groups(n.ps, kDeltaPixelF);
+  const delta_write::ChunkBits chunk_bits = delta_write::ChunkBitsOf(changed, kTouchFirstChunk);
+  g_chain_hint.seq = g_chain_seq = seq;
+  g_chain_hint.changed[0] = chunk_bits.word[0];
+  g_chain_hint.changed[1] = chunk_bits.word[1];
+  g_chain_hint.fields = fields;
+  return fields;
+#else
+  (void)PutNamed<true>(n, seq, FromRecord{at});
+  return g_chain_hint.fields;
+#endif
+}
+[[gnu::cold, gnu::noinline]] u32 PutRecordVerify(const Named &n, uint64_t seq, const u8 *at) {  // (both ways; PutNamed's stays)
+  struct Left {
+    u8 device[d3d::kDeviceSnapshotSize];
+    ChainHint hint;
+    uint64_t seq, vs, ps;
+    void Take() { std::memcpy(device, g_delta_device, sizeof(device)), hint = g_chain_hint, seq = g_chain_seq, vs = g_chain_vs_dirty, ps = g_chain_ps_dirty; }
+    void Put() const { std::memcpy(g_delta_device, device, sizeof(device)), g_chain_hint = hint, g_chain_seq = seq, g_chain_vs_dirty = vs, g_chain_ps_dirty = ps; }
+  };
+  static Left before, mine;  // (the turn's holder's)
+  before.Take();
+  g_chain_vs_dirty = g_chain_ps_dirty = 0;
+  const u32 fields = PutRecord(n, seq, at);
+  mine.Take();
+  before.Put();
+  g_chain_vs_dirty = g_chain_ps_dirty = 0;
+  (void)PutNamed<true>(n, seq, FromRecord{at});
+  const bool same = std::memcmp(mine.device, g_delta_device, sizeof(mine.device)) == 0 && mine.seq == g_chain_seq && mine.hint.seq == g_chain_hint.seq &&
+                    mine.hint.changed[0] == g_chain_hint.changed[0] && mine.hint.changed[1] == g_chain_hint.changed[1] &&
+                    mine.hint.fields == g_chain_hint.fields && fields == g_chain_hint.fields && mine.vs == g_chain_vs_dirty && mine.ps == g_chain_ps_dirty;
+  g_direct_checked.fetch_add(1, std::memory_order_relaxed);
+  if (!same && g_direct_differ.fetch_add(1, std::memory_order_relaxed) < 16)
+    RGPU_WARN("[renut] renut_direct_rows_verify: DIFFERENCE: chunks {:016X}{:016X} and {:016X}{:016X}, fields {:05X} and {:05X}, groups {:016X} {:016X} and "
+              "{:016X} {:016X}",
+              mine.hint.changed[1], mine.hint.changed[0], g_chain_hint.changed[1], g_chain_hint.changed[0], mine.hint.fields, g_chain_hint.fields, mine.vs,
+              mine.ps, g_chain_vs_dirty, g_chain_ps_dirty);
+  g_chain_vs_dirty |= before.vs;
+  g_chain_ps_dirty |= before.ps;
+  return g_chain_hint.fields;
+}
+// direct_batch.h HeldDraws::Run's 'some': the plain draws at the start of 'list', up to the first that is none, is to be looked at whole
+// (RunHeldOther) or lies behind 'count'. How many. (The first one's lines are asked for already; each asks for the next one's, as RunHeld.)
+template <bool kVerify>
+[[gnu::hot, gnu::noinline]] uint32_t RunHeldPlains(const direct::HeldDraw *list, uint32_t count, uint32_t left) {
+  const u32 switches = g_draw_side.hand_over;
+  if (!(switches & kHandOverUsual) || list->fn != &RunHeldDraw) [[unlikely]]
+    return 0;
+  const direct::HeldDraw *next = list;
+  const direct::HeldDraw *const end = list + count, *const last = list + left;
+  {
+    decltype(g_draw_stream)::Reading reading(g_draw_stream);
+    do {
+      const StreamDraw &draw = *static_cast<const StreamDraw *>(next->arg);
+      if (next->fn != &RunHeldDraw || (draw.end & (kHashed | kHeldVerified))) [[unlikely]]
+        break;
+      if (++next < last) [[likely]] {
+        const u8 *const lines = static_cast<const u8 *>(next->arg);
+        if (next->fn == &RunHeldDraw) [[likely]]
+          for (u32 k = 0; k < 8; ++k)
+            __builtin_prefetch(lines + k * 64);
+        else
+          render_thread::AskHeldLines(*next);
+        __builtin_prefetch(next + 1);
+      }
+      if (switches & kHandOverHeldLines) [[likely]]  // (port 1872: as RunHeldDraw)
+        for (u32 k = 8; k < 14; ++k)
+          __builtin_prefetch(reinterpret_cast<const u8 *>(&draw) + k * 64);
+      const u8 *const body = reinterpret_cast<const u8 *>(&draw + 1);
+      const Named &n = *reinterpret_cast<const Named *>(body);
+      const uint64_t seq = NextChainSeq();
+      u32 fields = kFieldsAll;
+      if (seq == g_chain_seq + 1) [[likely]]
+        fields = kVerify ? PutRecordVerify(n, seq, body + sizeof(Named)) : PutRecord(n, seq, body + sizeof(Named));
+      else
+        HeldLater(n, seq, body + sizeof(Named));
+      if ((switches & kHandOverAskIndex) && draw.call.indexed)
+        AskIndexHeader(g_delta_device, fields);
+      if (draw.binding)
+        ApplyBindingLocked(draw.binding);
+      DrawStateLocked(g_delta_device, draw.call, &g_render_chain.constants);
+      reading.Done(draw.number, draw.end);
+    } while (next < end);
+  }
+  const u32 ran = u32(next - list);
+  if (ran) [[likely]] {
+    ClearChainHint();  // (behind the last: nobody looks at it before the next draw has set it)
+    CountImmediateDraws(ran);
+  }
+  return ran;
+}
+RunSomeHeld HeldRowWay() {
+  static const RunSomeHeld way = !REXCVAR_GET(renut_direct_rows_short) ? nullptr : REXCVAR_GET(renut_direct_rows_verify) ? &RunHeldPlains<true> : &RunHeldPlains<false>;
+  return banjo::renut_gpu::g_ab_off_plain != 4601 ? way : nullptr;
+}
 // Its record's place, or null, as StreamPlaceFor (no chunk is noted in the stream's older bytes).
 // 'kTurn': by whoever has the renderer's turn too.
 template <bool kTurn>
@@ -6780,7 +7039,7 @@ template <bool kTurn>
 // marks name (port 1871: the push apart).
 // tabletennis-nx (2026-12-29): its first half by itself, for a draw whose vertices come later (QueueBeginHeld): what the marks name. Its bytes.
 [[gnu::always_inline]] inline u32 WriteHeldMarks(DeltaChain &c, StreamDraw *draw, u8 *bytes) {
-  const Named n = TakeNamed(c, bytes);
+  const Named n = TakeNamed<true>(c, bytes);
   u8 *const body = reinterpret_cast<u8 *>(draw + 1);
   Named *const head = new (body) Named;  // (word by word: a copy went by the stack, and its two vectors waited for the four stores)
   head->named = n.named;
@@ -6994,6 +7253,9 @@ void QueueDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up_
   call.up_vertex_count = 0;
   call.up_indices = nullptr;
   call.up_indices_32 = false;
+  // Port 2156 (sasrt-nx's find, 2026-12-30): the call lies where another draw's lay, so a field not written here keeps that draw's value. A port with
+  // a field of its own in DrawCall (SASRT's index offset, which a recording then added to no pointer) stops here: write it above, then name it.
+  [[maybe_unused]] const auto &[a, b, c, d, e, f, g, h, i, j, k, l, m] = call;  // (every field of draw.h's DrawCall, thirteen)
 }
 // Port 1800: a plain draw with no render thread, made here before its hook returns.
 // Port 1811 (2026-12-27): one function with the draw's pass in it, looked at as QueuePlainDraw looks: once before the lock for what takes locks of
@@ -8063,9 +8325,12 @@ constexpr u32 kJoinsNot = ~0u;
                              native::TagChunks(uint64_t(device->m_Pending[2]), uint64_t(device->m_Pending[3]), uint64_t(device->m_Pending[4]), true)) &
                             kReadTouchBits) |
                            c.always;
-  if (changed & ~n.named)
-    return 0;
-  for (uint64_t m = changed; m; m &= m - 1) {
+  // (pgr4-nx, host slice 2, 2026-12-30: or the shadow has it: a chunk of 'always' that was as the draw before had it, AlwaysHere)
+  if (const uint64_t others = changed & ~n.named) {
+    if ((others & ~marks.kept) || DifferingChunks(others, bytes, c.shadow, true))
+      return 0;
+  }
+  for (uint64_t m = changed & n.named; m; m &= m - 1) {
     const uint64_t bit = m & (0 - m);
     const u32 b = u32(std::countr_zero(m));
     const u8 *const now = bytes + TouchBitOffset(b), *const then = record + held_record::ChunkAt(n.named, bit);

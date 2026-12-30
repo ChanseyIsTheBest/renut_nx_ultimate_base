@@ -1,5 +1,6 @@
 // banjo-nx (2026-10-17): see banjo_renut_tuning.h.
 #include "banjo_switch_default.h"  // banjo-nx (port 251): BANJO_SWITCH_DEFAULT
+#include "renut_engine/gpu/ab_kept.h"  // port 2136
 #include "renut_engine/gpu/backend/latched_switch.h"  // port 1446
 #include "renut_engine/gpu/backend/cold_start.h"  // port 1562
 #include "renut_engine/gpu/backend/stage_ahead.h"  // port 1564
@@ -407,14 +408,15 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_uam_wide_rows, true, "Banjo/Enhancements",
                     "storage binding starts on 256 bytes (render/draw.cpp) and a row is element n of 16 bytes. Off: the "
                     "32-bit loads, with a DKSH cache of its own (deko3d_shaders_f447.bin)");
 // dmc_devil-nx (e3cbf45e, its audited batch's uam items #37-#39; it shipped them unconditionally in uam with the cache tag
-// uam110-sw8-bnx5): each as a banjo flag of its own here, all off, so the default flags stay 1471 and deko3d_shaders.bin
-// stays what every port's cache was built with. One on changes Deko3DUamFlags and so the DKSH cache's file name
+// uam110-sw8-bnx5): each as a banjo flag of its own here, all but the first off, so the default flags stay 1471 and deko3d_shaders.bin
+// stays what every port's cache was built with (the first is on since port 2187, by the compiler's own default). Another choice changes Deko3DUamFlags and so the DKSH cache's file name
 // (deko3d_shaders_f<flags>.bin, banjo_renut_deko3d.cpp LoadCache): the console compiles into a new cache, or a port builds
 // one with tools/deko3d_variant_cache.py and UAM_BANJO_FLAGS=<the flags> in uam's environment. The port gives no timings.
-REXCVAR_DEFINE_BOOL(dmc_deko3d_uam_shared_barrier, false, "Banjo/Enhancements",
-                    "From dmc_devil-nx (uam flag 1048576): Maxwell scheduling, a variable-latency write or read with no "
+REXCVAR_DEFINE_BOOL(dmc_deko3d_uam_shared_barrier, true, "Banjo/Enhancements",
+                    "From dmc_devil-nx (on since port 2187; false: the second flags word's bit 268435456): "
+                    "Maxwell scheduling, a variable-latency write or read with no "
                     "consumer in its block on the shared scoreboard barrier 5, so 0-4 stay free inside the block. The "
-                    "same results. Another DKSH cache. false: as before")
+                    "same results. false: as before, with a DKSH cache of its own")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(dmc_deko3d_uam_prmt_latency, false, "Banjo/Enhancements",
                     "From dmc_devil-nx (uam flag 2097152), NOT checked against the hardware: PRMT scheduled with a "
@@ -1253,7 +1255,8 @@ bool DrawRound3KeepsOn_slow_() {  // port 659
 
 // banjo_renut_shared_dedupe's counts (render thread), read by the [renut] report (game thread).
 std::atomic<uint64_t> g_shared_reused{0}, g_shared_uploaded{0};
-uint64_t g_ab_draws = 0;  // sasrt-nx (2026-11-09; port 54): every draw (CountSharedConstants), for the A/B halves
+// (Port 2208, 2026-12-30, found by pgr3-nx: a line of its own. The linker laid it beside display_sync's words, which the vsync thread writes.)
+alignas(64) uint64_t g_ab_draws = 0;  // sasrt-nx (2026-11-09; port 54): every draw (CountSharedConstants), for the A/B halves
 // banjo_renut_exact_streams' counts and banjo_renut_memory_policy's evictions, for the same report.
 std::atomic<uint64_t> g_exact_checks{0}, g_exact_bytes{0}, g_exact_stale{0}, g_late_stale{0}, g_reserve_evicted{0};
 std::atomic<uint64_t> g_cache_refused{0}, g_cache_pressure_bytes{0};
@@ -1322,6 +1325,7 @@ void NotePipelineBuilt() {
 #if !defined(SSASR_NO_AB)  // ssasr-nx (2026-11-26, batch 4 #41): the header's constants then
 std::atomic<int> g_ab_off{0};
 int g_ab_off_plain = 0;  // banjo-nx (2026-11-20, batch #3): see the header
+int g_ab_off_kept = 0;   // port 2136: see the header
 #endif
 // pgr4-nx (2026-12-09, renut_draw_switch_table, A/B 544): see the header.
 REXCVAR_DEFINE_BOOL(renut_draw_switch_table, true, "Renut",
@@ -1494,6 +1498,8 @@ uint64_t FirstThreadTicks() {
 }
 
 [[gnu::cold]] const char *AbName(int target) {
+  if (kPrefetchAbBuild && target >= 630 && target <= 639)  // port 2146: nothing else in such a build
+    return "a group of the prefetch rules (app/src/cpu/hot/prefetch_ab.txt, a RENUT_PREFETCH_AB build; port 798)";
   switch (target) {
   case 1: return "banjo_renut_precise_barriers";
   // renut-ultimate (2026-12-18): the host30 groups (host30_ab.h), for a steady scene.
@@ -1507,6 +1513,18 @@ uint64_t FirstThreadTicks() {
   case 686: return "host30 split: copies on the round line (751, 752, 754, 763, 764)";
   case 687: return "host30 split: fewer stores and first looks (750, 760, 761, 762)";
   case 695: return "host30 ideas 700-719 together (the first rounds)";
+  // banjo-nx (2026-12-29): the drawing thread's geometry in the direct mode, 4250 to 4299.
+  case 4250: return "a replayed draw's whole buffers from its objects' own lines (banjo_renut_geometry_quick)";
+  case 4251: return "a draw's kept fetch copies found directly (banjo_renut_fetch_kept)";
+  case 4255: return "the short fetch section with the fetch cache's copies (banjo_renut_fetch_quick_kept)";
+  case 4253: return "a recorded op's marked chunks in one pass (banjo_renut_record_one_pass; the job threads)";
+  case 4254: return "a recorded op's texture slots by changed words (banjo_renut_record_slot_words; the job threads)";
+  case 4110: return "whether the view sees a recorded draw asked where it is recorded, not at the replay (banjo_renut_view_cull_recorded)";
+  case 4113: return "a recorded op's targets known not to be on the guest's stack by their addresses (banjo_renut_record_bare; the job threads)";
+  case 4111: return "a recorded op's objects by their place in the last recording (banjo_renut_objects_in_order; the job threads)";
+  case 4311: return "a draw's spec answers and its pipeline by their name in the order of the last frame, a state compared by its number (banjo_renut_named_answers)";
+  case 4257: return "a recorded draw's bind from its device's kept ones (banjo_renut_record_kept_bindings)";
+  case 4258: return "the setters' short way for recording devices (banjo_renut_recorders_plain)";
   case 696: return "host30 round 2's kept ideas together (724, 726, 728, 730, 732, 733)";
   case 697: return "host30 ideas 735-749 together (renut_host_round3)";
   case 698: return "host30 round 4's kept ideas together (753, 758)";
@@ -1647,6 +1665,14 @@ uint64_t FirstThreadTicks() {
   case 45: return "Phase A resource objects (banjo_renut_resource_objects)";  // banjo-nx (2026-10-27)
   case 46: return "the replay stream (banjo_renut_replay_stream: two-line ops, prefetched ahead)";  // banjo-nx (2026-10-27)
   case 47: return "the fetch cache (banjo_renut_fetch_cache: fetch data kept across frames)";  // banjo-nx (2026-10-27)
+  // Port 2129 (pgr3-nx, 2026-12-29): geometry and vertex data on the drawing thread (render/draw.cpp).
+  case 3202: return "the look whether one of the game's own resources is the renderer's, at every bind, without an ordered load (renut_records_outside_plain, port 2169)";
+  case 3300: return "a draw's fetch section the short way (renut_fetch_quick)";
+  case 3301: return "a mesh object's link says its proof reads its parts' ranges, asked for with it (renut_mesh_parts_hint)";
+  case 3302: return "a range object found asks for what its binds read later (renut_range_object_lines)";
+  // Port 2207 (pgr3-nx, 2026-12-30): the vertex fetch sections of plain draws without the render thread.
+  case 6100: return "a fetch section's lookups asked for together at its start, its words taken there once (pgr3_fetch_ahead)";
+  case 6101: return "a short fetch section's memo words compared as two vectors, its slots marked by their two lines, the byte-order question asked of the slots' words (pgr3_fetch_slot_marks)";
   case 48: return "geometry objects (banjo_renut_geometry_objects; off half: the mesh objects)";  // banjo-nx (2026-10-27)
   case 49: return "the replay stream's shader stages (banjo_renut_replay_stream_shaders)";  // banjo-nx (2026-10-27)
   case 50: return "the recording's batched object lookups and device memos (banjo_renut_record_lookups)";  // 2026-10-28
@@ -1864,6 +1890,19 @@ uint64_t FirstThreadTicks() {
   case 584: return "a ring run's next delta prefetched whole (renut_ring_run_delta_lines)";
   case 585: return "the bound state reset in place (renut_reset_bound_in_place)";
   case 588: return "the draws' and binds' commands emitted inline (renut_record_ops_inline)";
+  case 4500: return "ssasr_oob_triangles asked before the short ways, which are open then: state objects and the steady draws' first way in (renut_oob_first)";
+  case 4501: return "of 4500, the state objects alone (off half: shut as before)";
+  case 4502: return "of 4500, the steady draws' first way in alone (off half: they go through DrawAnyLocked as before)";
+  case 4600: return "renut_direct: the chunks every draw looks at are compared where it is held, not written into each record (renut_direct_always_here)";
+  case 4601: return "renut_direct: the plain draws of a held row in one loop, a chunk's changes from one table line (renut_direct_rows_short)";
+  case 4700: return "a mesh object for every part of its buffers (renut_mesh_any_part)";
+  case 4701: return "a draw of the whole draw's buffers before it takes that one's mesh object (renut_mesh_same_buffers)";
+  case 4900: return "a row of predication calls is one call of the seldom calls' order (renut_code_ahead_fold)";
+  case 4901: return "the boolean constants and six more states of the drawing device done in their hooks (renut_quick_setters_more)";
+  case 4902: return "the place in the setters' header list found again by two neighbours (renut_header_pairs, port 2168)";
+  case 4903: return "a surface's description without the layout it does not tell (renut_surface_desc_short, port 2168)";
+  case 4910: return "2,048 places for the states' objects in place of 512 (renut_state_more_places)";  // pgr4-nx, host round 2, slice 4, 2026-12-30
+  case 4810: return "a texture that goes up as its pages are found written is hashed whole beside it, not uploaded again at its next check (renut_texture_whole_at_load)";  // pgr4-nx, host round 2, slice 5, 2026-12-30
   case 589: return "the upload model's replay fields cleared only after it ran (Bound::upload_replay_set)";
   case 590: return "the zero stream bound once a command list (renut_zero_stream_once)";
   case 592: return "the render thread's captures given back to the pool 128 at a time (renut_capture_give_batch_128)";
@@ -1946,6 +1985,9 @@ uint64_t FirstThreadTicks() {
   // Host code speed round (2026-12-27), S1: the draw on the render thread (render/draw.cpp).
   case 1100: return "a draw that is the draw before's but for its geometry and constants takes a short way (renut_steady_draw, port 1600)";
   case 1101: return "FastDrawLocked made for the usual switches (port 1601)";
+  // pgr3-nx perf slice 1 (2026-12-29): 3100 to 3149.
+  case 3100: return "the frames the resolve trace and the shaders' GPU profile look at no draw in take the usual fast draws, the steady "
+                    "draws and the state objects (renut_fdl_quiet_frames; with both keys off it does nothing)";
   case 1102: return "a steady draw does not ask whether the frame is long enough to be split (port 1602)";
   case 1103: return "a changed draw keeps its viewport, shaders' answers, bools and the targets' part of its state's number (port 1603)";
   case 1104: return "a composite, the shader before it and a final copy drawn the fast way (renut_fast_composite, port 1605)";
@@ -1984,6 +2026,8 @@ uint64_t FirstThreadTicks() {
   case 1261: return "a mesh proven unwritten by two ranges of pages, its index buffer's apart (renut_mesh_two_pages, port 1832)";
   case 1350: return "the frame's own waits at a higher priority (renut_wake_priority; where that is 0, the default, this target does nothing; port 2045)";
   case 1351: return "vrsqrtefp with one Newton step, not two (RENUT_RSQRT_ONE_STEP, port 2044; needs a build with RENUT_RSQRT_AB, otherwise this target does nothing)";
+  case 1310: return "a draw wholly outside the view left out (renut_view_cull, port 2166)";
+  case 1311: return "the few draws that hide much drawn into a view's depth first (renut_pre_pass, port 2173)";
   case 1318: return "TAA of a scene laid over another only in the tiles it has drawn in (renut_taa_over_tiles, port 1971)";
   case 1319: return "TAA: the motion vectors' target cleared for a scene laid over another only where that scene is (renut_own_motion_clear_part, port 1973)";
   case 1326: return "TAA: a draw over the game's counts in the stencil made beside them (renut_taa_marks_over, port 1998)";
@@ -2024,6 +2068,12 @@ uint64_t FirstThreadTicks() {
   case 662: return "the hand natives' 16-byte moves through NEON (T4; the off half: the memcpy form)";
   case 643: return "the draw after a composite whose hook had nothing to do on the fast path (renut_fast_after_composite)";
   case 1023: return "a frame's shaders found in the order of the frame before, not in the large memo (renut_shader_order)";
+  case 4301: return "the list of a frame's shaders: up to 8,192 changes, and taken up again behind draws left out (renut_shader_order_whole)";
+  case 4100: return "a recorded command buffer replayed by the loop for the usual switches (banjo_renut_replay_lean)";
+  case 4101: return "one record for all shader objects in place that hold the same shader (banjo_renut_shared_shader_records)";
+  case 4102: return "a shader's record asked for an op ahead where the frame's list names it (banjo_renut_shader_record_ahead)";
+  case 4103: return "a replayed draw straight to the steady and the fast draw (banjo_renut_replay_direct)";
+  case 5001: return "a pipeline looked for by the number of what its spec answers are, not by whose they are (banjo_renut_answers_by_content)";
   case 1026: return "Katamari's transform chain in one straight line a path (port 1861)";
   case 1140: return "a shader's record, its last bind and its constants' entry asked of the record itself (renut_shader_record_look)";
   case 1144: return "the setters' header list: a jump is believed when the next call follows it (port 1725; still frames show nothing)";
@@ -2079,9 +2129,34 @@ uint64_t FirstThreadTicks() {
   case 1129: return "a usual resolve is left in its target's image at once (port 1629)";
   case 1127: return "a bind's framebuffer from its own line (port 1627)";
   case 1220: return "a draw whose state was met before takes the state's object (renut_state_objects)";
+  case 4200: return "a recorded draw's constant groups read by the stage where they are recorded (banjo_constants_where_recorded)";
+  case 4201: return "a shader's literal constants read by the stage where they are kept (banjo_literals_where_kept)";
+  case 4202: return "memory exports' results compared, written and kept in one pass, their seeds shared (banjo_export_write_once)";
+  case 4203: return "resolved levels copied back four texels at a time, one of the same place left out (banjo_level_readback_rows)";
   case 1289: return "the next draw's state object asked for a draw ahead, its parts before its name is compared (renut_state_ask_ahead, port 1881)";
   case 1288: return "the constants of draws without a chain, behind another's or of a recording the short way (renut_floats_any_draw, port 1880)";
   case 1287: return "a texture slot without a kept answer bound from the short way (renut_fill_binds_short, port 1879)";
+  case 4310: return "a recorded draw's shader records and bind by its place in the last recording, none looked up at the draw (banjo_renut_shaders_in_ops)";
+  case 4160: return "the usual replayed draw in a short form of its own (banjo_renut_short_draw)";  // banjo-nx 2026-12-30
+  case 4161: return "a draw's pipeline looked for first where a small table says it stands (banjo_renut_pipeline_tags)";  // banjo-nx 2026-12-30
+  case 4162: return "a recorded draw's empty texture slots named by their fetch constants (banjo_renut_empty_slots_named)";  // banjo-nx 2026-12-30
+  case 4163: return "a replayed draw with other words of the state in the short form too (banjo_renut_short_state)";  // banjo-nx 2026-12-30
+  case 4304: return "shaders drawn without a vertex declaration set share the same ones by number (renut_shared_declarations)";
+  case 4302: return "a draw's kept answers for the shaders' constants found by a key of all they are made of (renut_spec_by_codes)";
+  case 5210: return "a draw's kept answers looked for first where the last frame had them (renut_spec_order)";  // banjo-nx 2026-12-30
+  case 4260: return "a recorded draw's texture slots by the names of their objects, without the device's words (renut_named_textures)";  // banjo-nx 2026-12-30
+  case 4261: return "a recorded draw's float constants by a short way of their own (renut_replayed_floats)";  // banjo-nx 2026-12-30
+  case 4300: return "a recorded draw's texture slots kept, or answered by their objects, the short way (renut_object_fill_short; no render thread or with it)";  // banjo-nx 2026-12-29
+  case 5100: return "a recorded draw's texture slots that no op named since the last fill kept by one mask (renut_object_slots_stood)";  // banjo-nx 2026-12-30
+  case 5101: return "a recorded draw with a slot read through tfetch3D filled the short way too (renut_object_fill_stacked)";  // banjo-nx 2026-12-30
+  case 5102: return "a texture slot with another sampler written in line (renut_slot_sampler_short)";  // banjo-nx 2026-12-30
+  case 5103: return "a recorded texture object's epoch by the buckets raised lately, not by its counts (renut_object_epoch_filter)";  // banjo-nx 2026-12-30
+  case 5149: return "5100 to 5148 all at once (a recorded draw's texture slots, second round)";  // banjo-nx 2026-12-30
+  case 5200: return "a recorded op keeps the words that changed, not the 64-byte chunks they are in (banjo_renut_record_words; the job threads)";  // banjo-nx 2026-12-30
+  case 5220: return "a draw is told that its textures and buffers lie far from all exports, it does not ask (banjo_renut_exports_told)";  // banjo-nx 2026-12-30
+  case 5221: return "buffers read by address that no copy is queued or kept of yet bound the short way too (banjo_renut_fetch_quick_fresh)";  // banjo-nx 2026-12-30
+  case 5222: return "what a shader without bound inputs reads by address in a short form in front of the others (banjo_renut_fetch_short)";  // banjo-nx 2026-12-30
+  case 5202: return "a draw that skins once a frame takes the fast way too (banjo_renut_skin_fast)";  // banjo-nx 2026-12-30
   case 1286: return "the kept spec answers compared by the scalars' number and the sizes' bits (renut_spec_short_compare, port 1878)";
   case 1285: return "the kept spec answers outlive another size of a texture slot (renut_spec_sizes_kept, port 1877)";
   case 1221: return "with renut_direct a mesh object found asks for the one that came behind it the last time (renut_direct_ask_next, port 1804)";
@@ -2091,6 +2166,27 @@ uint64_t FirstThreadTicks() {
   case 1162: return "a pipeline bound by copying the command words kept for its shaders and states (renut_stage_state_words)";
   case 1163: return "a draw like the one before it not prepared again (renut_stage_settled_draws)";
   case 1164: return "the cache lines that constants fill in command memory not read from memory first (renut_stage_empty_lines)";
+  // Port 2127 (pgr3-nx, 2026-12-29): textures, shader constants and draw state on the drawing thread without the render thread.
+  case 3400: return "a fill with a slot read through tfetch3D takes the short way, its words stacked there (renut_fill_stacked_short; port 2127)";
+  case 3401: return "a slot read through tfetch3D by the draw and the last fill both kept as any other (renut_keep_stacked_slots; port 2127)";
+  case 3402: return "the split test asks the frame's upload ring only while a ring is past its first chunk (renut_split_ring_gate; port 2127)";
+  case 3403: return "the unlock notes read by a plain load at every draw, the acquire a fence when they moved (renut_unlock_notes_relaxed; port 2127)";
+  case 3404: return "a fill asks for the lines of the slots it may keep before it looks at them (renut_keep_lines_ahead; port 2127)";
+  case 3405: return "the short way of filling the texture slots asks for a slot's texture line before its tests (renut_fill_layout_ahead; port 2127)";
+  case 3449: return "all of port 2127's parts (3400 to 3405) off at once";
+  // Port 2204 (pgr3-nx, 2026-12-30): the texture slots of plain draws without the render thread.
+  case 6000: return "a fill's pass over the slots it may keep with no call in its loop, transitions and counts behind it (renut_keep_pass_lean; port 2204)";
+  case 6001: return "the slots a fill fills whatever it keeps have their memo lines asked before the keep pass, their texture's line after it (renut_fill_asked_early; port 2204)";
+  case 6049: return "both of port 2204's parts off at once";
+  // Port 2205 (pgr3-nx, 2026-12-30): the fast draw without the render thread.
+  case 3900: return "a fast draw with the draw before's texture inputs compares the kept slots' guest headers in one short pass (renut_kept_headers_short)";
+  case 3901: return "a fast draw asks at its start for the lines of its kept state it reads further on (renut_fast_lines_ahead)";
+  // Port 2206 (pgr3-nx, 2026-12-30): the float constants and the shared block of plain draws without the render thread.
+  case 6200: return "a chain draw's float constants by a short way of their own, both stages decided first (renut_floats_chain_short)";
+  case 6201: return "with 6200, a stage's float constant groups asked for as soon as they are known (renut_floats_ask_lines)";
+  case 6202: return "the shared constants' marked lines written into their command as they are read, its head behind them (renut_shared_lines_short)";
+  case 6203: return "a fast draw asks for the float constant groups it will push before its fetch section (renut_floats_ask_early)";
+  case 6299: return "all of pgr3-nx round 3 slice 4's parts (6200-6203) off at once";
   case 637: case 638: case 639:
     return "a group of the prefetch rules (app/src/cpu/hot/prefetch_ab.txt, a RENUT_PREFETCH_AB build; port 798)";
   case 623: case 624: case 625: case 626: case 627: case 628: case 629:
@@ -2227,8 +2323,10 @@ static inline bool StatsNotRead() {
 // Render thread: the part as the half says. (Port 1446: a half's change, not a frame's work: out of StatsRenderThreadFrame.)
 [[gnu::cold, gnu::noinline]] void AbApply(int target, bool on) {
 #if !defined(SSASR_NO_AB)
-  g_ab_off.store(on ? 0 : target, std::memory_order_relaxed);
-  g_ab_off_plain = on ? 0 : target;  // banjo-nx (2026-11-20, batch #3)
+  const int part = AbRendererOf(target, kPrefetchAbBuild);  // port 2146: 0 for the memory predictor's numbers
+  g_ab_off.store(on ? 0 : part, std::memory_order_relaxed);
+  g_ab_off_plain = on ? 0 : part;  // banjo-nx (2026-11-20, batch #3)
+  g_ab_off_kept = on ? 0 : AbNameOf(part);  // port 2136
   rex_pf_ab_off_ = on ? 0 : target >= 630 && target <= 639 ? target - 629 : target >= 623 && target <= 629 ? target - 612 : 0;  // ports 798 and 1520: a prefetch rule group
 #if defined(__SWITCH__)
   rex_sound_ab_off_ = !on && target >= 1180 && target <= 1189 ? target - 1179 : 0;  // ports 1680 to 1689
@@ -2254,6 +2352,7 @@ static inline bool StatsNotRead() {
   if (target == 27)
     renut::gpu::native::g_tags_apart = on && REXCVAR_GET(banjo_renut_tags_apart);
   renut::gpu::native::SyncSetterHot();  // pgr4-nx (2026-12-11, A/B 610): the setter line's copies
+  renut::gpu::SyncSharedShaderRecords();  // banjo-nx (2026-12-29, A/B 4101)
   renut::gpu::SyncShaderLook();  // port 1640 (A/B 1140)
 #if defined(PLUME_DEKO3D)
   {  // Port 1169 (da2-nx through clos2-nx, jetstrike94, 2026-12-26): plume's ablation bits (measurements: A/B 434-449, 452,
@@ -2292,6 +2391,11 @@ static inline bool StatsNotRead() {
 // 2026-10-20: CountReplayedDraws' count (the render thread's). pgr4-nx (2026-12-09): out of the anonymous namespace, for that one
 // inline (banjo_renut_tuning.h).
 std::atomic<uint64_t> g_draws_replayed;
+
+bool AbListed(int target) {
+  std::lock_guard lock(g_stats.mutex);  // (AbTargets asks for it)
+  return std::ranges::find(AbTargets(), target) != AbTargets().end();
+}
 
 std::atomic<uint64_t> g_last_report_us{0};  // blur-nx (2026-11-17, audit #31): StatsGameFrame's report, its last time
 
@@ -2555,6 +2659,8 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
     REXLOG_INFO("[renut] {}", fd);
   if (const std::string ta = ::renut::gpu::TextureAnswersReport(); !ta.empty())  // banjo-nx (2026-10-27)
     REXLOG_INFO("[renut] {}", ta);
+  if (const std::string so = ::renut::gpu::ShaderOrderReport(); !so.empty())  // banjo-nx (2026-12-29)
+    REXLOG_INFO("[renut] {}", so);
   REXLOG_INFO("[renut] {}", ::renut::gpu::CheckAheadReport());  // pgr4-nx (2026-12-08, A/B 513)
   if (const std::string cs = ::renut::gpu::cold_start::Report(); !cs.empty())  // port 1562
     REXLOG_INFO("[renut] {}", cs);
@@ -2582,6 +2688,8 @@ void StatsGameFrame(std::chrono::steady_clock::time_point now) {
     REXLOG_INFO("[renut] {}", h50);
   if (const std::string rc = ::renut::gpu::ReplayRepeatCensusReport(); !rc.empty())  // banjo-nx (2026-10-26)
     REXLOG_INFO("[renut] {}", rc);
+  if (const std::string ro = ::renut::gpu::RepeatOpsReport(); !ro.empty())  // banjo-nx (2026-12-30)
+    REXLOG_INFO("[renut] {}", ro);
   if (const std::string pc = ::renut::gpu::PacketCensusReport(); !pc.empty())  // banjo-nx (2026-10-28)
     REXLOG_INFO("[renut] {}", pc);
   if (const std::string fc = ::renut::gpu::FastCensusReport(); !fc.empty())  // banjo-nx (2026-10-26)
@@ -3491,6 +3599,22 @@ REXCVAR_DEFINE_BOOL(renut_deko3d_uam_zero_skip_fetches, false, "Renut",
                     "With renut_deko3d_uam_zero_skip: a shadow map's fetches are skipped too, and read level 0. Right only for "
                     "a game whose shadow maps have one level. true: another DKSH cache")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 2165 (Sonic Unleashed's, 2026-12-30; uam patches 44 to 46, PATCHES.md): the same instructions with other waits, another order and shared
+// registers. Its hub on the console: 17.69 -> 15.41 ms with the shared barriers (dmc_deko3d_uam_shared_barrier), 1.19 ms less again with these. Katamari's hub, all
+// four against none: 11.38 -> 11.21 ms (three runs, 0.17 +- 0.06). On since port 2187; a cache made before stays valid: its shaders are right, only slower.
+REXCVAR_DEFINE_BOOL(renut_deko3d_uam_order, true, "Renut",
+                    "uam patch 44 (Sonic Unleashed's port): a pixel shader's instructions in an order that needs fewer registers, so that "
+                    "more warps fit and share the waits for the texture reads. The same results; a compile takes about 60 % longer (fast "
+                    "ones leave it out). false: another DKSH cache")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_deko3d_uam_barrier_hand_out, true, "Renut",
+                    "uam patch 45 (Sonic Unleashed's port): each wait's scoreboard is chosen so that a block's waits are the shortest. "
+                    "Wants dmc_deko3d_uam_shared_barrier on. The same instructions and results. false: another DKSH cache")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_deko3d_uam_shared_coordinates, true, "Renut",
+                    "uam patch 46 (Sonic Unleashed's port): texture reads at the same coordinates take them from the same registers, and a "
+                    "read's second group is not filled up with empty ones. The same results. false: another DKSH cache")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 unsigned Deko3DUamFlags2() {
   unsigned flags = (REXCVAR_GET(renut_deko3d_uam_dfdy_exact) ? 0u : 1u) | (REXCVAR_GET(renut_deko3d_uam_final_check) ? 0u : 4u);
   if (!REXCVAR_GET(renut_deko3d_uam_once_loops))
@@ -3528,6 +3652,15 @@ unsigned Deko3DUamFlags2() {
     flags |= 2097152u;
   if (REXCVAR_GET(renut_deko3d_uam_zero_skip))
     flags |= 4194304u | (REXCVAR_GET(renut_deko3d_uam_zero_skip_fetches) ? 8388608u : 0u);
+  // Ports 2165 and 2187: left out by their bits (Unleashed's port makes them by the same ones).
+  if (!REXCVAR_GET(renut_deko3d_uam_order))
+    flags |= 16777216u;
+  if (!REXCVAR_GET(renut_deko3d_uam_barrier_hand_out))
+    flags |= 33554432u;
+  if (!REXCVAR_GET(renut_deko3d_uam_shared_coordinates))
+    flags |= 67108864u | 134217728u;
+  if (!REXCVAR_GET(dmc_deko3d_uam_shared_barrier))
+    flags |= 268435456u;
   return flags;
 }
 [[gnu::cold]] unsigned Deko3DUamFlags() {
@@ -3548,8 +3681,6 @@ unsigned Deko3DUamFlags2() {
   if (REXCVAR_GET(banjo_deko3d_uam_pressure))
     flags |= 2048u | 8192u | 65536u;
   // dmc_devil-nx (all off): each bit only where it acts, so a flag that changes no code changes no cache file.
-  if (REXCVAR_GET(dmc_deko3d_uam_shared_barrier))
-    flags |= 1048576u;
   if (REXCVAR_GET(dmc_deko3d_uam_prmt_latency))
     flags |= 2097152u;
   if (REXCVAR_GET(dmc_deko3d_uam_uniform_phi) && (flags & 256u))

@@ -16,6 +16,7 @@ int g_reads = 0;
 void NoteInputRead() { ++g_reads, g_per_frame.input_frame.store(g_per_frame.swaps.load() + 1); }
 void BeforeInputRead() {}
 void NoteReadTime() {}  // port 2041
+uint64_t SwapCount() { return g_per_frame.swaps.load(); }  // (the presses of a test script by frames)
 }  // namespace rex::latency
 namespace rex::cvar {  // (the registry is not part of this test; the values are read and set directly)
 std::optional<size_t> RegisterFlag(FlagEntry) { return std::nullopt; }

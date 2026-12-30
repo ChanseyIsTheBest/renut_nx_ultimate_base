@@ -70,12 +70,22 @@ check('the verify keeps the spec answers that are the draw\'s and makes the othe
       re.search(r'if \(sk_hit && verify\) \[\[unlikely\]\]\n\s*sk_hit = FdlVerifySpec\(', fast) is not None
       and 0 < same.index('return true;') < same.index('++g_spec_verify_differ;') < same.index('return false;'))
 kinds = re.search(r'enum VerifyKind : u32 \{ ([^}]*), kVfCount \};', t)
+# (banjo-nx, 2026-12-30: the short draws' looks stand in short_draw.inl.)
+short = open(os.path.join(BASE, 'app/src/renut_engine/gpu/render/short_draw.inl'), encoding='utf-8').read().replace('\r\n', '\n')
 check('the verify counts its looks of every kind, those that differ or not',
-      kinds is not None and all(len(re.findall(r'VerifyNote\([^;]*\b%s\b' % k, t)) >= 1 for k in kinds.group(1).split(', '))
+      kinds is not None and all(len(re.findall(r'VerifyNote\([^;]*\b%s\b' % k, t + short)) >= 1 for k in kinds.group(1).split(', '))
       and all(('VerifyNote(%s, nullptr' % k) in t for k in ('kVfHeld', 'kVfAnswers', 'kVfKey')) and 'if (verify && spec_key_kept) [[unlikely]]\n    FdlVerifyKeySpec(spec_differs,' in t)
 # "The same two records as the draw before's" stands only if a record that goes takes the fast state back (its address comes again).
 h = open(os.path.join(BASE, 'app/src/renut_engine/gpu/d3d/hooks/shader.cpp'), encoding='utf-8').read().replace('\r\n', '\n')
-gone = [m.start() for m in re.finditer(r'ReleaseHostShader\((?:\w+|\w+\.get\(\))\);', h)]
+gone = [m.start() for m in re.finditer(r'ReleaseHostShader\((?:\w+|&\w+|\w+\.get\(\))\);', h)]
 said = ['InvalidateFastDrawForRecordLocked(' in h[h.rindex('\n}\n', 0, g):g] for g in gone]
-check('each of the %d places a shader record goes says so to the fast draw' % len(gone), len(gone) >= 3 and all(said))
+check('each of the %d places a shader record goes says so to the fast draw' % len(gone), len(gone) >= 2 and all(said))
+# banjo-nx (2026-12-29): the records of the shaders in place all go by one rule (shared_shaders.h; shared_shaders_test.py: at every way out),
+# which says so first, for a record other addresses keep as well.
+leaves = h[h.index('static void Leaves(ShaderRecord &r, bool last) {'):]
+leaves = leaves[:leaves.index('\n  }\n')]
+check('a shader in place that goes says so before all else', re.search(
+    r'\{\n(?:\s*//[^\n]*\n)*\s*InvalidateFastDrawForRecordLocked\(&r\);\s*if \(!last\)\s*return;', leaves) is not None and
+      leaves.count('ReleaseHostShader(&r);') == 1 and h.count('g_guest_shaders.Remove(shader_va);') == 2 and
+      re.search(r'g_guest_shaders\.(?:erase|clear|swap)\(', h) is None)
 sys.exit(1 if bad else 0)

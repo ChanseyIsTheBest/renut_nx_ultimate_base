@@ -1069,8 +1069,10 @@ _RX_BS_LOAD = re.compile(r'REX_BSWAP128\((simde_mm_load_si128\(\(simde__m128i\*\
 
 @edit(356, 'i356_bswap128_load_two_permutes', 'the byte reversal of a vector load as REV64 + EXT closed to the combiner')
 def i356_bswap128_load_two_permutes(t):
+    # Port 2181 (naughty-bear-nx): the definition goes in even where no load takes it here: batch 9 (tools/batch9/rn.py, RexPermRaw) uses it, and
+    # a game whose machine copies hold no such load did not compile. (A tree without a pch and without such a load is left alone.)
     n = each_hot(t, '*.h', lambda s: _RX_BS_LOAD.subn(r'REX_BSWAP128_TWO(\1)', s))
-    if n:
+    if n or t.has_pch():
         pch_add(t, _M357, _B357)
     return n
 

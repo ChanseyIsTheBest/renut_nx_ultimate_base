@@ -136,6 +136,10 @@ class InputSystem : public system::IInputSystem {
 /// In tool mode, only the NOP driver is added.
 std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode);
 
+/// Port 2174 (banjo-nx, test automation): the renderer's draws in the frame just ended, for input_script's wait items ('SECONDS:W<draws>'). One
+/// relaxed store a frame; a function, not a variable: on the PC the runtime is a DLL, and the app cannot link to its data.
+void NoteScriptFrameDraws(uint32_t draws) noexcept;
+
 /// Port 631 (nier-nx): an app's filter of the controller state the game reads, called after every successful GetState
 /// (the state may be changed in place). Set it before the game runs; an empty function: none.
 void SetStateFilter(std::function<void(uint32_t user_index, X_INPUT_STATE* state)> filter);

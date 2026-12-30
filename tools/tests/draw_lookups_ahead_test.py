@@ -167,14 +167,14 @@ else:
         print(r.stdout, end='')
         bad += r.returncode != 0
 check('one hash for the table of binds: the store, the reader and the ask', sh.count('LastBindingSlot(shader_va)') == 3 and '2654435761u) >> 18' not in sh and cb.count('2654435761u) >> 18') == 1)
-v = hooks[hooks.index('RENUT_QUICK_HOOK(D3DDevice_SetVertexShader_hook,'):hooks.index('RENUT_QUICK_HOOK(D3DDevice_SetPixelShader_hook,')]
+v = hooks[hooks.index('RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetVertexShader_hook,'):hooks.index('RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetPixelShader_hook,')]
 check("the setter's ask stands behind the store and its mark, on its own bit", re.search(
     r'd\.ChangeW\(.*?kVertexShader, ctx\.r4\.u32\);\s*d\.SetB\(.*?0x7F\);\s*if \(.*?round4 & .*?kRound4AskBinding\)[^\n]*\n\s*::renut::gpu::AskLastBinding\(ctx\.r4\.u32\);\s*(?:if \(other && [^\n]*AsksForRecords\(\)\)[^\n]*\n[^\n]*ask_ahead::Shader\(ctx\.r4\.u32\);\s*)?return true;', v, re.S) is not None)
 b = block(q, 'static void QueueDeferredOther(')
 check('a Begin*Vertices draw of the general way asks first (port 1635: BeginImage asks for the two records itself)',
       re.match(r'[^{]*\{\s*AskDeferredDraw\(device_va\);', b) is not None and q.count('AskDeferredDraw(device_va);') == 1 and 'AskDeferredDraw' not in hooks)
 bits = dict(re.findall(r'(kRound4\w+) = (\d+)', nat))
-check('the bits of the setter line are apart (%s)' % bits, len(bits) == 6 and len(set(bits.values())) == 6 and all(int(x).bit_count() == 1 and int(x) < 256 for x in bits.values()))
+check('the bits of the setter line are apart (%s)' % bits, len(bits) == 8 and len(set(bits.values())) == 8 and all(int(x).bit_count() == 1 and int(x) < 256 for x in bits.values()))
 h = q[q.index('r.next_ahead = '):]
 check('each A/B turns its own part off', re.match(r'r\.next_ahead = ahead && ab != 646;', h) is not None and
       re.search(r'ahead && ab != 646 \? native::kRound4AskDraw : 0\) \| \(ahead && ab != 647 \? native::kRound4AskBinding : 0', h) is not None)

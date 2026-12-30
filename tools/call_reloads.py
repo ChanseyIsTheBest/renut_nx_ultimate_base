@@ -89,7 +89,9 @@ STORE_D_LINE = re.compile(r'^\tREX_STORE_D_(U8|U16|U32|U64)(_C)?\((' + VAR + r')
 STORE_EA = re.compile(r'REX_STORE_(U8|U16|U32|U64|F32ANY|F32|F64ANY|F64)(?:_C)?\(ea\b')
 EA_DEF = re.compile(r'^\tea = (.+);$')
 ASSIGN = re.compile(r'(?:^\t|;\s*|\{\s*)(' + VAR + r')\.(?:u64|s64|u32|s32|u16|s16|u8|s8)\s*[-+*/|&^]?=(?!=)')
-LEAF_STORE = re.compile(r'REX_LEAF_STORE\(\w+, (r\d+)\)')
+# registers written back by tools/leaf_locals.py and, behind a loop, by tools/loop_locals.py (port 2101: the second was not seen, so an argument
+# that a loop had moved on still counted as the one handed in)
+LEAF_STORE = re.compile(r'REX_L(?:EAF_STORE|OOP_OUT)\(\w+, (?:ctx\.)?(r\d+)\)')
 CALL = re.compile(r'\b(__imp__)?([A-Za-z_]\w*)\(ctx, base\)' if NAMED else r'\b(__imp__)?(sub_[0-9A-F]{8})\(ctx, base\)')
 KILL_ALL = re.compile(r'REX_GUEST_(?:CAS|\w*SYNC|EIEIO|FENCE)|REX_CALL_INDIRECT|REX_PROMOTED|__imp__(?!sub_)[A-Za-z]|'
                       r'REX_DCBZ|REX_STV[LR]X|REX_MM_STORE|simde_mm_store|_mm_store|memcpy|memset|memmove|'
@@ -233,6 +235,8 @@ def arg_value_at(body, i, k, prov, assigned):
         line = body[j]
         if LABEL.match(line):
             break
+        if any('ctx.' + m.group(1) == var for m in LEAF_STORE.finditer(line)):
+            return None
         for m in ASSIGN.finditer(line):
             if m.group(1) == var:
                 rest = line[m.end():].split(';')[0].strip()

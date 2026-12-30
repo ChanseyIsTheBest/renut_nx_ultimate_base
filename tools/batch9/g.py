@@ -1,5 +1,5 @@
 """Port 1291 (tools/codegen_batch9.py): i2302b, i2311b."""
-import re, os, glob, collections, sys
+import bisect, re, os, glob, collections, sys
 def rd(p): return open(p, encoding='utf-8', newline='').read()
 def wr(p, t): open(p, 'w', encoding='utf-8', newline='').write(t)
 FHEAD = re.compile(r'^(?!\t)(?!//)(?!#)[^\n;=]*\bvoid (f_sub_[0-9A-F]{8})\((.*)\) \{\r?$')
@@ -79,6 +79,13 @@ def _guarded(s, at):
     try: rg.plan(L, 0, j + 1)
     except rg.No: return False
     return True
+def _in_hand(s, M):
+    """each match of M in the text s, the body it stands in in hand meanwhile (line_reader: what a call or a return does to the context's own registers); one outside of a body is left out"""
+    BB = bodies(s.split('\n')); at = [BB[k][0] for k in range(len(BB))]
+    for m in M:
+        l = s.count('\n', 0, m.start()); k = bisect.bisect_right(at, l) - 1
+        if k < 0 or l >= BB[k][1]: continue
+        for _ in BB.walk([k]): yield m
 def i2302b_silent_loop_eight_turns(root):
     """2302 with eight turns in one. The entries of the eight turns and those the prefetch rule asks for further on are words of one list: when all of them lie on one page (one question, the one REX_PF_ARRAY
     asks at every turn), they are read from one host pointer, two words an instruction, each once (the first two of the prefetch rule are the last two of the eight). The limit is made in front (`list count - 8`,
@@ -90,7 +97,7 @@ def i2302b_silent_loop_eight_turns(root):
         s = rd(p)
         if 'game-code idea 272' not in s: continue
         out = []; at = 0; k0 = n
-        for m in head.finditer(s):
+        for m in _in_hand(s, head.finditer(s)):
             if _guarded(s, m.start()): continue
             lab = m.group(2); e = re.search(r'\n\tif \((cr\d|l_cr\d)\.lt\) goto %s;\r?\n\t\}\r?\n' % lab, s[m.end():m.end() + 6000])
             if not e: continue

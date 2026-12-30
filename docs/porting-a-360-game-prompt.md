@@ -178,7 +178,10 @@ The work, in order
    XDK's own body on Renut's device (N+'s level editor stopped in BeginIndexedVertices). Grep the codegen's log for
    "WARNING unhooked_d3d_check": the game links D3DVertexDeclaration_GetDeclaration, whose hook the base has but every port
    binds itself. Unhooked, the game reads an Xbox object Renut does not make, and the fault looks like a broken shader
-   (Project Gotham Racing 3's striped car lights, in DLC cars only). The hooks no signature table finds: tools/hook_interp.py
+   (Project Gotham Racing 3's striped car lights, in DLC cars only). Since port 2179 it also names every function that
+   puts packets of a tiled frame into the device's segments, is reached by the game and has no hook (BeginZPass, EndZPass,
+   BeginIndexedVertices, DrawTessellatedVertices), and a wrong `off::SegmentWrite`: bind each. Naughty Bear crashed in its first
+   level because two of them wrote over the game's memory from address 8 upward. The hooks no signature table finds: tools/hook_interp.py
    gives leads by link order (docs/xdk-notes.md, "Hook signature tables per XDK"). A function that hands the game a place in
    the ring to write shader constants to (LTCG makes them; Cars 2's 827DFF00: device, pixel, first, count) is hooked
    without its original: mark the range pending (KeepConstantF4Pending) and return the address of the device's own
@@ -222,7 +225,9 @@ The work, in order
      which: "delta layout guard ... retired" is right; its error line means the constants are elsewhere
      (renut_delta_layout_guard, 0 once the layout is known right).
 4. Test in Ryujinx. Build the NRO and run it with tools/run_ryujinx.ps1 and this port's own data folder, to the title
-   screen and an attract loop or first gameplay, with captures every 15 s and the verify keys on. Fix every visual
+   screen and an attract loop or first gameplay, with captures every 15 s and the verify keys on. The emulator has no fourth core: only
+   banjo_deko3d_command_stage_any_core = true (with banjo_deko3d_command_stage_verify = true) in the test toml runs the command stage and
+   the warm helper there; without it that code is first run on the console. Fix every visual
    difference against the PC build, each found in a RenderDoc capture first (Appendix B). A new shader package means the
    device compiles its variants on the first run: make the DKSH cache again before judging hitches.
    On the console, when I say: the run order of Appendix A (upload with switch_remote.py put, the launch checked by its
@@ -406,8 +411,10 @@ The work, in order
        demos or a level, 7 minutes) covers idea 271 too: an argument register that the last call destroyed is not handed to the next
        call through a pointer. If the game breaks there and not with RENUT_LIVENESS_LEFTOVERS=0 in the environment of
        tools/post_codegen.py, keep that for this port and say which function it was.
-     - After every post_codegen: python tools/copy_writeback_check.py (port 1240) must say 0: a machine copy that leaves a changed
+     - After every post_codegen: python tools/copy_writeback_check.py (port 1240) and tools/tests/hidden_args_test.py (port 2117) must say 0: a machine copy that leaves a changed
        register behind gives its caller a wrong value (Kane & Lynch), and only the PC's guard would show it, where it is reached.
+     - A wrong picture with clean logs (cars on their tails, a body in the wrong pose): python tools/find_wrong_copy.py names the machine
+       copy behind it from one run of the PC program, without a build (port 2120). So look at the pictures, not only at the guard's counts.
      - After every change to the hooks: python tools/tests/duplicate_hooks_test.py (port 1244). The Switch links with
        --allow-multiple-definition: of two hooks of one function, one is dropped without a word.
      - After changes to the renderer or the runtime: tools/tests/dead_way_test.py (a short way that a key's default shuts for good: it
@@ -416,7 +423,8 @@ The work, in order
      - A game made of DLLs may link Direct3D twice (a loader's copy and the game's), each with its own functions, globals and
        import slots: hook both, and look for the device the game makes after it releases the first (Mafia II, port 1183).
      - A guest thread that is busy in a profile and only reads one word: python tools/spin_waits.py --gen app/generated --census,
-       then its first address in app/spin_waits.txt (port 1188). Stutter with idle cores: renut_wait_trace_s = 60 writes one
+       then its first address in app/spin_waits.txt (port 1188). Two or more guest threads at 50-100 % while the game loads, and long
+       stretches without a picture: worker threads that call their job function for ever (port 2115: the list's second form). Stutter with idle cores: renut_wait_trace_s = 60 writes one
        second of every guest thread's waits; prototype_watch_critsec with renut_watch_critsec_sites says who holds a section.
      - A game just under its frame cap that drops to half of it: try display_sync_catch_up_ms (docs/off-by-default.md).
      - Stutter that gets worse the longer a match or a level takes: "StfsCreateDevice: the utility partition holds N MB" in the log
@@ -482,8 +490,17 @@ The work, in order
    i2. No render thread is the default (renut_direct, port 1800): the game's own thread does the renderer's work at its
       Direct3D calls. Check it once with renut_direct_verify = true (0 differences). Where the drawing thread sets the
       frame rate on the console, run the same scene with renut_direct = false and keep the faster one in the game's toml;
-      ssasr_submit_worker (below) needs renut_direct = false. Reported by MasaGratoR: no render thread may be slower in a
-      game with few draws (below 1,000 a frame) made by a very busy thread (over 70 % of its core): measure both there.
+      ssasr_submit_worker (below) needs renut_direct = false. A hook of the game's own that waits for the render thread waits for
+      itself there (Sonic & All-Stars Racing Transformed: 50 ms a place, 13.7 fps instead of 51): ask render_thread::DirectOn(). tools/render_thread_ab.py makes the table (speed, input lag, each
+      thread; Nuts & Bolts, 5,200 draws a frame: 20.4 fps with, 15.4 without, 16 ms less input lag without).
+      MasaGratoR reported that no render thread may be slower in a game with few draws (below 1,000 a frame) made by a
+      very busy thread (over 70 % of its core). None of our games has shown that (30 December 2026). Few draws alone are
+      no reason for a render thread: Beautiful Katamari, well below 1,000 a frame, costs the same without one in its hub
+      (10.94 ms a frame against 10.97) and 2.4 % less in its levels, with 22 ms of input lag instead of 41. It cost 9.8
+      % more at first; the work behind that could be taken out, which is easier with one thread. The games that lost
+      frames at first draw more (Sonic Transformed 1,370 to 4,300 a frame, Project Gotham Racing 3 and 4 and Nuts &
+      Bolts 3,400 to 5,200). Not tried: few draws and a thread that busy at once (Katamari's is a quarter busy in the
+      hub). A game like that is measured both ways.
       Its short ways check themselves (ports 2084-2088): one run with tt_texture_page_hashes_verify,
       tt_fetch_words_kept_verify, tt_range_objects_verify, tt_drop_stamps_verify and tt_begin_held_verify = true, one with
       banjo_renut_store_cards_verify = true: 0 differences. A game that makes its own Direct3D objects and whose drawing
@@ -578,6 +595,9 @@ The work, in order
         - "Record heap: N MiB (the 64 MiB could not be reserved)" (port 441): the game's guest physical memory is short.
           renut_record_heap_mb, renut_ring_sink_mb and renut_vertices_scratch_mb (64, 4, 4) can be smaller in its
           toml (Theft4-NX: 1 each), each after a run that shows what the game needs.
+        - "Memory: the game's physical memory: N MB free of 512 MB; Renut's records in it ..." (port 2182): read it at the end of
+          the largest level. Little free and few records: renut_record_heap_mb down to a few times the most used (Naughty Bear:
+          0.2 MB used, 8 set; with 64 a level ran out of memory and the menu after it had no textures).
         - On the PC, "kernel_spinlock_raw_direct: a spin-lock export reached with r13 ..." (port 422): a spin lock
           taken with a context that is not the calling thread's own; look at the caller. None expected.
       - Only for a game that turns sasrt_renut_depth_restore on: renut_restore_stencil (port 442, off) restores the

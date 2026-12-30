@@ -145,36 +145,40 @@ constexpr uint32_t TargetsWord(uint32_t targets, uint32_t tile) { return targets
 
 // Where the names are: sets of four, found by their marks, which lie apart (four sets a line). A name is given a place at the second
 // time it is asked for in vain: one that never comes back (a fading alpha reference) takes none.
+// pgr4-nx, host round 2, slice 4, 2026-12-30: 'bits': how many of the sets are used, as a power of two (renut_state_more_places, A/B 4910: the same
+// table with fewer); one table is always asked with the same ones. The names asked for in vain grow with them, half as many sets: with 64 of them,
+// 225 states that came all in one frame drove each other out of the list at every frame, and some were never made.
 template <uint32_t kSetBits>
 struct Places {
-  static constexpr uint32_t kWays = 4, kSets = 1u << kSetBits, kPlaces = kSets * kWays, kNone = ~0u, kSeen = 64;
+  static constexpr uint32_t kWays = 4, kSets = 1u << kSetBits, kPlaces = kSets * kWays, kNone = ~0u, kSeen = kSets / 2;
   uint32_t mark[kSets][kWays] = {};
   uint32_t seen[kSeen][kWays] = {};  // (sets too: of two states with one place for both, met in turn every frame, neither was ever made)
   uint8_t next[kSets] = {}, seen_next[kSeen] = {};
 
-  static constexpr uint32_t SetOf(uint32_t m) { return draw_hash::Slot(m, kSetBits); }
+  static constexpr uint32_t SetOf(uint32_t m, uint32_t bits = kSetBits) { return draw_hash::Slot(m, bits); }
+  static constexpr uint32_t SeenOf(uint32_t m, uint32_t bits = kSetBits) { return m % (1u << (bits - 1)); }
   // The next place whose mark is m, from the way 'from' on; kNone: no more. (Its name says whether it is the one.)
-  uint32_t Find(uint32_t m, uint32_t from = 0) const {
-    const uint32_t s = SetOf(m);
+  uint32_t Find(uint32_t m, uint32_t from = 0, uint32_t bits = kSetBits) const {
+    const uint32_t s = SetOf(m, bits);
     for (uint32_t w = from; w < kWays; ++w)
       if (mark[s][w] == m)
         return s * kWays + w;
     return kNone;
   }
   // Asked for in vain: whether it is to be made (it was asked for in vain before, and not four others of its set since).
-  bool Again(uint32_t m) {
-    uint32_t *const was = seen[m % kSeen];
+  bool Again(uint32_t m, uint32_t bits = kSetBits) {
+    uint32_t *const was = seen[SeenOf(m, bits)];
     for (uint32_t w = 0; w < kWays; ++w)
       if (was[w] == m)
         return true;
-    uint8_t &at = seen_next[m % kSeen];
+    uint8_t &at = seen_next[SeenOf(m, bits)];
     was[at % kWays] = m;
     at = uint8_t((at + 1) % kWays);
     return false;
   }
   // The place of a name to be made: an empty one, else the set's next in turn, never 'keep'.
-  uint32_t Take(uint32_t m, uint32_t keep) {
-    const uint32_t s = SetOf(m);
+  uint32_t Take(uint32_t m, uint32_t keep, uint32_t bits = kSetBits) {
+    const uint32_t s = SetOf(m, bits);
     uint32_t w = kWays;
     for (uint32_t k = 0; k < kWays; ++k)
       if (!mark[s][k]) {

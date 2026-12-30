@@ -12,6 +12,13 @@
  * agree with what was uploaded. Samples that differ mean an upload in any case, and the whole hash is then not known; the
  * next write under equal samples uploads once without it. A texture that is loaded once and never written costs nothing.
  *
+ * pgr4-nx, host round 2, slice 5, 2026-12-30 (renut_texture_whole_at_load, A/B 4810): "costs nothing" is not so for a texture
+ * whose check itself found its pages written, which is how a loaded one is met: a page counts as written for that whole
+ * interval (kick), so the next check looks at the bytes again, finds the samples agree and the whole hash unknown, and every
+ * such texture went up twice. When that second look is certain ('looks_again') the whole hash is taken beside the upload, just
+ * before it: the next check then finds the same bytes and uploads nothing. The bytes the upload reads are those hashed or newer
+ * ones, and newer ones are another hash at the next check, which is certain to come.
+ *
  * What holds: while 'whole_known', 'whole_hash' is the hash of the bytes last uploaded.
  */
 #pragma once
@@ -22,12 +29,15 @@ namespace renut::gpu {
 
 // The hash the caller compares with 'content_hash' (it uploads when they differ or nothing is uploaded, and keeps the hash
 // returned as the new content_hash): always the sampled one; content_hash is moved off it when the bytes changed, or may
-// have, where the samples do not read. 'whole' hashes every byte (called at most once).
-template <typename Whole>
+// have, where the samples do not read. 'whole' hashes every byte (called at most once). looks_again(), asked only when the
+// texture goes up whatever the whole hash says: whether the next check hashes it again although nothing is written until then.
+template <typename Whole, typename LooksAgain>
 uint64_t WholeCheckedHash(uint64_t sampled, bool uploaded, uint64_t &content_hash, uint64_t &whole_hash,
-                          bool &whole_known, Whole &&whole) {
+                          bool &whole_known, Whole &&whole, LooksAgain &&looks_again) {
   if (!uploaded || sampled != content_hash) {
-    whole_known = false;
+    whole_known = looks_again();
+    if (whole_known)
+      whole_hash = whole();
     return sampled;
   }
   const uint64_t now = whole();

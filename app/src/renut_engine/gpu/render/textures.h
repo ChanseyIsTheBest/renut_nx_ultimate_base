@@ -350,6 +350,18 @@ inline void RecheckUnlockedLocked() {
     RecheckUnlockedTexturesLocked();
   }
 }
+// Port 2127 (pgr3-nx, 2026-12-29; renut_unlock_notes_relaxed): the same with a plain load, and the acquire a fence behind it where the count
+// moved: a relaxed load that reads a release's value, then an acquire fence, synchronizes with that release as the acquiring load did, and
+// a count that did not move leads to no read of what the notes guard. On the A57 an acquiring load held back every younger load of the draw
+// until it had its line (DrawStateLocked: 9 of its 13 samples in the console's race without the render thread).
+inline void RecheckUnlockedRelaxedLocked() {
+  const uint32_t now = g_unlock_notes.notes.load(std::memory_order_relaxed);
+  if (now != g_unlock_notes.seen) [[unlikely]] {
+    std::atomic_thread_fence(std::memory_order_acquire);
+    g_unlock_notes.seen = now;
+    RecheckUnlockedTexturesLocked();
+  }
+}
 
 // Port 407 (Fable 2 NX's of 2026-11-14; renut_lock_whole_hash): a texture or surface lock's guest range, by serial. A
 // tiled texture whose guest extent a lock overlapped since its last check is hashed whole (ContentHash) instead of by

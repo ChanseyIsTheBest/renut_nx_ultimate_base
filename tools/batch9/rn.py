@@ -732,6 +732,9 @@ def raw_vectors(L, a, b, par):
     L[a] = '\tsimde__m128i rm_{}, ' + ', '.join('%s{}' % x for x in names) + ';  // 1161\n' + L[a]
     return n
 RAWV = '''// batch 9, idea 1161: vectors as they lie in the memory (byte k of the register = byte k of the sixteen)
+#ifndef REX_BSWAP128_TWO  // port 2181 (naughty-bear-nx): batch 8's idea 356 defines it, unless that is off
+#define REX_BSWAP128_TWO(v) REX_BSWAP128(v)
+#endif
 #if defined(__aarch64__)
 #define REX_PERM_RAW(a, b, m) RexPermRaw((a), (b), simde_mm_load_si128((simde__m128i*)(m)))
 [[gnu::always_inline]] static inline simde__m128i RexPermRaw(simde__m128i a, simde__m128i b, simde__m128i m) {
@@ -1387,7 +1390,8 @@ class Emit:
     def load(s, h, env, g):
         r = re.sub(r'^REX_R1P?\(|\)$', '', h.group(3))[:-4]; o = int(h.group(4) or 0); ok = h.group(5) is None and r not in env and s.safe(r, o, SIZE[h.group(2)[-1]])
         if r in ('l_r1', 'r1') and h.group(5) is None and 0 <= o < 4096: ok = True
-        ad = s.ren(h.group(3) + (h.group(5) or ''), env, g) + (' + %d' % o if o > 0 else ' - %d' % -o if o < 0 else '')
+        # (port 2135, sasrt-nx: without REX_R1's wrapper, which is no number on the Switch: `REX_R1(l_r1.u32) - 424` does not compile there)
+        ad = s.ren(re.sub(r'^REX_R1P?\((.*)\)$', r'\1', h.group(3)) + (h.group(5) or ''), env, g) + (' + %d' % o if o > 0 else ' - %d' % -o if o < 0 else '')
         return ('l', h.group(2), s.new('uint32_t', ad), ok, h.group(0) if ok and r not in env else None)
     def ev(s, it, env, cr, g):
         for x in it:
@@ -1530,7 +1534,7 @@ def lin(c=0,t=()): return (c&M32,t)
 def ladd(x,y,k=1):
     d=dict(x[1])
     for a,c in y[1]: d[a]=(d.get(a,0)+c*k)&M32
-    return ((x[0]+y[0]*k)&M32,tuple(sorted(((a,c) for a,c in d.items() if c),key=repr)))
+    return ((x[0]+y[0]*k)&M32,tuple(sorted((a,c) for a,c in d.items() if c)))
 def lmul(x,k): return ((x[0]*k)&M32,tuple((a,(c*k)&M32) for a,c in x[1] if (c*k)&M32))
 class St:
     __slots__=('env','S','R')
@@ -1538,12 +1542,15 @@ class St:
     def copy(s): return St(dict(s.env),dict(s.S),s.R)
 NOWAY=St()
 class An:
-    def __init__(s): s.AR={}; s.n=0
-    def atom(s,key,rng=FULL): s.AR.setdefault(key,rng); return lin(0,((key,1),))
+    def __init__(s): s.AR=[]; s.ID={}   # each value's range, and its number: a value made of others holds their numbers, not them (port 2100)
+    def atom(s,key,rng=FULL):
+        n=s.ID.setdefault(key,len(s.AR))
+        if n==len(s.AR): s.AR.append(rng)
+        return lin(0,((n,1),))
     def made(s,st,key,how):
         """a value made of others: how(what a value can be) -> what it can be. AR holds for the value wherever it is made again, so only what its parts can be anywhere goes in there; what the way here
         knows of them goes with the way (st.S). (Was: the first place's knowledge for every place: `if (r3 < 32) goto L; r5 = r3 >> 5; .. L: r6 = r3 >> 5; if (r6 == 0) goto M;` lost its second jump.)"""
-        s.atom(key,how(lambda x: s.rng(NOWAY,x))); k=((key,1),); g=iand(st.S.get(k,FULL),how(lambda x: s.rng(st,x)))
+        k=s.atom(key,how(lambda x: s.rng(NOWAY,x)))[1]; g=iand(st.S.get(k,FULL),how(lambda x: s.rng(st,x)))
         if g!=FULL: st.S[k]=g
         return lin(0,k)
     def rng(s,st,x):
@@ -1654,13 +1661,13 @@ class Ev(ast.NodeVisitor):
             if isinstance(o,ast.Mult):
                 if not y[1]: return lmul(x,y[0])
                 if not x[1]: return lmul(y,x[0])
-                return s.A.atom(('mul',)+tuple(sorted((x,y),key=repr)))
+                return s.A.atom(('mul',)+tuple(sorted((x,y))))
             if isinstance(o,ast.BitAnd):
                 if x[1] and not y[1]: return s.mask(x,y[0])
                 if y[1] and not x[1]: return s.mask(y,x[0])
                 if not x[1] and not y[1]: return lin(x[0]&y[0])
                 top=lambda q: q[-1][1] if q else M32
-                return s.A.made(s.st,('and2',)+tuple(sorted((x,y),key=repr)),lambda rng:((0,min(top(rng(x)),top(rng(y)))),))
+                return s.A.made(s.st,('and2',)+tuple(sorted((x,y))),lambda rng:((0,min(top(rng(x)),top(rng(y)))),))
             if isinstance(o,ast.BitOr):
                 if not x[1] and not y[1]: return lin(x[0]|y[0])
                 if x==lin(0): return y
@@ -1668,8 +1675,8 @@ class Ev(ast.NodeVisitor):
                 def how(rng):
                     q=[rng(z) or FULL for z in(x,y)]
                     return ((max(z[0][0] for z in q),(1<<max(z[-1][1] for z in q).bit_length())-1),)
-                return s.A.made(s.st,('or',)+tuple(sorted((x,y),key=repr)),how)
-            if isinstance(o,ast.BitXor): return s.A.atom(('xor',)+tuple(sorted((x,y),key=repr))) if x[1] or y[1] else lin(x[0]^y[0])
+                return s.A.made(s.st,('or',)+tuple(sorted((x,y))),how)
+            if isinstance(o,ast.BitXor): return s.A.atom(('xor',)+tuple(sorted((x,y)))) if x[1] or y[1] else lin(x[0]^y[0])
         return s.opq()
     def width(s,n):
         if isinstance(n,ast.Call) and isinstance(n.func,ast.Name):
@@ -1803,6 +1810,8 @@ def decided(L,a,b,par,R,edges=None,wide=False):
         return q==k
     every=set().union(*wr.values())
     A=An(); IN={k:[] for k in rpo}; IN[0].append((St(),None)); done=set(); res=[]
+    def give(q,st,src):   # (behind its own turn nobody asks a block what came in, but the edges)
+        if edges is not None or q not in done: IN[q].append((st,src))
     for k in rpo:
         done.add(k); ins=[x[0] for x in IN[k]]
         pend=[q for q in B[k].pred if q in pos and q not in done or q==k]
@@ -1825,13 +1834,14 @@ def decided(L,a,b,par,R,edges=None,wide=False):
                 else:
                     g=()
                     for x,y in zip(ins,v): g=ior(g,A.rng(x,y))
-                    A.AR[('phi',k,r)]=g or FULL; st.env[r]=A.atom(('phi',k,r))
+                    st.env[r]=A.atom(('phi',k,r),g or FULL)
             for key in ins[0].S:
                 if all(key in x.S for x in ins):
                     g=()
                     for x in ins: g=ior(g,x.S[key])
                     if g!=FULL: st.S[key]=g
             st.R=frozenset.intersection(*[x.R for x in ins])
+        if edges is None: IN[k]=[]
         live=True
         for x in lines[k]:
             i=x[0]
@@ -1844,7 +1854,7 @@ def decided(L,a,b,par,R,edges=None,wide=False):
             elif x[1]=='w':
                 for r in x[2]: st.env[r]=('cmp',None) if r.startswith('cr') else A.atom(('w',i,r))
                 for g in re.findall(r'goto (\w+);',x[3]):
-                    if g in lab: IN[lab[g]].append((st.copy(),i))
+                    if g in lab: give(lab[g],st.copy(),i)
             else:
                 c=None; neg=False; m=K_C1.match(x[2]); m2=K_C2.match(x[2])
                 if m:
@@ -1858,10 +1868,10 @@ def decided(L,a,b,par,R,edges=None,wide=False):
                         s2=st.copy()
                         if c: A.assume(s2,c,not neg)
                         for r in x[5]: s2.env[r]=('cmp',None) if r.startswith('cr') else A.atom(('w',i,r))   # what the arm writes on its way there
-                        IN[lab[g]].append((s2,i))
+                        give(lab[g],s2,i)
                 if t is True: live=False; break
                 if c: A.assume(st,c,neg)
-        if live and B[k].term in('cgoto','fall',None) and k+1<n and k+1 in B[k].succ: IN[k+1].append((st,('fall',k)))
+        if live and B[k].term in('cgoto','fall',None) and k+1<n and k+1 in B[k].succ: give(k+1,st,('fall',k))
     if edges is not None:
         for k in rpo:
             X=lines[k]; z=None

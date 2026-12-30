@@ -401,6 +401,19 @@ void CaptureStackHeaders(const u8 *device, StackHeaderSet &out);
   else
     CaptureStackHeaders(device, out);
 }
+// banjo-nx (2026-12-30, banjo_renut_record_bare): the same of a device in the guest's byte order, without a set to clear: true, none of its five
+// bound surfaces has a header to be kept (CaptureStackHeaders would leave the set empty). First the five words together (backend/queued.cpp
+// StackSurfaceBound's look, port 1633): 0x7xxxxxxx has the bits 0x70 of its first byte all set, so where one is set in none there is no such address.
+[[gnu::always_inline]] inline bool NoTargetHeaders(const u8 *device) {
+  static_assert(d3d::kDeviceOffsetRenderTargets + 16 == d3d::kDeviceOffsetDepthStencil);
+  uint64_t a, b;
+  u32 d;
+  std::memcpy(&a, device + d3d::kDeviceOffsetRenderTargets, 8);
+  std::memcpy(&b, device + d3d::kDeviceOffsetRenderTargets + 8, 8);
+  std::memcpy(&d, device + d3d::kDeviceOffsetDepthStencil, 4);
+  const uint64_t ab = a | b;
+  return ((u32(ab) | u32(ab >> 32) | d) & 0x70) != 0x70 && g_stack_header_mode == 2;
+}
 // Port 458 (2026-11-30; the cache-key audit): the header GetHostSurfaceLocked reads for 'surface_va' when it is not the
 // live one (a replayed operation's captured header, or the stack's last-bound fallback); false: the live words.
 bool KeptSurfaceDescLocked(u32 surface_va, d3d::SurfaceDesc &out);

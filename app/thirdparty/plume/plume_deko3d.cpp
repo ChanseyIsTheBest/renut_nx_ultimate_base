@@ -3576,7 +3576,7 @@ namespace plume {
         if (job->ok) {
             if (g_cacheStore)
                 g_cacheStore(key, job->ownDksh);
-            fresh->valid = loadCode(job->ownDksh, fresh->shader, job->request.name.c_str(), &fresh->vsInputs);
+            fresh->valid = loadCode(job->ownDksh, fresh->shader, job->request.name.c_str(), fresh.get());
             if (fresh->valid)
                 Deko3DGiveShaderWords(dk, *fresh);  // port 1662
         }
@@ -3753,7 +3753,7 @@ namespace plume {
     // Shader code: 16 MB blocks, bump allocated (deko3d maps every code block into its one code segment).
     static constexpr uint32_t CodeBlockSize = 16u << 20;
 
-    bool Deko3DDevice::loadCode(const std::vector<uint8_t> &dksh, DkShader &shader, const char *what, uint32_t *vsInputs) {
+    bool Deko3DDevice::loadCode(const std::vector<uint8_t> &dksh, DkShader &shader, const char *what, Deko3DShaderVariant *facts) {
         if (dksh.size() < 64)
             return false;
         // Behind port 1759: whoever made it (a compile, a cache, a package), code that never ends would stop the GPU for good.
@@ -3765,8 +3765,11 @@ namespace plume {
         // at byte 8 and programs_off at 16; the program header its type (0 vertex) and entrypoint; the program starts with
         // its shader program header (SPH type 1, shader type 1 for a vertex shader), whose words 6-9 map the 32 generic
         // attributes, 4 bits (x y z w) each: an attribute with none is never read.
-        if (vsInputs) {
-            *vsInputs = ~0u;
+        // Port 2173 (Deko3DPrePassGroup): and what a vertex or a pixel program does besides: words 0, 18 and 19 of a pixel one name what it writes.
+        if (facts) {
+            using Group = Deko3DPrePassGroup;
+            facts->vsInputs = ~0u;
+            facts->preFacts = Group::kStores;
             uint32_t controlSz = 0, programsOff = 0, type = 0, entry = 0;
             memcpy(&controlSz, dksh.data() + 8, 4);
             memcpy(&programsOff, dksh.data() + 16, 4);
@@ -3774,14 +3777,19 @@ namespace plume {
                 memcpy(&type, dksh.data() + programsOff, 4);
                 memcpy(&entry, dksh.data() + programsOff + 4, 4);
                 const uint64_t sph = uint64_t(controlSz) + entry;
-                uint32_t w[10];
-                if (type == 0 && sph + sizeof(w) <= dksh.size()) {
+                uint32_t w[20];
+                if (type <= 1 && sph + sizeof(w) <= dksh.size()) {
                     memcpy(w, dksh.data() + sph, sizeof(w));
                     if ((w[0] & 0x1F) == 1 && ((w[0] >> 10) & 0xF) == 1) {
                         uint32_t used = 0;
                         for (uint32_t a = 0; a < 32; a++)
                             used |= uint32_t(((w[6 + a / 8] >> ((a % 8) * 4)) & 0xF) != 0) << a;
-                        *vsInputs = used;
+                        facts->vsInputs = used;
+                        facts->preFacts = uint16_t(w[0] >> 16 & 1u ? Group::kStores : 0);
+                    } else if ((w[0] & 0x1F) == 2 && ((w[0] >> 10) & 0xF) == 5 && uint64_t(programsOff) + 26 <= dksh.size()) {
+                        facts->vsInputs = w[18];
+                        facts->preFacts = uint16_t((w[0] >> 16 & 1u ? Group::kStores : 0) | ((w[0] >> 15 & 1u) | (w[19] & 1u) ? Group::kKills : 0) |
+                                                   (w[19] & 2u ? Group::kNoJoin : 0) | (dksh[programsOff + 25] ? Group::kEarlyTests : 0));
                     }
                 }
             }
@@ -4232,7 +4240,7 @@ namespace plume {
             }
             auto fresh = std::make_unique<Deko3DShaderVariant>();
             if (have)
-                fresh->valid = loadCode(dksh, fresh->shader, shader->name.c_str(), &fresh->vsInputs);
+                fresh->valid = loadCode(dksh, fresh->shader, shader->name.c_str(), fresh.get());
             if (fresh->valid)
                 Deko3DGiveShaderWords(dk, *fresh);  // port 1662
             std::lock_guard<std::mutex> lock(variantMutex);
@@ -4371,6 +4379,50 @@ namespace plume {
         std::copy_n(desc.specConstants, desc.specConstantsCount, all.begin());
         all.back() = RenderSpecConstant(id, value);
         return all;
+    }
+
+    // Port 2173 (Deko3DPrePassGroup): what the state of a pipeline means for a pre-pass. 'vertex': its vertex shader.
+    static void givePrePassFacts(Deko3DGraphicsPipeline &p, const Deko3DShader *vertex) {
+        using Group = Deko3DPrePassGroup;
+        const DkDepthStencilState &d = p.depthStencil;
+        uint32_t facts = 0, mask = 0;
+        PLUME_FEW_TURNS
+        for (uint32_t i = 0; i < p.blendCount; i++) {
+            const uint32_t channels = p.colorWrite.masks >> 4 * i & 15u;
+            mask |= channels << 4 * i;
+            if (channels && (p.color.blendEnableMask >> i & 1u))
+                facts |= Group::kNotOpaque;
+        }
+        if (p.color.logicOp != DkLogicOp_Copy)
+            facts |= Group::kNotOpaque;
+        if (p.color.alphaCompareOp != DkCompareOp_Always || p.multisample.alphaToCoverageEnable)
+            facts |= Group::kKills;
+        if (d.depthTestEnable && d.depthWriteEnable) {
+            switch (d.depthCompareOp) {
+            case DkCompareOp_Never: break;
+            case DkCompareOp_Equal: facts |= Group::kWrites | Group::kEqualOnly; break;
+            case DkCompareOp_Less: facts |= Group::kWrites | Group::kLess; break;
+            case DkCompareOp_Lequal: facts |= Group::kWrites | Group::kLess | Group::kEqualPasses; break;
+            case DkCompareOp_Greater: facts |= Group::kWrites | Group::kGreater; break;
+            case DkCompareOp_Gequal: facts |= Group::kWrites | Group::kGreater | Group::kEqualPasses; break;
+            default: facts |= Group::kWrites; break;  // (any depth: no direction)
+            }
+        }
+        if (p.stencilEnabled) {
+            facts |= Group::kNoJoin;
+            const auto keeps = [](DkStencilOp fail, DkStencilOp pass, DkStencilOp depthFail) {
+                return fail == DkStencilOp_Keep && pass == DkStencilOp_Keep && depthFail == DkStencilOp_Keep;
+            };
+            if (p.stencilWriteMask && !(keeps(d.stencilFrontFailOp, d.stencilFrontPassOp, d.stencilFrontDepthFailOp) &&
+                                        keeps(d.stencilBackFailOp, d.stencilBackPassOp, d.stencilBackDepthFailOp)))
+                facts |= Group::kStencilWrites;
+        }
+        // A geometry shader; a vertex shader that reads textures, whose handles are bound for the view, not for what goes in front of it.
+        if (p.stageShaders[1] || !vertex || vertex->usage.textures || vertex->usage.texturesUnknown || !vertex->usage.texBindings.empty() ||
+            vertex->usage.txqMask || vertex->usage.tsxMask)
+            facts |= Group::kNoJoin;
+        p.preFacts = facts;
+        p.preMask = mask;
     }
 
     std::unique_ptr<RenderPipeline> Deko3DDevice::createGraphicsPipeline(const RenderGraphicsPipelineDesc &desc) {
@@ -4712,6 +4764,7 @@ namespace plume {
         for (uint64_t &g : p->groupHash)
             g |= 1;
         p->summarise();  // port 1452
+        givePrePassFacts(*p, stages[0]);  // port 2173
         Deko3DGiveStateNumbers(dk, *p);  // port 1662
         return p;
     }

@@ -174,6 +174,10 @@ void render_thread::RunFullRow(direct::Key me) {
   RunRow();
   g_delta.mutex.door.who = 0;  // (HoldFull gives it back)
 }
+#ifndef NEVER_HERE
+#define NEVER_HERE false
+#endif
+constexpr bool kNeverHere = NEVER_HERE;  // (by hand: the same draws are joined with 4600's off half all the time)
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::mt19937_64 rng(143);
@@ -253,7 +257,9 @@ int main() {
       std::memcpy(g_was.data(), device, d3d::kDeviceSnapshotSize);
       g_chain_seq = NextChainSeq();
       c.stale = c.StaleGroups() = 0;
-      c.always = rng() % 2 ? uint64_t(1) << 20 : 0;
+      c.always = rng() % 2 ? uint64_t(1) << 20 | uint64_t(rng() % 2) << 44 : 0;
+      banjo::renut_gpu::g_ab_off_plain = rng() % 4 && !kNeverHere ? 0 : 4600;  // (pgr4-nx, host slice 2: the off half has them in every record)
+      KeepAlwaysHere(c);
       g_draw_hot.mark_check = i % 2100 ? 41 : 9;
       c.check_at = c.stream_draws + u32(g_draw_hot.mark_check);
       g_verify = rng() % 5 == 0;
@@ -276,7 +282,7 @@ int main() {
           if (((stage ? ps : vs) >> (63 - g)) & 1 && rng() % 3)
             device[(stage ? kDeltaPixelF : kDeltaVertexF) + g * 64 + rng() % 64] ^= u8(1u << (rng() % 8));
     }
-    if (rng() % 300 == 0)  // the learned chunk changes with no mark: it is compared at every draw
+    if (rng() % 100 == 0)  // the learned chunk changes with no mark: it is compared at every draw
       if (c.always & (uint64_t(1) << 20))
         device[kTouchBit.at[20] + rng() % 60] ^= 1;
     native::g_touch[sh.dev_slot].chunks |= touched | (rng() & ~kReadTouchBits);

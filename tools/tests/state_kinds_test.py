@@ -61,6 +61,7 @@ template <size_t n> bool SameBytes(const void *a, const void *b) { return !std::
 @PLANE@
 @SCALARS@
 constexpr u32 kTextureFetchDeviceOffset = @FETCHES@;
+constexpr uint64_t kFsKeepStacked = 1;  // port 2127
 u32 g_fetch_3d_mask = 0, g_draw_cube_mask = 0, g_layout_epoch = 1, g_texture_epoch = 1, g_depth_epoch = 1;
 uint64_t TextureFrameLocked() { return 1; }
 struct HostSurface {} g_surfaces[2];
@@ -70,10 +71,17 @@ struct FastState {
       fx_words_viewed = 0, bind_layout_epoch = 1, layout_epoch = 1;
   uint64_t texture_frame = 0, steady_chunks[2] = {~0ull, ~0ull};
   bool textures_valid = false, tex_bytes_valid = false;
+  u32 named_slots = 0;
   u8 tex_fetch_bytes[32][24] = {};
   u32 tex_word_bytes[32] = {};
   BindEffects fx[32];
 };
+// (renut_object_slots_stood: object_fill_test.py. These draws are not of a recording.)
+struct DrawResources { u32 stood = 0; };
+const DrawResources *g_draw_resources = nullptr;
+enum { kFsObjectsQuickVerify = 64 };
+uint64_t FillSwitches() { return 0; }
+void VerifySlotsStood(const FastState &, const u8 *, u32) {}
 SharedConstants &DrawSharedLocked() { return g_draw_sc; }
 @TEXTURES@
 struct { bool behind_pass = false; } g_state_objects;  // (port 1892: state_object_row_test.py has the draws behind a pass)
@@ -145,7 +153,7 @@ int main() {
     }
     if (refill && mask) {  // RefillTexturesLocked
       ++refills;
-      const u32 stand = f.textures_valid && f.tex_bytes_valid ? mask & f.tex_bytes_mask & ~SlotsOfAnotherKind(f) & same : 0u;
+      const u32 stand = f.textures_valid && f.tex_bytes_valid ? mask & f.tex_bytes_mask & ~SlotsOfAnotherKind(f, refills & 1 ? kFsKeepStacked : 0) & same : 0u;
       for (u32 i = 0; i < 32; ++i)
         if (mask & ~stand & (1u << i)) block[i] = words(i);
       f.textures_valid = true, f.texture_mask = mask;

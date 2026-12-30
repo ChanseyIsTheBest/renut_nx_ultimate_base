@@ -92,5 +92,14 @@ with tempfile.TemporaryDirectory() as d:
                                                        ('/a/generated/x_recomp.0.cpp', mod), ('/a/generated/mod/x_recomp.0.cpp', mod),
                                                        ('/a/generated/x_recomp.0.cpp', os.path.join(d, 'copy')))] ==
           [False, True, True, False, False], "miss_report: another module's lines are left out")
+    for folder in ('port/default', 'port/mod', 'bare/mod'):  # port 2209: the program's code in a folder of its own
+        os.makedirs(os.path.join(d, folder))
+        open(os.path.join(d, folder, 'x_recomp.0.cpp'), 'w').write('')
+    port, bare = os.path.join(d, 'port'), os.path.join(d, 'bare')
+    check([miss_report.code_folder(f) for f in (port, os.path.join(port, 'default'), os.path.join(port, 'mod'), main, bare, '')] ==
+          [os.path.join(port, 'default'), os.path.join(port, 'default'), os.path.join(port, 'mod'), main, bare, ''],
+          "miss_report: generated/default is taken where generated holds no code of its own")
+    check([miss_report.other_module(p, miss_report.code_folder(port)) for p in ('/a/generated/default/x_recomp.0.cpp', '/a/generated/mod/x_recomp.0.cpp')] ==
+          [False, True], "miss_report: and its lines are then the program's")
 print('%d failed' % bad if bad else 'all ok')
 sys.exit(bad != 0)

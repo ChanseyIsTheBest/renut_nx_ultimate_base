@@ -8,6 +8,13 @@ calls. What a key below costs is then paid by the game's drawing thread. If that
 1,000 a frame, that are made by a very busy thread, over 70 % of its core. That thread has no room for the renderer's work.
 Measure such a game both ways, and write `renut_direct = false` into its toml where that is faster.
 
+**What our games say (30 December 2026):** None of our games has shown that. Few draws alone are no
+reason for a render thread: Beautiful Katamari, well below 1,000 a frame, costs the same without one in its hub (10.94
+ms a frame against 10.97) and 2.4 % less in its levels, with 22 ms of input lag instead of 41. It cost 9.8 % more at
+first; the work behind that could be taken out, which is easier with one thread. The games that lost frames at first
+draw more (Sonic Transformed 1,370 to 4,300 a frame, Project Gotham Racing 3 and 4 and Nuts & Bolts 3,400 to 5,200). Not
+tried: few draws and a thread that busy at once (Katamari's is a quarter busy in the hub).
+
 Keys of the ultimate base that cost Renut's render thread time, whether or not the game needs them. Each one either
 checks every draw or replay for a case that some games never have, or measures. This page says what each costs, which
 line of the port's own log says whether the game needs it, and what the ports have found so far.

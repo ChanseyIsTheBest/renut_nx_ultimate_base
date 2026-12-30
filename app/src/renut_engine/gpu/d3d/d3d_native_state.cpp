@@ -446,6 +446,11 @@ void TagResourceFence(Device device, u32 resource, bool read_fence) {
 }
 
 }  // namespace renut::gpu::native
+REXCVAR_DEFINE_BOOL(banjo_renut_recorders_plain, true, "Banjo/Enhancements",
+                    "The state, sampler, texture, stream, index, declaration and shader setters of a device that records a command buffer (the "
+                    "frame jobs) take the hooks' short way, which was the drawing device's alone (d3d_native_setters.h: PlainDevice; A/B "
+                    "4258). The same words and marks. false: the general way, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, renut_header_prefetch_ahead);  // (defined with renut_stream_prev_prefetch, below)
 REXCVAR_DECLARE(bool, renut_stream_prev_prefetch);
 REXCVAR_DECLARE(bool, renut_header_prefetch_two);  // renut-ultimate (2026-12-18, A/B 719)
@@ -456,6 +461,16 @@ REXCVAR_DECLARE(int32_t, katamari_diag_viewport_log_s);  // hooks/state.cpp
 REXCVAR_DEFINE_BOOL(renut_code_ahead, true, "Banjo/Enhancements",
                     "Port 1720 (Switch): the code of the drawing thread's seldom Direct3D calls (a pass's targets, viewport, clear, "
                     "resolve, the kick and the swap) is asked for some calls ahead, in the last frame's order. In-run A/B 1142");
+REXCVAR_DEFINE_BOOL(renut_header_pairs, true, "Renut",
+                    "Host slice 5 (renut_header_prefetch_ahead): when many of a frame's setter calls are not where the last frame's "
+                    "list of headers has them, the place in it is found again by two calls that follow each other, wherever they "
+                    "stand. Hints only. In-run A/B 4902")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_code_ahead_fold, true, "Renut",
+                    "Host slice 5 (Switch, renut_code_ahead): a row of predication calls, one a draw where a game draws its main "
+                    "pass in tiles, is one call of the last frame's order, which holds 1016 instead of 248. Hints only. In-run A/B "
+                    "4900")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 namespace renut::gpu::native {
 // pgr4-nx (2026-12-10, the game thread's host code; renut_header_prefetch_ahead, A/B 598). The census of e147c on the
 // line: SetTexture 104,500 calls a second at 206 ns, SetStreamSource 98,000 at 193 ns: each waits on one guest header
@@ -470,7 +485,8 @@ namespace renut::gpu::native {
 // call, each from a line of its own). Port 1403: the list itself is header_seq.h's.
 namespace setters {
 static HeaderWords g_header_words;
-constinit HeaderSeq g_header_seq(g_header_words);
+static HeaderPairs g_header_pairs;  // host slice 5 (zeros)
+constinit HeaderSeq g_header_seq(g_header_words, &g_header_pairs);
 }  // namespace setters
 // pgr4-nx (2026-12-11, A/B 610; see SetterHot in d3d_native.h): the setter line, once a frame (the copies are kept by
 // SyncSetterHot at every write of their globals).
@@ -553,6 +569,11 @@ void PublishPlainDevice() {
   for (const bool one : holds)
     usual = usual && one;
   g_setter_hot.plain = PlainDeviceWord(h, usual, kTouchSlots, kRound3All);
+  // banjo-nx (2026-12-29, banjo_renut_recorders_plain): a recording device's slot is its own and is neither logged nor asked ahead for, so
+  // of the conditions those are left that hold for every device. (Either way leaves the same words and marks: a call may see the old answer.)
+  static const bool recorders = REXCVAR_GET(banjo_renut_recorders_plain);
+  g_setter_hot.recorders_plain = recorders && usual && h.on && h.fixed_states && h.fixed_samplers && h.touch_compare && h.tags_apart &&
+                                 h.round3 == kRound3All && banjo::renut_gpu::g_ab_off_plain != 4258;
 }
 u32 PlainDeviceMissing() {
   const SetterSwitches &s = setters::g_header_seq.is;
@@ -611,7 +632,12 @@ void DirtyPending(Device d, u32 word, u64 bits) { d.SetPending(word, d.Pending(w
   const bool two_key = ::rex::LatchedFlag(two_key_slot, [] { return bool(REXCVAR_GET(renut_header_prefetch_two)); });
   s.two = two_key && !::banjo::renut_gpu::H30AbOff(ab, 719) ? 1 : 0;  // renut-ultimate (2026-12-18, A/B 719)
   s.stay = ab == 1141 ? 0 : ab == 1144 ? 1 : 2;  // ports 1643 and 1725
+  static std::atomic<int8_t> pairs_slot{0};  // host slice 5
+  s.pairs = ::rex::LatchedFlag(pairs_slot, [] { return bool(REXCVAR_GET(renut_header_pairs)); }) && ab != 4902 ? 1 : 0;
   g_code_ahead.order.on = REXCVAR_GET(renut_code_ahead) && ab != 1142;  // port 1720
+  static std::atomic<int8_t> code_fold_slot{0};  // host slice 5
+  const bool code_fold = ::rex::LatchedFlag(code_fold_slot, [] { return bool(REXCVAR_GET(renut_code_ahead_fold)); });
+  g_code_ahead.order.fold = code_fold && ab != 4900;
   s.frames = 0;  // port 1648
   s.read_ab = ab;
   RefreshSetterHot();  // pgr4-nx (2026-12-11, A/B 610)
@@ -692,6 +718,20 @@ void setters::SetTextureLook(u64 plain, u8 *base, u32 sampler, u32 texture) {
 }
 void setters::SetStreamSourceLook(u64 plain, u8 *base, u32 stream, u32 vertex_buffer, u32 offset, u32 stride) {
   PlainSetStreamSource<true>(PlainDevice(plain, base), stream, vertex_buffer, offset, stride);
+}
+// banjo-nx (2026-12-29, banjo_renut_recorders_plain): the three for a recording device. The header list is the drawing thread's; a device
+// with a fence of its own (none records with one) goes the general way, which looks at a resource's fence before it writes it.
+bool setters::RecordingSetTexture(u64 plain, u8 *base, u32 sampler, u32 texture) {
+  const PlainDevice d(plain, base);
+  return !d.Raw(off::FenceTag) && PlainSetTexture<false, false>(d, sampler, texture);
+}
+bool setters::RecordingSetStreamSource(u64 plain, u8 *base, u32 stream, u32 vertex_buffer, u32 offset, u32 stride) {
+  const PlainDevice d(plain, base);
+  return !d.Raw(off::FenceTag) && PlainSetStreamSource<false, false>(d, stream, vertex_buffer, offset, stride);
+}
+bool setters::RecordingSetIndices(u64 plain, u8 *base, u32 index_buffer) {
+  const PlainDevice d(plain, base);
+  return !d.Raw(off::FenceTag) && PlainSetIndices<false>(d, index_buffer);
 }
 void SetTexture(Device device, u32 sampler, u32 texture) {
   if (!device || sampler >= kTextureSamplers)

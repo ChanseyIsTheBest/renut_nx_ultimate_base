@@ -5,8 +5,8 @@
 // ui_upscale_mako_fast_ps.deko3d.glsl (the source bound, the middle tap from the four loads, the flat test) with the eight
 // samples summed in packed halves: each textureLod's PACKs make it a TEXS.F16 (uam patch 19, app/thirdparty/uam/PATCHES.md:
 // red and green in one register, blue and alpha in another, no conversion), one HMUL2 / HFMA2 per pair and tap; the sum back
-// to f32 for MAKO's clamps (the Tegra X1 has no half min / max) and the middle tap added there. uam: 292 instructions and 48
-// registers, against the FP32 fast form's 304 and 53 and the plain port's 316 and 72 (without patch 19 this file is 356).
+// to f32 for MAKO's clamps (the Tegra X1 has no half min / max) and the middle tap added there. uam: 279 instructions (292
+// before port 2167's gathers) and 48 registers, against the FP32 fast form's 304 and 53 and the plain port's 316 and 72 (without patch 19 this file is 356).
 // Halves carry 11 bits of mantissa: an 8-bit source's taps exactly, their weighted sum to about 1/2048 of its size.
 // MAKO: github.com/eugeniosegala/MAKO, engine/mako-render/src/shaders/spatial_scaling.comp, GPL-3.0-or-later.
 //   scale      1 / the source's size        param0  the sharpness, 0 to 1 (renut_mako_sharpness)
@@ -66,14 +66,15 @@ void main()
     vec2 pos = in_var_TEXCOORD0 * sourceSize - 0.5;
     vec2 bf = floor(pos);
     vec2 fr = pos - bf;
-    ivec2 b = ivec2(bf);
-    ivec2 mx = ivec2(sourceSize) - 1;
-    ivec2 c0 = clamp(b, ivec2(0), mx);
-    ivec2 c1 = clamp(b + 1, ivec2(0), mx);
-    vec4 t00 = texelFetch(dk_src, c0, 0);
-    vec4 t10 = texelFetch(dk_src, ivec2(c1.x, c0.y), 0);
-    vec4 t01 = texelFetch(dk_src, ivec2(c0.x, c1.y), 0);
-    vec4 t11 = texelFetch(dk_src, c1, 0);
+    // Port 2167 (Sonic Unleashed's port, SwitchMakoGather, 2026-12-30): the four texels a channel at a time, from the place between them (no
+    // rounding there takes others; past the edge the sampler clamps, as the whole numbers did). No pixel needs their four places then.
+    vec2 between = (bf + 1.0) * inv;
+    vec4 reds = textureGather(dk_src, between, 0), greens = textureGather(dk_src, between, 1);
+    vec4 blues = textureGather(dk_src, between, 2), alphas = textureGather(dk_src, between, 3);
+    vec4 t00 = vec4(reds.w, greens.w, blues.w, alphas.w);
+    vec4 t10 = vec4(reds.z, greens.z, blues.z, alphas.z);
+    vec4 t01 = vec4(reds.x, greens.x, blues.x, alphas.x);
+    vec4 t11 = vec4(reds.y, greens.y, blues.y, alphas.y);
     vec4 lmin = min(min(t00, t10), min(t01, t11));
     vec4 lmax = max(max(t00, t10), max(t01, t11));
     vec4 bilinear = mix(mix(t00, t10, fr.x), mix(t01, t11, fr.x), fr.y);

@@ -113,14 +113,17 @@ def source():
             ('render/draw.cpp', 'void ForgetSpecKeepLocked(', 'SteadyOffLocked();'), ('render/fsr3_scene.cpp', 'void SetLiveLocked(', 'SteadyOffLocked();')]
     for f, head, end in ends:
         check('%s ends a steady run' % re.search(r"(\w+)\((\) \{)?$", head).group(1), end in body(read(*f.split('/')), head))
-    check('both ends leave no steady draw behind them', 'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestateAsk;' in t[t.index('void SteadyOffLocked() {'):][:120] and
+    check('both ends leave no steady draw behind them', 'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestateAsk, g_short.seq = 0;' in t[t.index('void SteadyOffLocked() {'):][:140] and
           body(t, 'void SteadyPassedLocked() {').endswith('\n  f.steady_seq = 0;'))
     s = read('d3d', 'hooks', 'state.cpp')
     check('so does an occlusion query\'s begin or end', re.search(r'g_occlusion_query_open = begin;\s*SteadyOffLocked\(\);', s) is not None and
           len(re.findall(r'g_occlusion_query_open = (?!false)', s)) == 1)
     check('and the partial UI depth', len(re.findall(r'g_uip\.active = true;\s*SteadyOffLocked\(\);', t)) == len(re.findall(r'g_uip\.active = true;', t)) == 1)
     # Port 1604: the thin entry. What it leaves to the other way is just what that way asks before the steady draw.
-    entry = body(t, 'bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {')
+    entry = body(t, '[[gnu::always_inline]] inline bool DrawBehindEntryLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay, uint64_t entry) {')
+    check('every draw goes through it, but the ones the view does not see (port 2166)', body(
+        t, 'bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {').replace('[[likely]]  // (on in this game)', '[[unlikely]]').rstrip().endswith(
+        'if (entry & kEwViewCull) [[unlikely]]\n    return DrawSeenLocked(device_state, call, replay, entry);\n  return DrawBehindEntryLocked(device_state, call, replay, entry);'))
     # Port 1801: a draw behind the kept one with other fields is asked for its state's object first; not found, the kept state is asked for no
     # more (SteadyFieldsLocked takes it back) before the other way runs.
     inl = read('render', 'state_objects.inl')
@@ -138,9 +141,12 @@ def source():
     before = t[t.index('inline bool DrawOneLocked('):]
     before = before[:before.index('SteadyDrawLocked(')]
     asked = set(re.findall(r'\bew & (kEw\w+)', rest[:rest.index('DrawOneLocked(')] + before)) - {'kEwStrips'}
-    named = set(re.findall(r'kEw\w+', re.search(r'kEwBeforeSteady = ([^,]*),', t).group(1)))
+    named = set(re.findall(r'kEw\w+', re.search(r'kEwBeforeAny = ([^,]*),', t).group(1)))
     check('the switches asked before a steady draw are the ones that keep the entry from it: %s' % sorted(named), asked == named and
           '(ew & (kEwMade | kEwBeforeSteady)) == kEwMade' in entry)
+    # (pgr4-nx, host slice 1: with the half of an A/B that shuts this way, or the state objects', alone.)
+    check('and both short ways ask all of them', 'kEwBeforeSteady = kEwBeforeAny | kEwSteadyShut,' in t and 'kEwBeforeObject = kEwBeforeAny | kEwObjectsShut,' in t and
+          len(re.findall(r'\(ew & \(kEwMade \| kEwBeforeObject\)\)', inl)) == 3 and 'kEwBeforeSteady' not in inl)
     check('the fields are asked before all else, and a state not made yet is made before it is used', re.search(
         r'if \(steady::Follows\(f\.steady_seq, g_chain_hint\.seq\) && SteadyFieldsLocked\(f, g_chain_hint\.fields\)\)', entry) is not None and
           '(f.steady_headers != kSteadyNotMade || SteadyMakeLocked(f, ew))' in entry and
@@ -150,8 +156,14 @@ def source():
     check('a run is counted before the next draw of any other way, and before the report', rest.index('SteadyRunCount();') < rest.index('EntrySwitches()') and
           'SteadyRunCount();' in body(t, 'void SteadyFoldLocked() {'))
     check('a run\'s first number is set with the state\'s and taken with it', t.count('f.steady_armed = f.steady_seq;') == 1 and
-          re.search(r'steady_seq = 0;[^\n]*\n\s*g_fast_single\.steady_armed = 0;', t) is not None and len(re.findall(r'steady_armed = ', t)) == 5 and
+          re.search(r'steady_seq = 0;[^\n]*\n\s*g_fast_single\.steady_armed = 0;', t) is not None and len(re.findall(r'steady_armed = ', t)) == 6 and
           len(re.findall(r'steady_armed = ', inl)) == 1 and inl.index('SteadyRunCount();') < inl.index('f.steady_armed = f.seq;'))
+    # banjo-nx (2026-12-29): the sixth place, a replayed draw's own entry (DrawReplayedLocked): the run counted, then both numbers taken.
+    check('a replayed draw that goes another way ends the run as the general entries do', re.search(
+        r'if \(f\.steady_armed\)\s*SteadyRunCount\(\);\s*f\.steady_seq = 0;[^\n]*\n\s*f\.steady_armed = 0;\s*f\.steady_restate = kRestateAsk;'
+        r'\s*if \(way\.split && \(!way\.split_gate \|\| UploadRing::PastFirst\(\)\)\)[^\n]*\s*SplitWhenLongLocked\(\);\s*return ShortNotLocked\(device_state, call, replay, way, nullptr\);', t) is not None and
+          re.search(r'const int fast = FastDrawLocked<true>\(device_state, call, &replay, made, way\.fw, way\.ft\);\s*if \(!fast\) \[\[unlikely\]\]\s*'
+                    r'return DrawStateLockedInner\(device_state, call, &replay\);', read('render', 'short_draw.inl')) is not None)
     # What the kept draw left bound is compared whole: nothing else may stand among those bytes, and only a draw that found its own arms it.
     first = t[t.index('struct BoundFirst {'):]
     first = re.findall(r'^  (?:const )?[\w:]+ \*?(\w+) = ', first[:first.index('\n};')], re.M)[:5]
@@ -165,7 +177,7 @@ def source():
           'f.steady_seq = 0;' in asks)
     notes = fast[fast.index('const bool can = '):]
     notes = notes[:notes.index('#endif')]
-    check('the fast draw notes what is its own', '(fetch_none || Ft(ft, kFtSteadyFetch)) && !exports_pending && !tex_objects;' in notes and 'f.steady_fetch = !fetch_none && (' in notes and 'f.steady_seq = can ? chain.seq : 0;' in notes and
+    check('the fast draw notes what is its own', '(fetch_none || Ft(ft, kFtSteadyFetch)) && !exports_pending && !tex_objects &&\n                   !skins;' in notes and 'f.steady_fetch = !fetch_none && (' in notes and 'f.steady_seq = can ? chain.seq : 0;' in notes and
           'f.steady_bound[0] = g_bound.generation;' in notes and 'f.steady_headers = kSteadyNotMade;' in notes)
     # Every field of the kept state that only a steady draw reads is set by one of the two (or by what a steady draw does itself).
     state = t[t.index('struct FastState {'):]
@@ -225,9 +237,11 @@ def source():
     check('a state of a slot no kept answer has is not steady', re.search(r'if \(!f\.textures_valid\)[^;]*\n\s*f\.steady_seq = 0;', steady) is not None)
     # What else the fast draw does for other textures: a new place must be looked at (does a refilled steady draw need it?).
     uses = [l.strip() for l in fast.split('\n') if re.search(r'\btextures_inputs\b', l.split('//')[0])]
-    known = ('const bool textures_inputs = ', 'const bool check_textures = exports_pending', 'if ((!kUsual && textures_inputs)', '} else if (textures_inputs && r <',
+    known = ('const bool textures_inputs = ', 'const bool check_textures = exports_pending', 'if (stale || !f.export_textures_ok || textures_inputs)', 'if ((!kUsual && textures_inputs)', '} else if (textures_inputs && r <',
              'if (!textures_inputs && !tex_objects && Fw(fw, kFwKeptHeaders))', 'const bool skip_textures = ', '} else if (textures_inputs) [[likely]] {',
-             'const bool moved[kSwCount] = ')
+             'const bool moved[kSwCount] = ',
+             'if (!textures_inputs && __builtin_expect(Ft(ft, kFtKeptHeadersShort)',  # port 2205: the same-textures side only
+             '} else if (textures_inputs && tex_objects && !steady_on')  # recorded draws' slots (renut_object_fill_short): a fill as the one below it
     check('the fast draw asks nothing more of a draw with other textures (%d places)' % len(uses), all(u.startswith(known) for u in uses) and len(uses) >= 8)
     after = fast[fast.index('// The bools and the alpha test'):]
     # (f.fx: only in the alpha test's proof, which a refilled steady draw asks again: port 1547)

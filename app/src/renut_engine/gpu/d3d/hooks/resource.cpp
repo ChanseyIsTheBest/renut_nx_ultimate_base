@@ -1498,6 +1498,18 @@ LevelSize LevelLayout(u32 texture, u32 level) {
   return out;
 }
 
+// pgr4-nx, host slice 5, 2026-12-30 (renut_surface_desc_short, A/B 4903): LevelLayout's width and height alone, for a description that asks
+// for nothing else: no format's bits, no alignment, no pitch and no size. 'type' is the texture's ResourceType.
+void LevelWidthHeight(u32 texture, u32 type, u32 level, u32 &width, u32 &height) {
+  u32 depth;
+  TextureDimensions(texture, width, height, depth);
+  if (type == 4 || level == 0)
+    return;
+  const u32 b2 = (LoadU32(texture + 0x28) >> 31) * 2;
+  width = std::max(Shr(width - b2, level), 1u) + b2;
+  height = std::max(Shr(height - b2, level), 1u) + b2;
+}
+
 // The D3DFORMAT a texture header describes (Get2DSurfaceDesc's): the GPU
 // format and its flags from dword 1, the swizzle from dword 3, the sign and
 // endian bits from dword 0.
@@ -1521,6 +1533,18 @@ u32 HeaderFormat(u32 texture) {
 void Get2DSurfaceDesc(u32 texture, u32 level, mapped_u32 desc) {
   if (!desc)
     return;
+  if (texture && (native::g_setter_hot.round4 & native::kRound4ShortDesc)) [[likely]] {  // host slice 5
+    const u32 type = ResourceType(texture), format = HeaderFormat(texture);
+    u32 width, height;
+    LevelWidthHeight(texture, type, level, width, height);
+    // ('desc' is the caller's own: it does not lie over the header.)
+    desc[0] = format;
+    desc[1] = d3d::early::TextureTypeOut(type, d3d::kEarlyTextureTypes);
+    desc[2] = desc[3] = desc[4] = desc[5] = 0u;
+    desc[6] = width;
+    desc[7] = height;
+    return;
+  }
   const LevelSize layout = LevelLayout(texture, level);
   desc[0] = HeaderFormat(texture);
   desc[1] = d3d::early::TextureTypeOut(ResourceType(texture), d3d::kEarlyTextureTypes);  // port 1107

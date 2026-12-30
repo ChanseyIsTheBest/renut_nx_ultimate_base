@@ -254,6 +254,7 @@ constexpr u32 kPendingMisc = 4;     // m_MiscPacket and friends
 constexpr u32 kBlendState = 0x2E40;       // D3D blend: src 0-4, op 5-7, dest 8-12, alpha at 16+ (katamari-nx: 0x2E50->0x2E40)
 constexpr u32 kBlendFlags = 0x2E44;       // 31 blend enable, 30 separate alpha, HiZ fields (katamari-nx: 0x2E54->0x2E44)
 constexpr u32 kScissorTestEnable = 0x2E48;  // katamari-nx: 0x2E58->0x2E48
+static_assert(kScissorTestEnable == d3d::kDeviceOffsetScissorTestEnable);  // port 2178
 constexpr u32 kColorWriteEnable = 0x2E4C;  // [4] (katamari-nx: 0x2E5C->0x2E4C)
 constexpr u32 kZEnable = 0x2E5C;  // katamari-nx: 0x2E6C->0x2E5C
 constexpr u32 kStencilEnable = 0x2E60;  // katamari-nx: 0x2E70->0x2E60
@@ -1566,6 +1567,10 @@ template <bool Look>
 }
 // Port 1831: whether a setter that brings something new asks for what the draw will look up of it.
 [[gnu::always_inline]] inline bool AsksForRecords() { return (g_setter_hot.round4 & kRound4AskRecords) != 0; }
+// banjo-nx (2026-12-29, banjo_renut_recorders_plain): the three for a recording device; false: the general setter has to.
+[[gnu::noinline]] bool RecordingSetTexture(u64 plain, u8 *base, u32 sampler, u32 texture);  // d3d_native_state.cpp
+[[gnu::noinline]] bool RecordingSetStreamSource(u64 plain, u8 *base, u32 stream, u32 vertex_buffer, u32 offset, u32 stride);
+[[gnu::noinline]] bool RecordingSetIndices(u64 plain, u8 *base, u32 index_buffer);
 [[gnu::noinline]] void SetTextureLook(u64 plain, u8 *base, u32 sampler, u32 texture);  // d3d_native_state.cpp, the two
 [[gnu::noinline]] void SetStreamSourceLook(u64 plain, u8 *base, u32 stream, u32 vertex_buffer, u32 offset, u32 stride);
 
@@ -1580,14 +1585,15 @@ template <bool Look>
     const_cast<u32 *>(d.Guest<u32>(previous))[2] = fence;
 }
 
-template <bool Look = false>
+// ('Listed' false: a recording device's, whose headers are not in the drawing thread's list and whose draws ask for nothing ahead.)
+template <bool Look = false, bool Listed = true>
 [[gnu::always_inline]] inline bool PlainSetTexture(PlainDevice d, u32 sampler, u32 texture) {
   if (sampler >= kTextureSamplers) [[unlikely]]
     return false;
   const u32 slot = off::Textures + sampler * 4;
   const u32 previous = d.W(slot);
   if (texture) {
-    if (!NoteHeader<Look>(d, texture)) [[unlikely]] {
+    if (Listed && !NoteHeader<Look>(d, texture)) [[unlikely]] {
       SetTextureLook(d.id, d.base, sampler, texture);
       return true;
     }
@@ -1603,7 +1609,7 @@ template <bool Look = false>
         marks |= change.pair[k] ? TouchBitInChunks(fetch + 8 * k) : 0;
       }
       d.Mark(marks);
-      if (AsksForRecords()) [[likely]]  // port 1831
+      if (Listed && AsksForRecords()) [[likely]]  // port 1831
         ask_ahead::Texture(texture, d.W(fetch), d.W(fetch + 4));
     }
   } else if (g_setter_hot.null_clears) [[unlikely]] {
@@ -1615,14 +1621,14 @@ template <bool Look = false>
   return true;
 }
 
-template <bool Look = false>
+template <bool Look = false, bool Listed = true>
 [[gnu::always_inline]] inline bool PlainSetStreamSource(PlainDevice d, u32 stream, u32 vertex_buffer, u32 offset, u32 stride) {
   if (stream >= 16) [[unlikely]]
     return false;
   const u32 slot = off::StreamSources + stream * 4;
   const u32 previous = d.W(slot);
   if (vertex_buffer) {
-    if (!NoteHeader<Look>(d, vertex_buffer)) [[unlikely]] {
+    if (Listed && !NoteHeader<Look>(d, vertex_buffer)) [[unlikely]] {
       SetStreamSourceLook(d.id, d.base, stream, vertex_buffer, offset, stride);
       return true;
     }
@@ -1644,13 +1650,48 @@ template <bool Look = false>
 }
 
 // (Port 1644: it reads no header, so it has no place in the header list any more, nor a look for one.)
+template <bool Listed = true>
 [[gnu::always_inline]] inline bool PlainSetIndices(PlainDevice d, u32 index_buffer) {
   const u32 previous = d.W(off::IndexBuffer);
   if (previous)
     TagPrevious(d, previous);
   d.SetWordFrom(off::IndexBuffer, previous, index_buffer);
-  if (AsksForRecords() && previous != index_buffer && index_buffer)  // port 1831
+  if (Listed && AsksForRecords() && previous != index_buffer && index_buffer)  // port 1831
     ask_ahead::IndexHeader(d.Guest<u8>(index_buffer));
+  return true;
+}
+
+// pgr4-nx, host slice 5, 2026-12-30 (renut_quick_setters_more, A/B 4901): D3DDevice_Set{Vertex,Pixel}ShaderConstantB for the drawing
+// device. Project Gotham Racing 4 hands its sixteen pixel shader booleans over whenever one changed, several hundred times a frame.
+// The bits of 'count' (1 to 32) guest BOOLs, the first at the bottom. Sixteen go two words a load: bit 0 of a big-endian word is bit 24
+// of its bytes as they lie, so of a pair it is bits 24 and 56.
+[[gnu::always_inline]] inline u32 GatherBools(const u8 *data, u32 count) {
+  if (count == 16) [[likely]] {
+    u64 pairs = 0;
+    for (u32 k = 0; k < 8; ++k)
+      pairs |= (LoadRaw<u64>(data + 8 * k) >> 24 & 0x0000000100000001ull) << (2 * k);
+    return u32(pairs) | u32(pairs >> 31);
+  }
+  u32 bits = 0;
+  for (u32 k = count; k--;)
+    bits = bits << 1 | (LoadRaw<u32>(data + 4 * k) >> 24 & 1);
+  return bits;
+}
+// 'First': where the stage's four words of booleans begin (0x2780 or 0x2790). false: a call over a word's end (or without a register) is the
+// general way's. The tag (m_Pending's word 4) stays out of the drawing device.
+template <u32 First>
+[[gnu::always_inline]] inline bool PlainSetShaderConstantsB(PlainDevice d, u32 start, u32 data, u32 count) {
+  static_assert(First >> 6 == (First + 15) >> 6, "the four words lie on one line");
+  const u32 shift = start & 31;
+  if (start >= 128 || count - 1 > 31 - shift || !data) [[unlikely]]
+    return false;
+  const u32 mask = (count == 32 ? ~0u : (1u << (count & 31)) - 1) << shift;
+  const u32 at = First + (start >> 5) * 4, is = d.W(at);
+  const u32 value = (is & ~mask) | GatherBools(d.Guest<u8>(data), count) << shift;
+  if (value != is) {
+    d.Raw(at) = __builtin_bswap32(value);
+    d.Mark(TouchBit(First));
+  }
   return true;
 }
 
@@ -1665,6 +1706,30 @@ template <bool Look = false>
       if (u32(plain) != ctx.r3.u32) [[unlikely]]                                                         \
         return false;                                                                                    \
       const ::renut::gpu::native::setters::PlainDevice d(plain, base);                                                         \
+      __VA_ARGS__                                                                                        \
+    }                                                                                                    \
+  };
+
+// banjo-nx (2026-12-29, banjo_renut_recorders_plain): the short way for r3's device when it records a command buffer.
+[[gnu::always_inline]] inline u64 RecordingPlain(u32 va) {
+  if (!g_setter_hot.recorders_plain)
+    return kNoPlainDevice;
+  return RecordingDeviceWord(g_touch_map[TouchMapIndex(va)].load(std::memory_order_relaxed), va, kTouchSlots);
+}
+// RENUT_QUICK_HOOK for both: 'recording' says which one 'd' is.
+#define RENUT_QUICK_HOOK_RECORDERS(function, ...)                                                        \
+  template <>                                                                                            \
+  struct QuickHook<function> {                                                                           \
+    static constexpr bool kHas = true;                                                                   \
+    [[gnu::always_inline]] static bool Run(PPCContext &ctx, uint8_t *base) {                             \
+      u64 plain = ::renut::gpu::native::g_setter_hot.plain;                                              \
+      [[maybe_unused]] const bool recording = u32(plain) != ctx.r3.u32;                                  \
+      if (recording) {                                                                                   \
+        plain = ::renut::gpu::native::setters::RecordingPlain(ctx.r3.u32);                               \
+        if (plain == ::renut::gpu::native::kNoPlainDevice) [[unlikely]]                                  \
+          return false;                                                                                  \
+      }                                                                                                  \
+      const ::renut::gpu::native::setters::PlainDevice d(plain, base);                                   \
       __VA_ARGS__                                                                                        \
     }                                                                                                    \
   };

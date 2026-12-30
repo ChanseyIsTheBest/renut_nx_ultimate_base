@@ -337,6 +337,12 @@ static_assert(kDeviceOffsetTextures + 4 * kTextureFetchSlots <= kDeviceOffsetSci
 // clamps a clear to (katamari-nx: 0x3170->0x3160; blur-nx's XDK: 0x3218). A port at another XDK sets its own.
 constexpr u32 kDeviceOffsetViewport = 0x3160;
 static_assert(kDeviceOffsetViewport + 24 <= kDeviceOffsetScissorRect);  // port 1099 (with min and max z)
+// Port 2178: D3DRS_SCISSORTESTENABLE's word, which a clear reads out of the device's snapshot (render/draw.h). A port at another XDK sets its
+// own; d3d_native_setters.h checks that its setter writes the same word.
+constexpr u32 kDeviceOffsetScissorTestEnable = 0x2E48;
+static_assert(kDeviceOffsetScissorTestEnable >= kDeviceOffsetPrivateStates && kDeviceOffsetScissorTestEnable < kDeviceOffsetPrivateStatesEnd);
+static_assert(kDeviceOffsetScissorTestEnable + 4 <= kDeviceUnreadBegin || kDeviceOffsetScissorTestEnable >= kDeviceUnreadEnd,
+              "the words the render thread never reads hold none that a clear reads");
 // In m_TessellatorPacket, which holds registers 0x2280 on: VGT_HOS_CNTL
 // (tessellation mode in bits 0-1: 0 discrete, 1 continuous, 2 adaptive) and
 // the float VGT_HOS_MAX_TESS_LEVEL / VGT_HOS_MIN_TESS_LEVEL.

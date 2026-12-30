@@ -302,6 +302,7 @@ function(renut_gpu_setup TARGET)
         ${RENUT_GPU_DIR}/backend/cold_start.cpp  # port 1562
         ${RENUT_GPU_DIR}/backend/stage_ahead.cpp  # port 1564
         ${RENUT_GPU_DIR}/backend/stage_round.cpp  # port 1660
+        ${RENUT_GPU_DIR}/backend/pre_pass.cpp  # port 2173
         ${RENUT_GPU_DIR}/backend/gpu_profile.cpp
         ${RENUT_GPU_DIR}/backend/memory_report.cpp
         ${RENUT_GPU_DIR}/backend/native_window.cpp

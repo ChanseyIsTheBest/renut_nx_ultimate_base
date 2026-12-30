@@ -2553,6 +2553,8 @@ LateAlgebraicOpt::visit(Instruction *i)
 // pgr3-nx (2026-12-15, uam patch 16; each on unless its flag is set): 1073741824 GlobalOffsetFold also through the address
 // mask and sums of the bound vertex fetch (stripConstant), 2147483648 ConversionFold.
 // pgr3-nx (2026-12-15, uam patch 18; on unless its flag is set): 16777216 PostRASchedule.
+// Unleashed Recompiled's Switch port (2026-12-30) has 1048576 on by default (its console: the scene's pass 17.69 -> 15.41 ms, the same instructions;
+// no wait missing in 10,011 shaders). Here too since port 2187: the second word's bit 268435456 leaves it out.
 static unsigned banjoFlags = 1471;
 } // namespace nv50_ir
 extern "C" void nv50_ir_set_banjo_flags(unsigned flags) { nv50_ir::banjoFlags = flags; }
@@ -7214,6 +7216,60 @@ ExactForms::visit(BasicBlock *bb)
 }
 
 #include "codegen/nv50_ir_peephole_lights.inl"  // ports 2009 to 2011
+#include "codegen/nv50_ir_peephole_order.inl"  // uam patch 44
+
+// Uam patch 44 (nv50_ir.cpp, before registers are given out). how: a plan (PressureOrder), or ALL to look at every plan and take the best
+// by its estimate; plans then has them, best first, for further runs over the same shader, those last that seem to need more than limit
+// registers. 0: nothing was done.
+int
+banjoPressureOrder(Program *prog, unsigned how, unsigned *plans, int most, int limit)
+{
+   static const uint8_t targets[] = { 28, 30, 32, 35, 38, 40, 43, 46, 48, 52, 56, 60, 64, 72, 80 };
+   std::vector<PressureOrder> order(prog->allFuncs.getSize());
+   int f = 0, count = 0;
+   for (ArrayList::Iterator fi = prog->allFuncs.iterator(); !fi.end(); fi.next(), ++f)
+      if (!order[f].prepare(reinterpret_cast<Function *>(fi.get())))
+         return 0;
+   if (plans) {
+      struct Plan { unsigned how; int peak, length; };
+      std::vector<Plan> all;
+      for (unsigned way = 0; way < 4; ++way) {
+         for (unsigned target : targets) {
+            Plan p = { way * PressureOrder::FRONT | target, 0, 0 };
+            for (PressureOrder &o : order) {
+               o.plan(p.how);
+               p.peak = MAX2(p.peak, o.peak);
+               p.length += o.length;
+            }
+            bool known = false;
+            for (const Plan &q : all)
+               known = known || (q.peak == p.peak && q.length == p.length);
+            if (!known)
+               all.push_back(p);
+         }
+      }
+      // clocks a warp, for each warp that fits; two registers more than words, as the allocator mostly needs
+      std::stable_sort(all.begin(), all.end(), [limit](const Plan &a, const Plan &b) {
+         if ((a.peak + 2 > limit) != (b.peak + 2 > limit))
+            return a.peak + 2 <= limit;
+         return int64_t(a.length) * PressureOrder::warps(b.peak + 2) < int64_t(b.length) * PressureOrder::warps(a.peak + 2);
+      });
+      static const bool dump = uam_test_env("UAM_ORDER_DUMP") != nullptr;  // the PC tool
+      if (dump)
+         for (const Plan &p : all)
+            fprintf(stderr, "ORDER %u,%u peak %d length %d warps %d\n", p.how >> 8, p.how & 255, p.peak, p.length, PressureOrder::warps(p.peak + 2));
+      for (; count < most && count < int(all.size()); ++count)
+         plans[count] = all[count].how;
+      how = all[0].how;
+   }
+   for (PressureOrder &o : order)
+      o.commit(how);
+   static const bool verify = uam_test_env("UAM_VERIFY") != nullptr;  // the PC tool
+   if (verify)
+      for (ArrayList::Iterator fi = prog->allFuncs.iterator(); !fi.end(); fi.next())
+         banjoVerifySSA(reinterpret_cast<Function *>(fi.get()));
+   return plans ? count : 1;
+}
 
 bool
 Program::optimizeSSA(int level)

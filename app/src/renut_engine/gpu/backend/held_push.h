@@ -43,5 +43,7 @@ RENUT_HELD_HERE extern direct::HeldDraws g_held;        // port 1823, the turn's
 [[gnu::always_inline]] inline void RowHasMuch() { g_turn_words.spent.most = std::min(g_turn_words.spent.most, direct::HeldDraws::kMuch); }
 // Runs it, and what was left meanwhile, and gives the turn back ('me' has it, for a short hold).
 void RunFullRow(direct::Key me);
+// pgr4-nx, host slice 2, 2026-12-30: a held item's lines asked for, as each is while the one before it runs (render_thread.cpp AskHeld).
+void AskHeldLines(const direct::HeldDraw &draw);
 
 }  // namespace renut::gpu::render_thread

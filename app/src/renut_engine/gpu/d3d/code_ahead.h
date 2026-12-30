@@ -8,6 +8,13 @@
  *          of the one some calls further on (into the L2: a line of code is a line of memory there). Hints only: a wrong guess
  *          fetches lines nobody runs.
  *
+ * pgr4-nx, host slice 5, 2026-12-30 (renut_code_ahead_fold, A/B 4900): a game that draws its main pass in tiles sets the
+ * predication at every draw. Each was noted as a call, so a frame of Project Gotham Racing 4 has more of them than the list holds:
+ * from there on the place was lost, every further one searched the whole neighbourhood for nothing (0.13 ms a frame: CodeAsk and
+ * Find), and the passes behind it had no hints. A predication right after a predication is no news (its code has just run), so a
+ * row of them is one call of the list, and the list is longer. Behind a long row nothing asked for before it is in the L2 still:
+ * the call that ends it asks for all of the next ones, as a frame's first does.
+ *
  * The rule (CodeOrder) is plain C++, checked by tools/tests/code_ahead_test.cpp.
  */
 #pragma once
@@ -21,9 +28,11 @@ enum class CodeSite : uint8_t { kNone, kTarget, kDepth, kSurface, kViewport, kPr
 
 // The calls of a frame and of the one before, by number.
 struct CodeOrder {
-  static constexpr uint32_t kCalls = 248;   // a frame's noted calls: more are not noted
+  static constexpr uint32_t kCalls = 1016;  // a frame's noted calls: more are not noted
+  static constexpr uint32_t kCallsBefore = 248;  // (as many were it before A/B 4900: its off half)
   static constexpr uint32_t kAhead = 3;     // how many calls further on the code asked for is
   static constexpr uint32_t kSearch = 32;   // how far a place that is lost is looked for, on and back
+  static constexpr uint32_t kLongRow = 16;  // host slice 5: behind a row of so many folded calls what was asked for before it is gone
   static constexpr uint32_t kFront = 4, kEnd = 36;  // zeros before and behind a list: no call has the number 0
   static constexpr uint64_t kOnes = 0x111111111111ull;
   static_assert(uint32_t(CodeSite::kCount) <= 16 && kEnd >= kSearch + kAhead + 1);
@@ -31,6 +40,8 @@ struct CodeOrder {
   uint32_t read = kFront, write = kFront, cur = 0;
   uint32_t last_calls = 0;  // the last four calls of this frame, the newest on top: as they lie in a list
   bool on = false;
+  bool fold = true;  // host slice 5, A/B 4900: a row of the same call is one (Again), and all kCalls are noted
+  uint16_t row = 0;  // the calls folded since the last one noted (kLongRow is as good as any more)
   uint64_t recent = 0;  // the last calls made and asked for, four bits each: their code is in the L2 still
   alignas(64) uint8_t list[2][kFront + kCalls + kEnd] = {};
 
@@ -44,6 +55,13 @@ struct CodeOrder {
     uint32_t there;
     std::memcpy(&there, at - 3, 4);
     return (there ^ last_calls) >> 8 == 0;
+  }
+  // Host slice 5: is 'site' the call noted last? Its code has just run, and a row of them says nothing of the place: no Step for it.
+  [[gnu::always_inline]] bool Again(uint32_t site) {
+    if (!fold || last_calls >> 24 != site)
+      return false;
+    row += row < kLongRow;
+    return true;
   }
   // The place nearest to the one due where the last three calls stand; 0: none.
   [[gnu::noinline]] uint32_t Find(const uint8_t *last) const {
@@ -61,7 +79,7 @@ struct CodeOrder {
   template <class Ask>
   [[gnu::always_inline]] uint32_t Step(uint32_t site, Ask &&ask) {
     list[cur][write] = uint8_t(site);
-    write += write < kFront + kCalls - 1;
+    write += write < kFront - 1 + (fold ? kCalls : kCallsBefore);
     recent = recent << 4 | site;
     last_calls = last_calls >> 8 | site << 24;
     const uint8_t *const last = list[cur ^ 1];
@@ -70,6 +88,13 @@ struct CodeOrder {
       if (!Here(last + at) && !(at = Find(last)))
         return 0;  // (the place stays: three calls that go as they did find it again)
       from = 0;
+    }
+    if (row) {  // host slice 5
+      if (row >= kLongRow) {
+        recent = site;
+        from = 0;
+      }
+      row = 0;
     }
     read = ++at;
     for (uint32_t k = from; k < kAhead; ++k)
@@ -85,6 +110,7 @@ struct CodeOrder {
     cur ^= 1;
     read = write = kFront;
     last_calls = 0;
+    row = 0;
     recent = 0;  // (the wait for the display follows: nothing of this frame is in the cache at the next one's start)
   }
 };
@@ -114,8 +140,12 @@ void CodeAsk(CodeSite site);  // d3d_native_state.cpp
 // A seldom call of the drawing thread is done (or begins, a kick and the Swap): what comes some calls on is asked for.
 [[gnu::always_inline]] inline void CodeStep([[maybe_unused]] CodeSite site) {
 #if defined(__SWITCH__)
-  if (g_code_ahead.order.on) [[likely]]
+  if (g_code_ahead.order.on) [[likely]] {
+    // (host slice 5: the predication alone comes in rows, one a draw; the other calls' code stays as it was)
+    if (site == CodeSite::kPredication && g_code_ahead.order.Again(uint32_t(site)))
+      return;
     CodeAsk(site);
+  }
 #endif
 }
 

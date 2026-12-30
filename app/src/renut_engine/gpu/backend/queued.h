@@ -27,6 +27,11 @@ namespace renut::gpu {
 void SnapshotDeltasNewFrame();
 // Port 1817 (renut_direct_ring_rows): the held draws, clears and resolves (render_thread.cpp RunHeld) are run, all of them: the turn's holder says so.
 void HeldRowDone();
+// pgr4-nx, host slice 2, 2026-12-30 (renut_direct_rows_short): what runs the plain draws that lie one behind the other in a row, for this row; null: each
+// goes by its own function (direct_batch.h HeldDraws::Run's 'some').
+namespace direct { struct HeldDraw; }
+using RunSomeHeld = uint32_t (*)(const direct::HeldDraw *list, uint32_t count, uint32_t left);
+RunSomeHeld HeldRowWay();
 // Port 1871: the word beside the draws' lock where the renderer's turn is kept with renut_direct (direct_turn.h Door).
 std::atomic<uint32_t> &TurnBesideDrawLock();
 // Port 1876 (renut_direct_safe_suspend; render_thread.cpp StopOutside): the locks of the draws' side (the draws', the held clears', the waiting

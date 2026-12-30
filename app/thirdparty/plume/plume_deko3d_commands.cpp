@@ -525,14 +525,39 @@ namespace plume {
         p.bindRoom = all && room < 0xFFFF ? uint16_t(room) : uint16_t(0);
     }
 
+    // Port 2173 (plume_deko3d_pre_pass.inl, at this file's end).
+    struct PrePassShared;
+    static PrePassShared *g_prePass = nullptr;  // from the first list begun with Deko3DOptions::prePass on
+    static bool g_prePassLate = false;          // a list was begun without it: its pushes were not kept
+    struct PrePassDraw {
+        DkPrimitive prim;
+        uint32_t count, instances, first;
+        int32_t base;
+        uint32_t firstInstance;
+        bool indexed;
+    };
+    static uint32_t *prePassKept(Deko3DCommandList *list, uint64_t address, uint32_t uboSize, uint32_t offset, uint32_t size);
+    static void prePassBegins(Deko3DCommandList *cl);
+    static void prePassListEnds(Deko3DCommandList *cl);
+    static void prePassTargets(Deko3DCommandList *cl, const Deko3DFramebuffer *f);
+    static bool prePassDraw(Deko3DCommandList *cl, uint32_t next, const PrePassDraw &d);
+    static void prePassBias(Deko3DPrePass *p, float bias, float clamp, float slope);
+    static void prePassQuery(Deko3DCommandList &list, uint32_t index);
+    static void prePassSubmit(DkQueue queue, const Deko3DPrePass &p);
+    static void deletePrePass(Deko3DPrePass *p);
+
     // Room for 'count' words written in place, or null: the call then.
     [[gnu::always_inline]] static inline uint32_t *ownRoom(const Deko3DCommandList *list, uint32_t count) {
-        return list->ownWords ? words::Room(list->cmd, count) : nullptr;
+        return list->ownWords & Deko3DCommandList::kOwn ? words::Room(list->cmd, count) : nullptr;
     }
 
     // Port 1661: the renderer's constants, the texture sizes and the push constants: the same small function for all of them. deko3d's saves eight
     // registers for its call of memcpy; this one needs none.
     [[gnu::noinline]] void Deko3DPushWords(Deko3DCommandList *list, uint64_t address, uint32_t uboSize, uint32_t offset, uint32_t size, const void *data) {
+        if (list->ownWords & Deko3DCommandList::kKeep) [[unlikely]] {  // port 2173
+            if (uint32_t *const kept = prePassKept(list, address, uboSize, offset, size); kept && kept != data)
+                memcpy(kept, data, size);
+        }
         if (uint32_t *const w = ownRoom(list, size / 4 + 7)) [[likely]] {
             if (size >= 128 && list->emptyLines)  // port 1669
                 words::EmptyLines(w + 7, size / 4);
@@ -570,10 +595,46 @@ namespace plume {
             if (uint32_t *const w = ownRoom(list, size / 4 + 7)) [[likely]] {
                 if (size >= 128 && list->emptyLines)  // port 1669
                     words::EmptyLines(w + 7, size / 4);
+                if (list->ownWords & Deko3DCommandList::kKeep) [[unlikely]] {  // port 2173: turned round where they are kept, then copied
+                    if (uint32_t *const kept = prePassKept(list, address, uboSize, offset, size)) {
+                        words::Swap(kept, data, size / 4, nanFlush);
+                        return words::Done(list->cmd, words::PushConstants(w, address, uboSize, offset, kept, size / 4));
+                    }
+                }
                 return words::Done(list->cmd, words::PushSwapped(w, address, uboSize, offset, data, size / 4, nanFlush));
             }
         }
         pushUniformInPieces(commandList, address, uboSize, offset, data, size, nanFlush);
+    }
+    // banjo-nx (2026-12-29): see plume_deko3d.h.
+    void Deko3DPushUniformGathered(RenderCommandList *commandList, uint64_t address, uint32_t uboSize, uint32_t offset,
+                                   const uint8_t *const *pieces, uint32_t count, bool nanFlush) {
+        auto *const list = static_cast<Deko3DCommandList *>(commandList);
+        if (count - 1u < 16u && address && list && offset + count * 64 <= uboSize && !(g_deko3dAblate & 0x21u)) [[likely]] {
+            if (uint32_t *const w = ownRoom(list, count * 16 + 7)) [[likely]] {
+                if (count >= 2 && list->emptyLines)  // port 1669
+                    words::EmptyLines(w + 7, count * 16);
+                uint32_t *to = words::PushHead(w, address, uboSize, offset, count * 16);
+                if (list->ownWords & Deko3DCommandList::kKeep) [[unlikely]] {  // port 2173
+                    if (uint32_t *const kept = prePassKept(list, address, uboSize, offset, count * 64)) {
+                        for (uint32_t i = 0; i < count; ++i)
+                            words::Swap(kept + i * 16, pieces[i], 16, nanFlush);
+                        return words::Done(list->cmd, words::Copy(to, kept, count * 16));
+                    }
+                }
+                for (uint32_t i = 0; i < count; ++i)
+                    to = words::Swap(to, pieces[i], 16, nanFlush);
+                return words::Done(list->cmd, to);
+            }
+        }
+        for (uint32_t i = 0; i < count;) {  // (no room in this block, or another size: the pieces put together first)
+            uint8_t together[1024];
+            const uint32_t n = std::min(count - i, 16u);
+            for (uint32_t k = 0; k < n; ++k)
+                memcpy(together + k * 64, pieces[i + k], 64);
+            pushUniformInPieces(commandList, address, uboSize, offset + i * 64, together, n * 64, nanFlush);
+            i += n;
+        }
     }
 
     // A few words of the registers' own (deko3d's dkCmdBufReplayCmds: a call of memcpy for one or two of them).
@@ -594,7 +655,7 @@ namespace plume {
     // are the same where the whole target is cleared, and two clears in a row have the same one).
     [[gnu::always_inline]] static inline void setScissor(Deko3DCommandList *list, const DkScissor &s) {
         const uint64_t set = uint32_t(s.x | (s.x + s.width) << 16) | uint64_t(uint32_t(s.y | (s.y + s.height) << 16)) << 32;
-        if (set == list->scissorSet && list->ownWords)
+        if (set == list->scissorSet && (list->ownWords & Deko3DCommandList::kOwn))
             return;
         list->scissorSet = set;
         if (uint32_t *const w = ownRoom(list, 3)) [[likely]]
@@ -637,11 +698,14 @@ namespace plume {
         m.userData = this;
         m.cbAddMem = addMemoryCallback;
         cmd = dkCmdBufCreate(&m);
+        blockBytes = CommandBlockSize;
     }
 
     Deko3DCommandList::~Deko3DCommandList() {
         if (device->queue)
             dkQueueWaitIdle(device->queue);
+        if (prePass)  // port 2173
+            deletePrePass(prePass);
         if (cmd)
             Deko3DCmdBufDestroy(cmd);  // port 1200
         if (captureCmd)  // port 1458
@@ -895,7 +959,7 @@ namespace plume {
         // Port 774 (edge_of_time_nx, nfsmw-nx; Deko3DOptions::commandSlack): deko3d is told 256 bytes less than a block
         // holds, for the words its vertex buffer bind writes past what it reserved.
         const uint32_t slack = Deko3DGetOptions().commandSlack ? CommandBlockSlack : 0;
-        const uint32_t least = alignUp(uint32_t(minimum + slack), DK_MEMBLOCK_ALIGNMENT), want = std::max(least, CommandBlockSize);
+        const uint32_t least = alignUp(uint32_t(minimum + slack), DK_MEMBLOCK_ALIGNMENT), want = std::max(least, blockBytes);
         if (cachedList && addCachedMemory(want, least, slack)) [[unlikely]]
             return;
         while (memoryUsed < memory.size() && memory[memoryUsed].second < least)  // (port 2026: a small one serves again)
@@ -968,7 +1032,7 @@ namespace plume {
         dumpWritten.clear();
         dumpChunk = nullptr;
         addMemory(0);
-        ownWords = Deko3DGetOptions().ownWords && g_ownWordsProven;  // port 1661
+        ownWords = Deko3DGetOptions().ownWords && g_ownWordsProven ? kOwn : 0;  // port 1661
         emptyLines = Deko3DGetOptions().emptyLines && ownWords && cachedList && g_linesOf64;  // port 1669
         // sasrt-nx (2026-11-08, Deko3DOptions::freshComputeConstants): InvalidateShaderCaches (0x369), Constant (bit 12).
         // sasrt-nx (2026-11-08): and the global-data cache (bit 4): the seeds read upload-ring addresses (CPU-written,
@@ -1087,6 +1151,10 @@ namespace plume {
         descriptorEpoch = currentEpoch();
         seenDescriptors = device->descriptorEpoch.load(std::memory_order_relaxed);  // banjo-nx (2026-10-28)
         seenCode = device->codeEpoch.load(std::memory_order_relaxed);
+        if (uint32_t(Deko3DGetOptions().prePass) | uint32_t(g_prePass != nullptr)) [[unlikely]]
+            prePassBegins(this);  // port 2173
+        else
+            g_prePassLate = true;
     }
 
     // Descriptors written and shader code loaded so far, as one number (flushDescriptorInvalidate).
@@ -1116,6 +1184,7 @@ namespace plume {
     }
 
     void Deko3DCommandList::end() {
+        endPrePass(Deko3DPrePassStats::kListEnd);  // port 2173
         // Port 1174: the list may be submitted from here on: every draw that could still be left out stays.
         condNext = nullptr;
         condDraws.listEnds();
@@ -1139,6 +1208,8 @@ namespace plume {
         // banjo-nx (2026-11-21, cachedCommands): every word the list wrote, to memory before any submission reads it.
         if (cachedList) [[unlikely]]
             endCached();
+        if (prePass) [[unlikely]]  // port 2173
+            prePassListEnds(this);
         open = false;
         if (Deko3DGetOptions().diagBarriers)
             bumpStat(GetDeko3DStats().diagListEnds);  // sasrt-nx (2026-11-08): the census
@@ -1292,6 +1363,27 @@ namespace plume {
     static inline bool sampledSinceDrop(const Deko3DTexture *t) { return sampledAnswer(t, true); }
     static inline bool usedSinceWait(const Deko3DTexture *t) { return sampledAnswer(t, false); }
 
+    // Port 2173: a barrier that a pre-pass may not go in front of: memory was written, or one of the bound targets is looked at from here on.
+    [[gnu::noinline]] static void prePassBarriers(Deko3DCommandList *cl, RenderBarrierStages stages, uint32_t bufferBarriersCount,
+                                                  const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) {
+        if (bufferBarriersCount || (stages & RenderBarrierStage::COMPUTE))
+            return cl->endPrePass(Deko3DPrePassStats::kBuffers);
+        const Deko3DFramebuffer *const f = cl->framebuffer;
+        if (!f)
+            return;
+        const auto root = [](const Deko3DTexture *t) { return t && t->aliasOf ? t->aliasOf : t; };
+        for (uint32_t i = 0; i < textureBarriersCount; i++) {
+            if (layoutBit(textureBarriers[i].layout) & TargetLayouts)
+                continue;
+            const Deko3DTexture *const t = root(static_cast<const Deko3DTexture *>(textureBarriers[i].texture));
+            bool bound = f->hasDepth && t == root(f->depthTexture);
+            for (uint32_t k = 0; k < f->colorCount; k++)
+                bound |= t == root(f->colorTextures[k]);
+            if (bound)
+                return cl->endPrePass(Deko3DPrePassStats::kUsed);
+        }
+    }
+
     static uint64_t g_marksUse = 0;  // port 1976: what sends a clear held back at the moment (Deko3DMarksLoss), where that is not a draw
 
     void Deko3DCommandList::barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) {
@@ -1304,6 +1396,8 @@ namespace plume {
         // Port 1289: a target with clears not sent yet moving to anything but a target's layout: sent first; what follows here then
         // sees a depth written by them and orders the read after them.
         const Deko3DOptions &o = Deko3DGetOptions();
+        if (prePass) [[unlikely]]
+            prePassBarriers(this, stages, bufferBarriersCount, textureBarriers, textureBarriersCount);  // port 2173
         uint32_t layouts = 0;
         bool compressed = false;
         for (uint32_t i = 0; i < textureBarriersCount; i++) {
@@ -1575,6 +1669,7 @@ namespace plume {
             }
             computeSsboDirty = false;
         }
+        endPrePass(Deko3DPrePassStats::kBuffers);  // port 2173
         flushBarriers();
         if (Deko3DGetOptions().diagBarriers)
             bumpStat(GetDeko3DStats().diagDispatches);  // sasrt-nx (2026-11-08): the census
@@ -2323,7 +2418,7 @@ namespace plume {
         const uint32_t restart = wantedRestart(p->primitive);
         // (g_deko3dAblate's bits that change a draw or its textures; sunkBound: a clear that stays held at each draw is counted by it.)
         if (uint32_t(restart != boundRestart) | tilePass.left | uint32_t(p->textures) | uint32_t(condNext != nullptr) | nextPrimitive |
-            uint32_t(g_deko3dTrace) | (g_deko3dAblate & 0x19312u) | uint32_t(g_census.lists > 0) | uint32_t(!ownWords)) [[unlikely]]
+            uint32_t(g_deko3dTrace) | (g_deko3dAblate & 0x19312u) | uint32_t(g_census.lists > 0) | uint32_t(!(ownWords & kOwn))) [[unlikely]]
             return;
         uint32_t lines = 0;
         uint8_t counts = (p->ssboSlots & (Deko3DSlots::EachStage << AddressWindowSlot)) != 0 ? kSettledWindow : 0;
@@ -2391,7 +2486,7 @@ namespace plume {
         const Deko3DGraphicsPipeline *const p = graphicsPipeline;
         if (!p || !p->valid) [[unlikely]] {
             if (nextDraw == kNextIndirect)  // port 2060: a draw left out takes its numbers' address with it (the next one is not theirs)
-                nextDraw = kNextPlain;
+                nextDraw = restDraw;
             return;
         }
         countSettled();
@@ -2405,8 +2500,11 @@ namespace plume {
         flushBarriersForDraw();  // port 1229
         const uint32_t next = noteDraw(p);
         const DkPrimitive prim = takePrimitive();
-        if (next | uint32_t(g_deko3dTrace) | uint32_t(g_census.lists > 0) | uint32_t(condNext != nullptr)) [[unlikely]]
+        if (next | uint32_t(g_deko3dTrace) | uint32_t(g_census.lists > 0) | uint32_t(condNext != nullptr)) [[unlikely]] {
+            if (nextDraw = restDraw; restDraw && prePassDraw(this, next, {prim, vertexCount, instanceCount, startVertex, 0, startInstance, false}))
+                return;  // port 2173
             return drawOther(this, prim, next, vertexCount, instanceCount, startVertex, startInstance);
+        }
         settleDraw(p);
         if (uint32_t *const w = ownRoom(this, 7)) [[likely]]  // port 1661
             return words::Done(cmd, words::Draw(w, prim, vertexCount, instanceCount, startVertex, startInstance));
@@ -2449,8 +2547,11 @@ namespace plume {
         const uint32_t next = noteDraw(p);
         // (g_deko3dAblate's bits that change an indexed draw.)
         if (next | uint32_t(g_deko3dTrace) | (g_deko3dAblate & 0x19310u) | uint32_t(g_census.lists > 0) |
-            uint32_t(startInstance == Deko3DCheckedDraw)) [[unlikely]]
+            uint32_t(startInstance == Deko3DCheckedDraw)) [[unlikely]] {
+            if (nextDraw = restDraw; restDraw && prePassDraw(this, next, {prim, indexCount, instanceCount, startIndex, baseVertex, startInstance, true}))
+                return;  // port 2173
             return drawIndexedOther(this, prim, next, indexCount, instanceCount, startIndex, baseVertex, startInstance);
+        }
         settleDraw(p);
         if (uint32_t *const w = ownRoom(this, 8)) [[likely]]  // port 1661
             return words::Done(cmd, words::DrawIndexed(w, prim, indexCount, instanceCount, startIndex, baseVertex, startInstance));
@@ -3175,9 +3276,23 @@ namespace plume {
         ownRegister(list, 0x56Eu, srgb ? 1u : 0u);
     }
 
+    // Port 2173: the channels a colour target has. All four where its view shows it in another format, and of every format not named here: that a
+    // draw writes a channel which is not there only ends a pre-pass early.
+    static uint32_t channelsOf(const Deko3DTexture *t, const DkImageView &view) {
+        if (!t || view.format != DkImageFormat_None)
+            return 0xF;
+        switch (t->desc.format) {
+        case RenderFormat::R32_FLOAT: case RenderFormat::R16_FLOAT: case RenderFormat::R16_UNORM: case RenderFormat::R8_UNORM: return 0x1;
+        case RenderFormat::R32G32_FLOAT: case RenderFormat::R16G16_FLOAT: case RenderFormat::R16G16_UNORM: case RenderFormat::R8G8_UNORM: return 0x3;
+        case RenderFormat::R11G11B10_FLOAT: return 0x7;
+        default: return 0xF;
+        }
+    }
+
     void Deko3DFramebuffer::measure() {
         reachWidth = reachHeight = ~0u;
         tileBytes = 0;
+        channels = 0;
         multisampled = false;
         const auto target = [this](const Deko3DTexture *t, const DkImageView &view) {
             multisampled |= uint32_t(t->desc.multisampling.sampleCount) > 1;
@@ -3186,6 +3301,7 @@ namespace plume {
         };
         PLUME_FEW_TURNS
         for (uint32_t i = 0; i < colorCount; i++) {
+            channels |= channelsOf(colorTextures[i], colors[i]) << 4 * i;
             if (const Deko3DTexture *t = colorTextures[i]) {
                 target(t, colors[i]);
                 tileBytes += RenderFormatSize(t->desc.format) * std::max<uint32_t>(uint32_t(t->desc.multisampling.sampleCount), 1);
@@ -3318,6 +3434,8 @@ namespace plume {
         // Bound every time: an application can free a framebuffer and make another at the same address.
         const Deko3DFramebuffer *f = static_cast<const Deko3DFramebuffer *>(fb);
         const Deko3DOptions &o = Deko3DGetOptions();
+        if (prePass) [[unlikely]]
+            prePassTargets(this, f);  // port 2173
         if (depthDirty)
             leaveDepth(f);
         const Deko3DTexture *const depth = f && f->hasDepth ? f->depthTexture : nullptr;
@@ -3388,6 +3506,8 @@ namespace plume {
     }
 
     void Deko3DCommandList::setDepthBias(float depthBias, float depthBiasClamp, float slopeScaledDepthBias) {
+        if (prePass) [[unlikely]]
+            prePassBias(prePass, depthBias, depthBiasClamp, slopeScaledDepthBias);  // port 2173
         dkCmdBufSetDepthBias(cmd, depthBias, depthBiasClamp, slopeScaledDepthBias);
         boundGroups[7] = 0;  // banjo-nx (2026-10-19): unknown for the next pipeline that sets a bias
         boundState = 0;  // port 458 (the cache-key audit): or setPipeline's equal stateHash skips the groups
@@ -3412,8 +3532,8 @@ namespace plume {
     // Port 1998: whether the bound pipeline's draws go through drawOver. What the renderer said of the next draw stays said.
     [[gnu::cold]] void Deko3DCommandList::overIs(bool over) {
         markOver = over;
-        if (nextDraw == (over ? kNextPlain : kNextOver))
-            nextDraw = over ? kNextOver : kNextPlain;
+        if (nextDraw == (over ? restDraw : kNextOver))
+            nextDraw = over ? uint8_t(kNextOver) : restDraw;
     }
     [[gnu::noinline, gnu::cold]] void Deko3DCommandList::loseOver(const Deko3DTexture *t, uint32_t why) {
         loseMarks(t, Deko3DMarksLoss::Of(Deko3DMarksLoss::kDrawnOver, t->counts.ups | uint64_t(t->counts.made) << 16 | uint64_t(why) << 48));
@@ -3874,7 +3994,7 @@ namespace plume {
         const Deko3DFramebuffer *f = framebuffer;
         if (!t || !t->hasSunkClears() || !f || f->colorCount != 1 || f->colorTextures[0] != t || t->type != DkImageType_2D ||
             f->colors[0].mipLevelOffset || f->colors[0].layerOffset || !graphicsPipeline || !graphicsPipeline->valid ||
-            nextDraw != kNextPlain || !(sampleMaskSet & 1u) || g_deko3dAblate || t->desc.width > f->reachWidth ||
+            nextDraw != restDraw || !(sampleMaskSet & 1u) || g_deko3dAblate || t->desc.width > f->reachWidth ||
             t->desc.height > f->reachHeight)
             return;
         addStat(GetDeko3DStats().clearsDropped, t->sunkHeld);
@@ -3911,6 +4031,7 @@ namespace plume {
     // A target's held clears with it bound alone, then the framebuffer again (as resolveUnboundDepth).
     [[gnu::noinline]] void Deko3DCommandList::sendSunkAlone(const Deko3DTexture *t, uint32_t keep) {
         const uint32_t count = t->sunkHeld;
+        endPrePass(Deko3DPrePassStats::kClear);  // port 2173 (and at each other clear)
         flushBarriers();
         emitBarrier(DkBarrier_Fragments, 0);  // after whatever last used it (its move to a target's layout may be long past)
         Deko3DCondDraws::read(t->condDraw);
@@ -4052,6 +4173,7 @@ namespace plume {
                  color.b, color.a, rectsCount, rectsCount ? "" : " (whole target)");
         }
 #endif
+        endPrePass(Deko3DPrePassStats::kClear);
         uint32_t i = 0;
         do {
             clearScissor(rectsCount ? rects + i : nullptr, "Cc");
@@ -4064,6 +4186,7 @@ namespace plume {
         // pgr3-nx (diagnostic, A/B 452): the scene's depth kept from the frame before: what hidden pixels cost, in a parked scene.
         if ((g_deko3dAblate & 0x20000u) && framebuffer && framebuffer->width == 1229) [[unlikely]]
             clearDepth = false;
+        endPrePass(Deko3DPrePassStats::kClear);
         uint32_t i = 0;
         do {
             clearScissor(rectsCount ? rects + i : nullptr, "Cd");
@@ -4083,6 +4206,7 @@ namespace plume {
 
     // Port 161 (from fnxf_xiii): see copyRunFenced (plume_deko3d.h).
     void Deko3DCommandList::beforeBufferCopy() {
+        endPrePass(Deko3DPrePassStats::kBuffers);  // port 2173
         if (pendingBarrier && copyRunFenced && Deko3DGetOptions().copyRunBarriers) {
             pendingBarrierMode = DkBarrier_Full;
             return;
@@ -4151,6 +4275,7 @@ namespace plume {
     // Before anything else: the clears held for either texture sent (port 1289), both marked as used now. True: both can be used.
     [[gnu::noinline]] bool Deko3DCommandList::useTextures(const RenderTexture *dst, const RenderTexture *src) {
         const Deko3DTexture *d = static_cast<const Deko3DTexture *>(dst), *s = static_cast<const Deko3DTexture *>(src);
+        endPrePass(Deko3DPrePassStats::kUsed);  // port 2173 (whichever textures: a copy in the middle of a view is rare)
         sunkUse(d, RenderTextureLayout::COPY_DEST);
         sunkUse(s, RenderTextureLayout::COPY_SOURCE);
         markUsed(d);  // sasrt-nx (2026-11-08)
@@ -4353,6 +4478,7 @@ namespace plume {
         if (!t->depthPending)
             return;
         t->depthPending = false;
+        endPrePass(Deko3DPrePassStats::kUsed);  // port 2173
         flushBarriers();
         // renut-ultimate (2026-11-13, sasrt-nx's finding merging port 45): as resolveUnboundDepth. The texture used and
         // written now (trackedTargetWait, trackedReadWait: the read's barrier recorded next waits for this decompression);
@@ -4382,6 +4508,7 @@ namespace plume {
             resolveDirtyDepth(barrierAfter);
     }
     [[gnu::noinline]] void Deko3DCommandList::resolveDirtyDepth(bool barrierAfter) {
+        endPrePass(Deko3DPrePassStats::kUsed);  // port 2173
         depthDirty = false;
         drawNews = kDrawNews;  // port 1663
         if (framebuffer && framebuffer->hasDepth)  // sasrt-nx (2026-11-08)
@@ -4431,6 +4558,7 @@ namespace plume {
     }
 
     void Deko3DCommandList::resolveUnboundDepth(const Deko3DTexture *t) {
+        endPrePass(Deko3DPrePassStats::kUsed);  // port 2173
         flushBarriers();
         markUsed(t, false);  // sasrt-nx (2026-11-08); port 1174: in place, nobody's read
         const DkImageView v = t->defaultView();
@@ -4582,6 +4710,7 @@ namespace plume {
         const bool depth = (t->desc.flags & RenderTextureFlag::DEPTH_TARGET) != 0;
         if (!depth && !(t->desc.flags & RenderTextureFlag::RENDER_TARGET))
             return;
+        endPrePass(Deko3DPrePassStats::kClear);  // port 2173
         flushBarriers();
         if (t->sunk)
             t->sunkHeld = t->sunk->held.count = 0;  // port 1289: all of it is cleared here
@@ -4725,6 +4854,7 @@ namespace plume {
             return;
         if (countsAsBufferWait)
             ++cl->bufferWaits;
+        cl->endPrePass(Deko3DPrePassStats::kBuffers);  // port 2173
         if (Deko3DGetOptions().mergeBarriers) {
             cl->holdBarrier(DkBarrier_Primitives, invalidate, Deko3DWhyBuffer);
         } else {
@@ -4795,6 +4925,7 @@ namespace plume {
         Deko3DCommandList *cl = static_cast<Deko3DCommandList *>(commandList);
         if (!cl)
             return;
+        cl->endPrePass(Deko3DPrePassStats::kBuffers);  // port 2173
         if (Deko3DGetOptions().mergeBarriers) {
             cl->pendingBarrierMode = std::max(cl->pendingBarrierMode, DkBarrier_Primitives);
             cl->pendingBarrierInvalidate |= DkInvalidateFlags_L2Cache;
@@ -4892,6 +5023,8 @@ namespace plume {
         const auto *pool = static_cast<const Deko3DQueryPool *>(queryPool);
         if (!list || !list->cmd || !pool || !pool->block || index >= pool->results.size())
             return;
+        if (list->prePass && counter == DkCounter_SamplesPassed) [[unlikely]]
+            prePassQuery(*list, index);  // port 2173
         list->flushBarriers();
         if (counter != DkCounter_Timestamp)  // port 1229: a pass whose pixels or primitives are counted: not in tiles from here
             list->tilePass.Refuse();
@@ -4909,6 +5042,8 @@ namespace plume {
         static_cast<Deko3DCommandList *>(commandList)->setBlendConstant(rgba);
         return true;
     }
+
+#include "plume_deko3d_pre_pass.inl"  // port 2173
 
     // ---- Deko3DCommandQueue
 
@@ -4994,6 +5129,8 @@ namespace plume {
         }
         for (uint32_t i = 0; i < count; i++) {
             const Deko3DCommandList *cl = static_cast<const Deko3DCommandList *>(commandLists[i]);
+            if (cl && cl->prePass) [[unlikely]]
+                prePassSubmit(device->queue, *cl->prePass);  // port 2173: what comes before the list's last piece
             if (cl && cl->list) {
                 dkQueueSubmitCommands(device->queue, cl->list);
                 checkQueue(device, "after a command list was submitted");  // port 167

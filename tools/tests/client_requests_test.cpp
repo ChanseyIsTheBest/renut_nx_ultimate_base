@@ -46,6 +46,7 @@ struct Ev final : rex::thread::Event {
   void* native_handle() const override { return nullptr; }
   void* posix_wait_handle() override { return &o; }
 };
+void (*g_in_a_wait)() = nullptr;  // what the device does while the worker is in a wait (once)
 void Check(bool ok, const char* what) {
   if (ok) return;
   std::printf("FAILED: %s\n", what);
@@ -54,7 +55,9 @@ void Check(bool ok, const char* what) {
 }  // namespace
 
 rex::thread::WaitResult rex::thread::Wait(WaitHandle* handle, bool, std::chrono::milliseconds timeout) {
-  return static_cast<Object*>(handle->posix_wait_handle())->Take(timeout) ? WaitResult::kSuccess : WaitResult::kTimeout;
+  const bool took = static_cast<Object*>(handle->posix_wait_handle())->Take(timeout);
+  if (auto* const f = std::exchange(g_in_a_wait, nullptr)) f();
+  return took ? WaitResult::kSuccess : WaitResult::kTimeout;
 }
 
 int main() {
@@ -108,6 +111,25 @@ int main() {
     }
   }
 
+  // The device gives a unit while the worker is moving a full semaphore's units over: every unit the device was told it gave is taken once
+  // (port 2203: the word was full by then, and the last unit moved was refused and lost).
+  for (uint32_t most = 1; most <= 12; ++most) {
+    static ClientRequests* now;
+    static uint32_t given;
+    ClientRequests r(std::make_unique<Sem>(0, most), most);
+    Ev wake;
+    now = &r, given = 0;
+    while (r.Release(1, nullptr)) ++given;
+    Check(given == most, "a full queue");
+    g_in_a_wait = [] { given += now->Release(1, nullptr); };
+    r.Adopt(&wake);
+    given += r.Release(1, nullptr);
+    uint32_t taken = 0;
+    while (r.TakeOrSleep()) ++taken;
+    Check(taken == given, "a unit given while the worker takes over is lost");
+    Check(r.Release(int(most), nullptr) && !r.Release(1, nullptr), "its maximum afterwards");
+  }
+
   // Two threads: a device that gives 1 at a time (again when the queue is full), a worker that comes in while it does.
   for (int round = 0; round < 300; ++round) {
     const uint32_t most = 1 + rng() % 8, units = 3000;
@@ -127,7 +149,7 @@ int main() {
         ++taken;
       } else {
         ++sleeps;
-        Check(rex::thread::Wait(&wake, true, 5000ms) == rex::thread::WaitResult::kSuccess, "a wake-up was lost");
+        Check(rex::thread::Wait(&wake, true, 5000ms) == rex::thread::WaitResult::kSuccess, "a wake-up or a unit was lost");
       }
     }
     device.join();

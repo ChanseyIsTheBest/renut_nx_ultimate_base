@@ -3,6 +3,7 @@
 table's place from the generated header, and a recording in the registers' old order (before port 1424) turned when it is read.
   python tools/tests/native_bench_cycles_test.py
 """
+import bisect
 import os
 import re
 import struct
@@ -66,6 +67,62 @@ class Interpreter(unittest.TestCase):
         self.assertEqual(c.step(0x114, 'b.ne\t200'), 0x118)
         self.assertEqual(c.step(0x118, 'cbz\tw6, 300'), 0x300)
 
+    def test_a_cleared_memset(self):
+        """pgr4-nx, 2026-12-29: the C library clears whole 64-byte lines with `dc zva` from 160 bytes on; priced as 32-byte stores, a native with a memset
+        cost up to five times what it does (sub_8280F230: 214 % of its copy, 41 % right), and could be taken out for it"""
+        C.where_of, C.READ_TP = lambda pc: 'memset', None          # (the program's symbols come later in the file)
+        try:
+            for value, size, zva in ((0, 5120, 79), (0, 160, 1), (0, 128, 0), (7, 5120, 0)):
+                c = self.cpu(); buf = C.CTX + 0x100000
+                for i in range(3): c.m.p[(buf >> 12) + i] = bytearray(b'\xAA' * 4096)
+                c.x[0], c.x[1], c.x[2] = buf, value, size
+                c.run(0x5000)
+                self.assertEqual(sum('dc\tzva' in t for _, t in c.trace), zva, (value, size))
+                self.assertEqual(c.m.r(buf + size - 1, 1), value)
+                self.assertEqual(c.m.r(buf + size, 1), 0xAA)
+                self.assertLess(len(c.trace), size // 16 + 40)
+        finally: del C.where_of, C.READ_TP
+
+    def test_forms_of_pgr4(self):
+        """pgr4-nx, 2026-12-29: a table of neighbours written as a range, a number in bic / orr, narrowing with a limit, the high halves of a sum"""
+        c = self.cpu(); num = lambda *w: sum(x << 32 * i for i, x in enumerate(w))
+        c.v[31], c.v[0] = int.from_bytes(bytes(range(16)), 'little'), int.from_bytes(bytes(range(16, 32)), 'little'); c.v[2] = int.from_bytes(bytes([31, 0, 16, 32] * 4), 'little')
+        c.step(0x100, 'tbl\tv3.16b, {v31.16b-v0.16b}, v2.16b')
+        self.assertEqual(c.v[3].to_bytes(16, 'little'), bytes([31, 0, 16, 0] * 4))
+        c.v[4] = num(0x80000001, 0xFFFFFFFF, 5, 0x80000000); c.step(0x104, 'bic\tv4.4s, #0x80, lsl #24')
+        self.assertEqual(c.v[4], num(1, 0x7FFFFFFF, 5, 0))
+        c.step(0x108, 'orr\tv4.4s, #0x2'); self.assertEqual(c.v[4], num(3, 0x7FFFFFFF, 7, 2))
+        c.v[5] = 5 | (1 << 40) << 64; c.step(0x10C, 'uqxtn\tv6.2s, v5.2d'); self.assertEqual(c.v[6], num(5, 0xFFFFFFFF))
+        c.step(0x110, 'uqxtn2\tv6.4s, v5.2d'); self.assertEqual(c.v[6], num(5, 0xFFFFFFFF, 5, 0xFFFFFFFF))
+        c.v[7] = num(0xFFFFFFFE, 0x00012345, 0x80000000, 7); c.step(0x114, 'sqxtn\tv8.4h, v7.4s')
+        self.assertEqual(c.v[8], 0xFFFE | 0x7FFF << 16 | 0x8000 << 32 | 7 << 48)
+        c.step(0x118, 'sqxtun\tv8.4h, v7.4s'); self.assertEqual(c.v[8], 0 | 0xFFFF << 16 | 0 << 32 | 7 << 48)
+        c.v[9], c.v[10] = num(0x0001FFFF, 0xFFFF0000, 0, 0x12340000), num(1, 0x00010000, 0xFFFF, 0x1111FFFF); c.step(0x11C, 'addhn\tv11.4h, v9.4s, v10.4s')
+        self.assertEqual(c.v[11], 2 | 0 << 16 | 0 << 32 | 0x2345 << 48)
+        c.v[12] = num(1, 0xFFFFFFFE); c.step(0x120, 'neg\tv13.2s, v12.2s'); self.assertEqual(c.v[13], num(0xFFFFFFFF, 2))
+
+    def test_forms_of_two_programs(self):
+        """port 2125: what native_bench_simd_test.py has no reference for: carries, exclusive loads and stores, lanes in memory, halves away from zero"""
+        c = self.cpu(); c.x[1], c.x[2], c.x[3] = C.CTX, 0xFFFFFFFFFFFFFFFF, 1
+        c.step(0x100, 'adds\tx4, x2, x3'); c.step(0x104, 'adc\tx5, x3, x3'); self.assertEqual((c.x[4], c.x[5]), (0, 3))
+        c.step(0x108, 'subs\tx4, xzr, x3'); c.step(0x10C, 'sbc\tx5, x3, xzr'); self.assertEqual(c.x[5], 0)
+        c.step(0x110, 'ngc\tx6, x3'); self.assertEqual(c.x[6], 0xFFFFFFFFFFFFFFFE)
+        c.step(0x114, 'mneg\tw7, w3, w3'); self.assertEqual(c.x[7], 0xFFFFFFFF)
+        c.step(0x118, 'smnegl\tx8, w2, w3'); self.assertEqual(c.x[8], 1)
+        c.step(0x11C, 'stp\tx2, x3, [x1]'); c.step(0x120, 'ldxp\tx9, x10, [x1]'); self.assertEqual((c.x[9], c.x[10]), (c.x[2], 1))
+        c.step(0x124, 'stlxp\tw11, x3, x2, [x1]'); c.step(0x128, 'ldaxrb\tw12, [x1]'); c.step(0x12C, 'ldr\tx13, [x1, #8]'); self.assertEqual((c.x[11], c.x[12], c.x[13]), (0, 1, c.x[2]))
+        c.step(0x130, 'stxrh\tw14, w2, [x1]'); c.step(0x134, 'ldr\tx15, [x1]'); self.assertEqual((c.x[14], c.x[15]), (0, 0xFFFF))
+        c.v[31], c.v[0] = 0x44444444_33333333_22222222_11111111, 0x88888888_77777777_66666666_55555555; c.x[16] = C.CTX + 64
+        c.step(0x138, 'st2\t{v31.s-v0.s}[2], [x16], #8'); self.assertEqual(c.x[16], C.CTX + 72); self.assertEqual(c.m.r(C.CTX + 64, 8), 0x77777777_33333333)
+        c.v[4] = c.v[5] = 0; c.x[16] = C.CTX + 64; c.step(0x13C, 'ld2\t{v4.s-v5.s}[1], [x16]'); self.assertEqual((c.v[4], c.v[5]), (0x33333333 << 32, 0x77777777 << 32))
+        c.step(0x140, 'ld2r\t{v6.4s-v7.4s}, [x16]'); self.assertEqual((c.v[6], c.v[7]), (0x33333333 * 0x1_00000001_00000001_00000001, 0x77777777 * 0x1_00000001_00000001_00000001))
+        half = lambda x: struct.unpack('<I', struct.pack('<f', x))[0]
+        c.v[1] = half(2.5); c.step(0x144, 'frinta\ts2, s1'); c.step(0x148, 'frintn\ts3, s1'); c.step(0x14C, 'fcvtas\tw17, s1'); self.assertEqual((c.v[2], c.v[3], c.x[17]), (half(3.0), half(2.0), 3))
+        c.v[1] = half(-2.5); c.step(0x150, 'fcvtas\tw17, s1'); self.assertEqual(c.x[17], 0xFFFFFFFD)
+        c.v[1] = half(-1.0); c.step(0x154, 'fsqrt\ts2, s1'); self.assertGreater(c.v[2] & 0x7FFFFFFF, 0x7F800000)
+        c.v[1] = 0x80000000; c.step(0x158, 'fsqrt\ts2, s1'); self.assertEqual(c.v[2], 0x80000000)
+        with self.assertRaises(Exception): c.step(0x15C, 'usdot\tv0.4s, v1.16b, v2.16b')
+
     def test_vectors(self):
         c = self.cpu(); c.x[9] = 0x0123456789ABCDEF
         c.v[28] = 5
@@ -99,6 +156,17 @@ class Recording(unittest.TestCase):
         h = open(ROOT + '/tools/native_bench/game/tabletennis_capture.h', encoding='utf-8').read()
         self.assertEqual(int(re.search(r'kOrder = (\d+);', h)[1]), 1)
         self.assertIn('uint32_t(g.pages.size()), kOrder}', h)
+
+    def test_a_helper_that_returns_a_vector(self):
+        # pgr4-nx, 2026-12-29: `float __vector(4) banjo::hand::..` was cut at its first bracket, so the helper counted as a stand-in: the reverb's native was not run whole
+        part = {'plain': C.plain, 'bisect': bisect, 'NATIVE': C.NATIVE}
+        exec(SRC[SRC.index('def where_of(pc):'):SRC.index('def by_function(')], part)      # (it stands behind the part tool() loads)
+        for name, run in {'float __vector(4) banjo::hand::rv::Load<1023u>(unsigned char const*, unsigned int)': True, 'unsigned int banjo::hand::rv::Next(unsigned int)': True,
+                          'bool banjo::hand::n_82000000::Native<banjo::hot::Fast>(PPCContext&)': True, 'banjo::renut_gpu::KickOff(float __vector(4))': False,
+                          'std::pair<unsigned int, float> banjo::hand::rv::Two(PPCContext&)': True, 'float __vector(4) const& tt::native::Row(int)': True, 'banjo::hot::Card(unsigned int)': True,
+                          'void renut::Each<int, banjo::hand::rv::Line>(int)': False, 'banjo::hand::Init()': False, 'void banjo::hand::tt::Wire()': False, 'void banjo::hand::tt::Call_1()': True, 'sub_82000000': True, 'memcpy': False}.items():
+            part['symbols'] = lambda: [(0x1000, 0x40, name)]
+            self.assertEqual(bool(C.FOLLOW.match(part['where_of'](0x1010))), run, name)
 
 
 if __name__ == '__main__':

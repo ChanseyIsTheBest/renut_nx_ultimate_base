@@ -92,6 +92,16 @@ LIST = os.path.join(APP, 'src', 'cpu', 'hot', 'localized.txt')
 BULK = os.path.join(APP, 'src', 'cpu', 'hot', 'localized_bulk.txt')
 
 
+def units_note(copies, shards):
+    """Port 2113 (pgr4-nx, 2026-12-29): 12,645 copies in twelve units took a compiler 17 GB each at -O3 and ended with "out of memory"; 60 units 3.8 GB each. A line where a
+    unit gets more than 400 copies (some 6 GB), with the number that brings them to about 210 (256 at most); '' otherwise."""
+    if copies <= 400 * shards or shards >= 256:
+        return ''
+    want = min(256, max(shards + 1, -(-copies // 210)))
+    return (f'localize_native: NOTE: {copies} copies in {shards} compile units: a compiler may take {copies * 16 // shards // 1000} GB for one of them and run out of memory. '
+            f'set(BANJO_HOT_SHARD_COUNT {want}) in app/CMakeLists.txt, with app/src/cpu/banjo_hot_shard_{shards}.cpp to _{want - 1}.cpp (shard 0\'s file with its number)')
+
+
 def shard_count():
     """pokersmash-nx (2026-11-25; its 60 shards): app/CMakeLists.txt's `set(BANJO_HOT_SHARD_COUNT N)`, the one place
     the number is set (CMake compiles app/src/cpu/banjo_hot_shard_<k>.cpp for k < N); 12 without the line, the count
@@ -3612,6 +3622,8 @@ def write_list(entries, out_dir, bulk=()):
         print(f'localize_native: WARNING: BANJO_HOT_SHARD_COUNT is {SHARDS} but app/src/cpu/banjo_hot_shard_<k>.cpp is '
               f'missing for k = {", ".join(map(str, missing[:12]))}{" ..." if len(missing) > 12 else ""} (CMake stops '
               f'on it): add them (shard 0\'s file with its number)')
+    if note := units_note(len(bulk), SHARDS):
+        print(note)
     # Headers of functions no longer in the lists (this tool's own output) go.
     keep = {f'n_{identifier(root)}' for root, _, _ in list(entries) + list(bulk)}
     if os.path.isdir(out_dir):

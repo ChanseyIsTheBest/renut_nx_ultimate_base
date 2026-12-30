@@ -158,6 +158,10 @@ struct alignas(64) TouchSlot {
   // Port 1638 (host code round 2, 2026-12-27): what was marked before the last image of a Begin*Vertices draw, taken out of 'chunks' there: so
   // 'chunks' says what has changed since that image, and the two together what has since the chain's last draw. Whoever takes marks takes both.
   uint64_t before = 0;
+  // pgr4-nx, host slice 2, 2026-12-30 (backend/queued.cpp AlwaysHere): the delta chain's, for its own device and under its lock. The chunks that a held
+  // draw's call compares though nothing marks them, and those of them whose bytes the chain's shadow has as the last draw's record left them. No
+  // setter looks at either: they are here because every draw has this line in hand.
+  uint64_t looked = 0, kept = 0;
 };
 [[gnu::always_inline]] inline uint64_t TakeMarks(TouchSlot &t) {
   const uint64_t marks = t.chunks | t.before;
@@ -245,6 +249,7 @@ struct alignas(64) SetterHot {
   bool tags_apart = true;
   bool null_clears = false;     // port 1402: asura_renut_set_texture_null_clears_fetch (RefreshSetterHot; SetTexture)
   bool count_first = false;     // port 1724: AddRef and Release count before they look at their list (RefreshRefSwitches)
+  bool recorders_plain = false; // banjo-nx (2026-12-29, A/B 4258): recording devices take the short way too (PublishPlainDevice)
   u32 chain_tags_apart_slot = ~0u;
   u32 chain_prefetch_slot = ~0u;
   u32 log_slot = ~0u;
@@ -295,6 +300,11 @@ constexpr uint8_t kRound4AskRecords = 128;
 // Port 1841, in the same byte: a plain draw asks for the draw stream's line at its start (A/B 1271), and for the shadow's lines of its dirty
 // constant groups as soon as it knows them (A/B 1272). Hints.
 constexpr uint8_t kRound4AskStream = 1, kRound4AskGroups = 2;
+// pgr4-nx, host slice 5, 2026-12-30 (renut_quick_setters_more), in the same byte: the boolean constants, three render states and three
+// sampler states more on the hooks' short way (hooks/state.cpp; A/B 4901).
+constexpr uint8_t kRound4QuickMore = 4;
+// And Get2DSurfaceDesc without the parts of a level's layout it does not tell (renut_surface_desc_short, hooks/resource.cpp; A/B 4903).
+constexpr uint8_t kRound4ShortDesc = 8;
 constexpr uint8_t kRound3All = 127;
 void SyncSetterHot();       // d3d_native_state.cpp (port 1401: with what is worked out of the copies)
 void RefreshSetterHot();    // d3d_native_state.cpp: at the Swap
@@ -623,6 +633,11 @@ constexpr u32 TilingClearColor = 0x3380;     // its clear values, for EndTiling:
 constexpr u32 TilingClearZ = 0x3390;         // (katamari-nx: 0x33A0->)
 constexpr u32 TilingClearStencil = 0x3394;   // (katamari-nx: 0x33A4->)
 constexpr u32 SwapParameters = 0x3530;       // what Present gives Swap (katamari-nx: 0x3548->)
+// Port 2179 (naughty-bear-nx 4680d612): the write pointer of the segments a tiled frame's packets go to, its limit in the word behind it. Only
+// D3D code that no hook replaces writes there. A port at another XDK sets its own (XDK 2.0.9328: 0x350C): in the game's own EndTiling the call of
+// KickOff is followed by "lwz r11,8(r3); lwz r10,12(r3); addi r9,r11,4; cmplw r9,r10", and the "stw rN,X(device)" at the end of it has the
+// offset. 0: not known, nothing is done.
+constexpr u32 SegmentWrite = 0x3430;
 }  // namespace off
 
 // dmc_devil-nx (527367bb; its remap missed literal copies of moved fields, BUGLOG DMC-17): the fields d3d.h names too
@@ -643,9 +658,12 @@ static_assert(off::TilingSurfaces + 5 * 4 == off::TileCount && off::TileCount + 
               off::TileRects + 15 * 16 == off::TileOrigins && off::TileOrigins + 15 * 8 == off::OnePassTileIndex &&
               off::OnePassTileIndex + 15 * 4 == off::OnePassPitch && off::OnePassPitch + 4 == off::OnePassSurfacePitch &&
               off::OnePassSurfacePitch + 4 == off::TilingExtent && off::TilingExtent + 8 == off::TilingFlags &&
-              off::TilingFlags + 4 == off::TilingClearColor && off::TilingClearColor + 16 == off::TilingClearZ &&
+              (off::TilingFlags + 4 == off::TilingClearColor || off::TilingFlags + 12 == off::TilingClearColor) && off::TilingClearColor + 16 == off::TilingClearZ &&
               off::TilingClearZ + 4 == off::TilingClearStencil,
               "the tiling block is one run of fields: one of them moved without the others");
+static_assert(off::SegmentWrite == 0 || (off::SegmentWrite % 4 == 0 && off::SegmentWrite > off::TilingClearStencil &&
+                                         off::SegmentWrite + 8 <= d3d::kDeviceAllocSize),
+              "port 2179: behind the tiling block, inside the device");
 
 // Flags (0x2ABC) bits: 0x01 the draws that follow run in each tile's pass,
 // 0x08/0x04 command buffer recording modes, 0x10/0x20 tiling, 0x80 no GPU

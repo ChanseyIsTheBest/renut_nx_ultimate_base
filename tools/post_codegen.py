@@ -58,6 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import codegen_stamp  # noqa: E402  (port 762)
 import prefetch_ahead  # noqa: E402  (port 1856)
 import card_pages  # noqa: E402  (port 2092: card_reach.h)
+import limiter_lazy_log10  # noqa: E402  (its last word)
 
 
 def gen_file(gen, suffix):
@@ -89,7 +90,8 @@ def module_folders(gen, scratch):
     other modules (a manifest's [[modules]], the codegen's dll_targets.cmake). Each has its own <project>_recomp.N.cpp
     files and one <project>_pch.h, so store_cards.py runs on it as on the main tree. Found as gen's subfolders (the
     codegen's usual "generated/<module>") and, on the real tree, as the manifest's out_directory_path of each [[modules]]
-    entry. DMC_MODULE_CARDS=0 in the environment: none (as before). Nothing found: nothing changes."""
+    entry; and a second program's folder the build includes (port 2108). DMC_MODULE_CARDS=0 in the environment: none (as
+    before). Nothing found: nothing changes."""
     if os.environ.get('DMC_MODULE_CARDS', '1') == '0':
         return []
     candidates = [os.path.join(gen, name) for name in sorted(os.listdir(gen)) if name != 'hot']
@@ -103,6 +105,14 @@ def module_folders(gen, scratch):
             m = re.search(r'(?m)^\s*out_directory_path\s*=\s*"([^"]+)"', block)
             if m:
                 candidates.append(os.path.join(APP, m.group(1)))
+        # Port 2108 (pgr4-nx, 2026-12-29: Geometry Wars in both Project Gotham Racing games is a program of its own on the disc, with a manifest and a
+        # generated folder of its own, app/generated_gw, so no [[modules]] entry names it; its code ran without store cards): what the build includes.
+        try:
+            text = open(os.path.join(APP, 'CMakeLists.txt'), encoding='utf-8', errors='replace').read()
+        except OSError:
+            text = ''
+        for m in re.finditer(r'(?m)^[^#\n]*\binclude\(\s*"?(?:\$\{CMAKE_CURRENT_(?:SOURCE|LIST)_DIR\}/)?(generated_\w+)/', text):
+            candidates.append(os.path.join(APP, m.group(1)))
     found = []
     for folder in candidates:
         folder = os.path.normpath(os.path.abspath(folder))
@@ -240,6 +250,14 @@ def main():
               '(run tools/post_codegen.py by hand to redo them)', flush=True)
         keep_unchanged_times(gen)
         return
+    # Port 2121 (banjo-nx, 2026-12-29): without the executable the steps folded the loads of the kernel variables' addresses, which the loader writes
+    # at run time, into constants (79 in Nuts & Bolts, in a tree made in a folder without app/assets), and one line of 650 said so. Before the first
+    # step, but behind the look above: a finished tree copied to another PC still builds there.
+    if not os.path.isfile(xex):
+        if os.environ.get('RENUT_NO_XEX') != '1':
+            sys.exit('post_codegen: the game\'s executable is not there (%s): without it the loads of the kernel variables\' addresses would become '
+                     'constants. Put it there, or set RENUT_NO_XEX=1 for a tree that is never going to be run' % xex)
+        print('post_codegen: RENUT_NO_XEX=1 and no %s: this tree is not to be run' % xex, flush=True)
     # (From here on the tree is in the middle of the steps: its stamp goes, so that a run stopped half-way is not taken for a finished
     # one by the next build. codegen_stamp.note writes it again at the end.)
     finished = os.path.join(gen, codegen_stamp.NAME)
@@ -484,11 +502,6 @@ def main():
         # (skip this step) needs no restore.
         if os.environ.get('RENUT_PACK2101010_OFF') != '1':
             run(tool('pack2101010_neon.py'), '--hot', os.path.join(gen, 'hot'))
-        # cpu_aggressive B: the XAudio limiter's copy computes log10 only where the dB value is read (the recompiled
-        # original stays as it is: the hook's guard compares the two). Switch back: BANJO_HOT_LAZY_LOG10=OFF
-        # (-DBANJO_LAZY_LOG10_ON=0) or the key banjo_cpu_native_sub_82B6A678.
-        if os.path.isfile(os.path.join(gen, 'hot', 'n_82B6A678.h')):
-            run(tool('limiter_lazy_log10.py'), '--hot', os.path.join(gen, 'hot'))
         # renut-ultimate (2026-12-09, game-code idea 25): the copies the PGO run (pgo-inplace/) never entered stay out
         # of .text.hot (app/generated/hot/banjo_hot_cold.h; RENUT_PGO_COLD_COPIES=0: none).
         run(tool('pgo_cold_copies.py'), '--gen', gen)
@@ -695,6 +708,10 @@ def main():
     # Port 1856: an early fetch whose statement a step behind the copies took away with its code (a loop nobody reads, say): said, the rule wants another place.
     lost = prefetch_ahead.gone(asks, prefetch_ahead.placed(gen))
     print('post_codegen: %d early fetches (app/src/cpu/hot/prefetch_ahead.txt) went away with code behind the copies%s' % (len(lost), ''.join('\n  ' + l for l in lost)))
+    # cpu_aggressive B: the XAudio limiter's copy computes log10 only where the dB value is read (the recompiled original stays as it is: the
+    # hook's guard compares the two). Switch back: BANJO_HOT_LAZY_LOG10=OFF (-DBANJO_LAZY_LOG10_ON=0) or the key banjo_cpu_native_sub_82B6A678.
+    # banjo-nx (2026-12-29): the last step that writes, on the final text. Right behind localize_native.py it had found nothing since 2026-11-19.
+    run(tool('limiter_lazy_log10.py'), '--hot', os.path.join(gen, 'hot'))
     # Port 1225 (fh1-nx's idea, 2026-12-26): reads the finished tree only: a call of an inlined leaf that lost an argument ends the
     # build here with its name, not the game at its start (RENUT_CHECK_INLINED_ARGS=0: not asked).
     if os.environ.get('RENUT_CHECK_INLINED_ARGS', '1') != '0':
@@ -723,6 +740,9 @@ def main():
     if open_places:
         print('post_codegen: WARNING: this game runs without the reset guard (port 1288) and the short looks at page heads (port 2092): tools/card_pages.py could not settle %d '
               'stores (%s). Teach it their form, or send the lines to the base.' % (sum(sum(1 for _ in open(p, encoding='utf-8')) for p in open_places), ', '.join(open_places)), flush=True)
+    limiter = limiter_lazy_log10.left_alone(os.path.join(gen, 'hot'))
+    if limiter:
+        print('post_codegen: ' + limiter, flush=True)
     if tree == 'other':
         print(codegen_stamp.WARNING, flush=True)
 

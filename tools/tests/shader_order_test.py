@@ -7,6 +7,8 @@ kind, also none there), the key and the A/B switch turned at random, frames that
 shaders than the list holds. Checked: every answer is the registry's; a frame that repeats asks the large memo nothing, however many
 shaders it has (to the list's end); a frame that changed a little asks it little and a new order is learned in a frame; an order that never
 repeats leaves the list alone but for a few frames; the lines are asked for before they are read.
+banjo-nx (2026-12-29, renut_shader_order_whole, A/B 4301): the same with a list of 8,192 changes, and a frame that leaves out long runs of draws goes on
+in the list behind them, also where its passes draw the same shaders in other orders; forms of the list broken on purpose are noticed.
 
     python tools/tests/shader_order_test.py [shader.cpp [shader_order.h]]        (needs a host C++ compiler; skipped without)
 """
@@ -44,7 +46,12 @@ namespace renut::gpu {
 uint64_t TextureFrameLocked() { return g_frame; }
 enum class RecordKind { VertexShader, PixelShader };
 struct ShaderRecord { RecordKind kind; u32 self_va; int entry_[80]; const void *entry = entry_; };
-std::unordered_map<u32, std::unique_ptr<ShaderRecord>> g_guest_shaders;  // the ones set up in place
+struct GuestShaders : std::unordered_map<u32, std::unique_ptr<ShaderRecord>> {  // (shared_shaders.h has a test of its own)
+  ShaderRecord *Find(u32 va, bool) const { const auto it = find(va); return it != end() ? it->second.get() : nullptr; }
+} g_guest_shaders;  // the ones set up in place
+bool g_shared_records = true;
+struct { void Drop(u32) {} } g_recorded_shaders;  // banjo-nx (2026-12-30): what the ops name (recorded_shaders_test.py)
+bool ShaderRecordAheadOn() { return g_key; }  // banjo-nx (2026-12-29, A/B 4102): the record of the list's next one asked for ahead
 std::unordered_map<u32, std::unique_ptr<ShaderRecord>> g_registry;       // the ones created
 template <typename T> T *FindRecord(u32 va, RecordKind kind) {
   auto it = g_registry.find(va);
@@ -54,7 +61,7 @@ template <typename T> T *FindRecord(u32 va, RecordKind kind) {
 
 MAIN = r'''
 ShaderRecord *Truth(u32 va, RecordKind kind) {
-  for (auto *m : {&g_registry, &g_guest_shaders})
+  for (auto *m : std::initializer_list<std::unordered_map<u32, std::unique_ptr<ShaderRecord>> *>{&g_registry, &g_guest_shaders})
     if (auto it = m->find(va); it != m->end() && it->second->kind == kind)
       return it->second.get();
   return nullptr;
@@ -76,7 +83,7 @@ void Make(u32 va, RecordKind kind, bool in_place) {  // as the program: the addr
   auto r = std::make_unique<ShaderRecord>();
   r->kind = kind;
   r->self_va = va;
-  (in_place ? g_guest_shaders : g_registry)[va] = std::move(r);
+  (in_place ? static_cast<std::unordered_map<u32, std::unique_ptr<ShaderRecord>> &>(g_guest_shaders) : g_registry)[va] = std::move(r);
 }
 void Destroy(u32 va) {
   ForgetShader(va);
@@ -128,10 +135,11 @@ int main() {
       if (what < 6) Make(va, Kind(Below(2)), Below(2));
       else if (what < 10) Destroy(va);
       else if (what == 10) g_key = !g_key;
-      else if (what == 11) banjo::renut_gpu::g_ab_off_plain = Below(2) ? 1023 : 0;
+      else if (what == 11) banjo::renut_gpu::g_ab_off_plain = std::vector<int>{0, 1023, 4301}[Below(3)];
       else if (what < 30) ++g_frame;
       else if (what < 40) { scene.clear(); for (u32 k = Below(80); k--;) scene.push_back({Address(Below(span)), Address(Below(span))}); }
       else if (what < 60) Frame(scene, true);
+      else if (what < 64 && scene.size() > 20) { std::vector<Draw> cut = scene; const u32 at = Below(u32(cut.size() - 12)); cut.erase(cut.begin() + at, cut.begin() + at + 12); Frame(cut, true); }
       else Look(va, Kind(Below(2)));
     }
   }
@@ -157,8 +165,42 @@ int main() {
     std::vector<Draw> s = Scene(1000), more = Scene(300);
     s.insert(s.end(), more.begin(), more.end());
     for (u32 k = 0; k < 3; ++k) Frame(s);
+    Want(Frame(s) == 0, "1,300 changes do not fit the long list");
+    banjo::renut_gpu::g_ab_off_plain = 4301;
+    for (u32 k = 0; k < 2; ++k) Frame(s);
     const uint64_t asked = Frame(s);
-    Want(asked == 2 * (1300 - 1024) && Frame(s) == asked, "a list that is full");
+    Want(asked == 2 * (1300 - 1024) && Frame(s) == asked, "a short list that is full");
+    banjo::renut_gpu::g_ab_off_plain = 0;
+    Frame(s), Frame(s);
+    Want(Frame(s) == 0, "the long list does not come back after the A/B's off half");
+    s.clear();
+    for (u32 k = 0; k < 9; ++k) { const std::vector<Draw> p = Scene(1000); s.insert(s.end(), p.begin(), p.end()); }
+    for (u32 i = 1; i < s.size(); ++i) if (s[i].vs == s[i - 1].vs) std::swap(s[i], s[i + 1]);
+    for (u32 k = 0; k < 3; ++k) Frame(s);
+    const uint64_t of_long = Frame(s);
+    Want(of_long == 2 * (9000 - 8192) && Frame(s) == of_long, "a long list that is full");
+  }
+  {  // banjo-nx (2026-12-29): long runs of draws left out, as when the camera turns; the second pass draws the same shaders in another order
+    std::vector<Draw> s = Scene(900);
+    const std::vector<Draw> second = Scene(900);
+    s.insert(s.end(), second.begin(), second.end());
+    for (u32 k = 0; k < 130; ++k) Frame(s);
+    uint64_t most = 0, most_short = 0;
+    for (u32 k = 0; k < 20; ++k) {
+      std::vector<Draw> c = s;
+      const u32 at = Below(300);
+      c.erase(c.begin() + 1300 + at, c.begin() + 1340 + at);
+      c.erase(c.begin() + 100 + at, c.begin() + 160 + at);
+      most = std::max(most, Frame(c));
+      Want(Frame(s) == 0, "the list is lost over a frame that left draws out");
+      banjo::renut_gpu::g_ab_off_plain = 4301;
+      Frame(s), Frame(s);
+      most_short = std::max(most_short, Frame(c));
+      banjo::renut_gpu::g_ab_off_plain = 0;
+      Frame(s), Frame(s);
+    }
+    Want(most <= 2 * 2 * 2, "the place in the list is not found again behind draws left out");
+    Want(most_short > 1000, "(the list as it was finds it too: this test shows nothing)");
   }
   {  // a new scene is learned in one frame
     const std::vector<Draw> a = Scene(80), b = Scene(80);
@@ -184,6 +226,19 @@ int main() {
     Want(all.size() == 25, "a line of the list asked for more or less than once");
     for (u32 i = 0; i < all.size(); ++i)
       Want(uintptr_t(all[i]) == uintptr_t(&g_shader_order[0]) + (i * 4 + 12) * 16, "another line than the one three on");
+  }
+  {  // banjo-nx (2026-12-29): in a frame that repeats, a draw's record is asked for before its look (the list names it)
+    const std::vector<Draw> s = Scene(100);
+    for (u32 k = 0; k < 140; ++k) Frame(s);
+    ++g_frame;
+    FindShaderLocked(s[0].vs, RecordKind::VertexShader);
+    for (u32 i = 1; i < s.size(); ++i) {
+      g_asked.clear();
+      PrefetchShaderLocked(s[i].vs, RecordKind::VertexShader);
+      const auto *truth = Truth(s[i].vs, RecordKind::VertexShader);
+      Want(g_asked.size() == 2 && g_asked[0] == truth && uintptr_t(g_asked[1]) == uintptr_t(truth) + 64, "the next record is not asked for");
+      FindShaderLocked(s[i].vs, RecordKind::VertexShader);
+    }
   }
   {  // an order that never repeats: left alone
     u32 rests = 0;
@@ -233,17 +288,39 @@ def main():
              between(source, 'void PrefetchShaderRecordLocked(', '\n}\n') + '\n}\n',
              between(source, 'static ShaderRecord *FindShaderInTables(', '\n}\n') + '\n}\n',
              'static ShaderRecord *FindShaderLocked(u32 va, RecordKind kind) { return va ? FindShaderInTables(va, kind) : nullptr; }\n', MAIN]
+    forms = [(None, '', '')] + ([] if len(sys.argv) > 2 else [
+        ('taken up again without a look at the address', 'i = std::exchange(again_, kMost); list_[i].va == va)', 'i = std::exchange(again_, kMost); i != kMost)'),
+        ('only the last place of a shader', 'hops < kHops', 'hops < 1'),
+        ('the list kept over a shader that went', '    list_[0] = {};\n    count_ = place_ = misses_ = 0;\n    again_', '    again_'),
+        ('the off half as long', 'limit_ = longer_ ? kMost : kShort;', 'limit_ = kMost;')])
+    order = order.replace('\r\n', '\n')
+    bad = 0
+    for name, was, now in forms:
+        if name and order.count(was) != 1:
+            print('FAILED: the text to break is gone:', name)
+            bad = 1
+            continue
+        code, said = build_and_run(cxx, parts, order.replace(was, now) if name else order)
+        if not name:
+            print(said)
+            if code:
+                return 1
+        else:
+            print('%s: %s' % (name, 'noticed' if code > 0 else 'NOT NOTICED'))
+            bad |= code <= 0
+    return int(bad)
+
+
+def build_and_run(cxx, parts, order):
     env = dict(os.environ, PATH=os.path.dirname(cxx) + os.pathsep + os.environ.get('PATH', ''))
     with tempfile.TemporaryDirectory() as d:
         open(d + '/test.cpp', 'w', encoding='utf-8').write('\n'.join(parts))
         open(d + '/order.h', 'w', encoding='utf-8').write(order)
         r = subprocess.run([cxx, '-std=c++20', '-O1', '-w', '-static', '-o', d + '/test.exe', d + '/test.cpp'], capture_output=True, text=True, env=env)
         if r.returncode:
-            print('does not compile:\n' + r.stderr[:3000])
-            return 1
+            return -1, 'does not compile:\n' + r.stderr[:3000]
         p = subprocess.run([d + '/test.exe'], capture_output=True, text=True, timeout=120, env=env)
-        print(p.stdout.strip() or 'ended with %d' % p.returncode)
-        return 1 if p.returncode else 0
+        return p.returncode, p.stdout.strip() or 'ended with %d' % p.returncode
 
 
 if __name__ == '__main__':

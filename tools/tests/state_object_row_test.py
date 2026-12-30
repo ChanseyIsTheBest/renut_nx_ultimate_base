@@ -97,7 +97,7 @@ namespace native { bool g_occlusion_query_open = false; }
 namespace fsr3 { bool g_live = false; }
 DrawEpochs g_draw_epochs;
 @FIELDS@
-struct DrawCall { u32 primitive = 0, own_declaration = 0; bool tessellation = false; const u8 *up_vertices = nullptr; };
+struct DrawCall { u32 primitive = 0, own_declaration = 0; bool tessellation = false; const u8 *up_vertices = nullptr; u32 count = 3; };
 struct ReplayConstants { int replay = 1; };
 struct ClearRect { i32 x1, y1, x2, y2; };
 struct GuestDevice {
@@ -149,6 +149,7 @@ struct Targets {
 };
 struct SpecKeep { bool valid = true, bound_fetches = false; mutable uint16_t used_frame = 0; u64 answers_gen = 1; u32 dims_epoch = 0; const void *vs_entry = nullptr, *ps_entry = nullptr; u32 fetches = 0, scalars[4] = {}, quads[4] = {}; };
 struct PipelineKey { const u32 *blend_control = nullptr; };
+constexpr u32 AnswersNo(uint64_t answers_gen) { return u32(answers_gen >> 32); }
 struct FastPipeline {
   PipelineKey key;
   plume::RenderPipeline *pipeline = nullptr;
@@ -189,6 +190,7 @@ struct FastState {
        export_none = false, textures_valid = true, tex_bytes_valid = true;
 };
 FastState g_fast_single;
+struct { uint64_t seq = 0; } g_short;  // (short_draw.inl: ended with the steady run)
 constexpr u8 kSteadyNotMade = 0xFE, kRestateAsk = 0, kRestateYes = 1, kRestateNo = 2, kRestatePassed = 3;
 struct { uint64_t seq = 0; } g_viewport_reuse;
 struct Shared { u32 tessellation[4] = {}; u32 alpha_threshold = 0; float resolution_scale = 0, pad_1352[2] = {}; u64 memexport_address = 0; } g_draw_sc;
@@ -230,7 +232,9 @@ enum { kFwOn, kFwVerify, kFwDropUnusedDepth, kFwPredicationFull, kFwDepthRestore
 enum { kFtOn, kFtStateObjects, kFtSteadyFetch, kFtSteadyUp, kFtPipelineAsks, kFtStateAhead, kFtStatePasses, kFtStatePassShaders, kFtStateBeforeHook };
 constexpr bool Fw(uint64_t w, u32 b) { return (w >> b) & 1; }
 constexpr bool Ft(uint64_t w, u32 b) { return (w >> b) & 1; }
-constexpr uint64_t kEwMade = 1, kEwBeforeSteady = 6, kEwStrips = 8, kEwSplit = 16;
+constexpr uint64_t kEwMade = 1, kEwBeforeSteady = 6, kEwBeforeObject = 6, kEwStrips = 8, kEwSplit = 16, kEwUnlockRelaxed = 32, kEwOobFirst = 64,
+                   kEwOobVerify = 128, kEwViewCull = 256;
+uint64_t EntrySwitches() { return banjo::renut_gpu::g_draw_switches.w[banjo::renut_gpu::kDwEntry]; }
 template <size_t N> bool SameBytes(const void *a, const void *b) { return std::memcmp(a, b, N) == 0; }
 void FdlVerifyEntriesStand(int, int, bool, void *, void *) {}
 bool g_armed = false;  // (the draw is one the verify compares)
@@ -451,6 +455,10 @@ bool DrawAnyLocked(const u8 *device, const DrawCall &call, const ReplayConstants
 }
 void AskDrawShaders(const u8 *) {}
 void RecheckUnlockedLocked() {}
+void RecheckUnlockedRelaxedLocked() {}
+constexpr u32 kTriangleList = 4;  // (renut_oob_first has a test of its own, oob_first_test.py: no list is cut here)
+u32 OobCountFirst(const u8 *, const DrawCall &call, uint64_t) { return call.count; }
+bool DrawOobCut(const u8 *, const DrawCall &, const ReplayConstants *, uint64_t, u32) { return false; }
 u32 g_last_own_declaration = 0;
 void NoteOwnDeclaration(u32, u32, u32, u32, uint64_t) {}
 bool SteadyFieldsLocked(FastState &f, u32 fields) { if (!(fields & ~kFieldsSteady)) return true; f.steady_seq = 0; return false; }
@@ -902,7 +910,9 @@ def program(text, draw, head, inl):
         'BEFOREHOOK': between(draw, '  if (g_state_head.want && ', '    StateObjectNoteLocked();\n', len('    StateObjectNoteLocked();\n')),
         'HOOKPASSED': fn(draw, 'void CompositeHookUnbind() {') + fn(draw, '[[gnu::noinline]] static void HookPassedLocked('),  # port 1894
         'PASSWAY': fn(draw, '[[gnu::always_inline]] inline bool SampledLayoutsHold(const FastState &f) {') + between(inl, "// Port 1892: the targets of a draw behind a pass, as FastDrawLocked finds them", "// The state's binds, as FastDrawLocked's"),
-        'DRAWSTATE': (fn(draw, '[[gnu::noinline]] bool DrawAnyNotedLocked(') + fn(draw, '\nbool DrawStateLocked(const u8 *device_state')).replace('#if defined(PLUME_DEKO3D)', '#if 1'),
+        'DRAWSTATE': (fn(draw, '[[gnu::noinline]] bool DrawAnyNotedLocked(') + fn(draw, '[[gnu::always_inline]] inline bool DrawBehindEntryLocked(') +
+                      'bool DrawSeenLocked(const u8 *, const DrawCall &, const ReplayConstants *, uint64_t) { std::abort(); }\n' +  # port 2166
+                      fn(draw, '\nbool DrawStateLocked(const u8 *device_state')).replace('#if defined(PLUME_DEKO3D)', '#if 1'),
     }
     parts['OBJECT'] = re.sub(r'static_assert\(offsetof\(StateObject, next\)[^;]*;', '', parts['OBJECT'])
     source = TEST.replace('@PASSMODEL@', PASSMODEL)
@@ -923,8 +933,8 @@ BROKEN = [
 ]
 # ... and port 1892's, with the passes.
 BROKEN_PASSES = [
-    ("a kept state taken up whatever ended it", 'draw', 'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestateAsk; }',
-     'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestatePassed; }'),
+    ("a kept state taken up whatever ended it", 'draw', 'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestateAsk, g_short.seq = 0; }',
+     'g_fast_single.steady_seq = 0, g_fast_single.steady_restate = kRestatePassed, g_short.seq = 0; }'),
     ("a surface built again not seen", 'inl', ('others = !f.target_words_valid || f.surface_epoch != SurfaceEpochLocked() ||', 'if (f.surface_epoch != SurfaceEpochLocked() || '),
      ('f.surface_epoch = SurfaceEpochLocked(); others = !f.target_words_valid ||', 'if (')),
     ("a resolve left in a target not seen", 'inl', 'f.targets.colors[i]->handed)', 'false)'),
@@ -933,7 +943,7 @@ BROKEN_PASSES = [
      'g_bound.framebuffer = f.bound_framebuffer;'),
     ("the layout not bound again", 'inl', '  if (!g_bound.layout)\n    BindDrawLayoutLocked(cmd, s, true);\n', ''),
     ("the export buffer not bound again", 'inl', 'if (!DrawMemExportLocked(s, cmd, sc, Fw(fw, kFwMemexportKept)))\n      return kStBound;', ''),
-    ("a refused draw's targets taken for the fast way's", 'draw', '    if (g_state_objects.behind_pass) [[unlikely]]\n      f.surface_epoch = 0;', '    if (false)\n      f.surface_epoch = 0;'),
+    ("a refused draw's targets taken for the fast way's", 'draw', '    if (g_state_objects.behind_pass) [[unlikely]]\n      f.surface_epoch = 0;  // (no epoch:', '    if (false)\n      f.surface_epoch = 0;  // (no epoch:'),
     ("the pipeline not bound again", 'inl', '  if (!restate)\n    RestateBindsLocked(s.command_list, f, device_state, call.primitive, fields, ft);\n', ''),
     ("another base vertex not in the block", 'inl', '    f.steady_vertex = vertex;\n    SetBaseVertex(sc, vertex);\n', '    f.steady_vertex = vertex;\n'),
     ("a composite's hook left out", 'inl', 'k.behind_pass, other_targets,\n                        o->hooked, ', 'k.behind_pass, other_targets,\n                        false, '),
@@ -989,7 +999,8 @@ def main():
                                    *(['-static'] if os.name == 'nt' else [])], capture_output=True, text=True)
             if done.returncode:
                 return 1, done.stderr[:6000] + '\nWRONG does not compile (%s)' % (what or 'the program')
-            done = [subprocess.run([exe, p], capture_output=True, text=True, timeout=160) for p in passes]
+            with futures.ThreadPoolExecutor(3) as each:
+                done = list(each.map(lambda p: subprocess.run([exe, p], capture_output=True, text=True, timeout=160), passes))
             if not what:
                 return sum(d.returncode != 0 for d in done), '\n'.join(d.stdout.strip() for d in done)
             if done[0].returncode == 0:
@@ -1000,7 +1011,7 @@ def main():
         print(said)
         bad += wrong
         if not wrong:
-            with futures.ThreadPoolExecutor(2) as pool:
+            with futures.ThreadPoolExecutor(4) as pool:
                 for wrong, said in pool.map(run, enumerate([(*b, '0') for b in BROKEN] + [(*b, '2') for b in BROKEN_PASSES] + [(*b, '3') for b in BROKEN_HOOKS] + [(*b, '4') for b in BROKEN_ALWAYS], 1)):
                     print(said)
                     bad += wrong

@@ -55,6 +55,59 @@ HOT = CODE.replace('DEFINE_REX_FUNC(sub_82000000) {', 'static void o_sub_8200000
     'DEFINE_REX_FUNC(sub_82001000) {', 'static void f_sub_82001000(PPCContext& ctx, uint8_t* base) {')
 
 
+# banjo-nx (2026-12-29): the second form, a loop that calls for ever (Banjo's workers), its hot copy, and loops it must leave alone
+CALLS = '''DEFINE_REX_FUNC(sub_82002000) {
+loc_82002010:
+\tREX_LOOP_BARRIER();
+\tctx.r4.s64 = 0;
+\tctx.r3.s64 = r31.s64 + 25;
+\tdebugHookCall(ctx, base);
+\tgoto loc_82002010;
+}
+static void f_sub_82002000(PPCContext& ctx, uint8_t* base) {
+loc_82002010:
+\ts.Hit(2);
+\tl_r3.u64 = REX_ONE_SUM(l_r31.s64 + 25);
+\t{ f_debugHookCall(ctx, base, s, l_r3); if (s.Stopped()) return; }
+\tgoto loc_82002010;
+\tctx.r1 = l_r1;
+}
+static void o_sub_82002000(PPCContext& ctx, uint8_t* base) {
+loc_82002010:
+\tctx.r3.s64 = r31.s64 + 25;
+\tgoto loc_82002010;
+}
+DEFINE_REX_FUNC(sub_82003000) {
+loc_82003010:
+\tr31.s64 = r31.s64 + 1;
+\tgoto loc_82003010;
+loc_82003020:
+\tif (cr6.eq) goto loc_82003020;
+loc_82003030:
+\tdebugHookCall(ctx, base);
+\tgoto loc_82003030;
+}
+'''
+
+
+def called_form(tmp):
+    gen = os.path.join(tmp, 'called')
+    os.makedirs(gen)
+    cpp, lst = os.path.join(gen, 'x_recomp.0.cpp'), os.path.join(tmp, 'called.txt')
+    open(cpp, 'w', encoding='utf-8', newline='').write(CALLS)
+    open(lst, 'w').write('82002010  r31 * 4 + 82E1856C == 0  # the row\'s job\n82003010 r31*4+82E1856C==0\n82003020 r30*4+82E1856C==0\n82003030 r5*4+82E1856C==0\n')
+    out = run(gen, lst)
+    assert '1 of 4 listed loops' in out and '82003010 82003020 82003030' in out, out
+    a = read(cpp)
+    assert a.count('{ RexWaitWhileSame(REX_RAW_ADDR(r31.u32 * 4u + 0x82E1856Cu), 0u, 4); goto loc_82002010; }') == 1, a
+    assert a.count('{ RexWaitWhileSame(REX_RAW_ADDR(l_r31.u32 * 4u + 0x82E1856Cu), 0u, 4); goto loc_82002010; }') == 1, a
+    assert a.count('RexWaitWhileSame') == 2, 'the reference copy and the other loops stay'
+    run(gen, lst)
+    assert read(cpp) == a, 'a second run changes nothing'
+    run(gen, lst, '--restore')
+    assert read(cpp) == CALLS, 'taken back byte for byte'
+
+
 def run(gen, lst, *args, env=None):
     r = subprocess.run([sys.executable, TOOL, '--gen', gen, '--list', lst, *args], capture_output=True, text=True,
                        env=dict(os.environ, **(env or {})))
@@ -69,6 +122,7 @@ def read(p):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        called_form(tmp)
         gen = os.path.join(tmp, 'generated')
         os.makedirs(os.path.join(gen, 'hot'))
         cpp, hot, pch, lst = (os.path.join(gen, 'x_recomp.0.cpp'), os.path.join(gen, 'hot', 'n_82000000.h'),

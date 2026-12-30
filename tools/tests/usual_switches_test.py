@@ -49,6 +49,10 @@ for made, kind, bit in (('uint64_t FdlWordMake() {', 'Fw', 'FwBit'), ('uint64_t 
           len(on) + len(off) > 10 and not wrong and not on & off)
 i = re.search(r'template <bool kUsual>\s*\[\[gnu::noinline\]\] int FastDrawLocked\(', t).start()
 body = t[i:t.index('\n}\n', i)]
+# (Its declaration's part stands in a function of its own since port 2160, made twice with it.)
+j = re.search(r'template <bool kUsual>\s*\[\[gnu::always_inline\]\] inline const VertexDeclarationRecord \*DrawDeclarationLocked\(', t).start()
+check('the declaration is found by the same one of the two', body.count('DrawDeclarationLocked<kUsual>(') == 1)
+body += t[j:t.index('\n}\n', j)]
 asked = {int(n) for n in re.findall(r'\(kUsual \|\| ab(?:_off)? != (\d+)\)', body)} | {int(n) for n in re.findall(r'!kUsual && ab(?:_off)? == (\d+)', body)}
 usual = t[t.index('bool FdlUsual('):]
 usual = usual[:usual.index('\n}\n')]

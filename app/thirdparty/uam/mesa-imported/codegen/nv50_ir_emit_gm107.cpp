@@ -23,6 +23,8 @@
  */
 
 #include "codegen/nv50_ir_target_gm107.h"
+#include <algorithm>  // uam patch 45
+#include <vector>
 
 extern "C" unsigned nv50_ir_get_banjo_flags();  // banjo-nx (nv50_ir_peephole.cpp); dmc_devil-nx: flag 1048576 below
 
@@ -3997,6 +3999,7 @@ private:
    };
 
    bool insertBarriers(BasicBlock *);
+   bool giveBarriers(BasicBlock *, class BarrierHandOut *, bool);  // uam patch 45
 
    bool doesInsnWriteTo(const Instruction *insn, const Value *val) const;
    Instruction *findFirstUse(const Instruction *) const;
@@ -4203,6 +4206,9 @@ SchedDataCalculatorGM107::commitInsn(const Instruction *insn, int cycle)
 // before. So the empty block's own successors are asked; past 8 of them, or going back, everything is waited for.
 // (nv50_ir_set_banjo_flags2 bit 2048: Mesa's rule alone.)
 extern "C" unsigned nv50_ir_get_banjo_flags2();
+// Port 2187 (2026-12-30): what no instruction of its block waits for goes on barrier 5, unless the second word's bit 268435456 is set (the first
+// word's 1048576, which asked for it before, still does).
+static bool sharedBarrier() { return (nv50_ir_get_banjo_flags() & 1048576u) || !(nv50_ir_get_banjo_flags2() & 268435456u); }
 
 int
 SchedDataCalculatorGM107::calcDelayInto(BasicBlock *out, int cycle, int depth) const
@@ -4457,9 +4463,100 @@ SchedDataCalculatorGM107::findFirstDef(const Instruction *bari) const
 //
 // The main idea is to avoid WaR and RaW hazards by emitting read/write
 // dependency barriers using the control codes.
+// Uam patch 45 (Unleashed Recompiled, 2026-12-30; the second flags word's bit 33554432, OFF): which of the six each one gets. A
+// scoreboard counts: whoever waits for it waits for all that is out on it. With more than six at once, or some that nobody in the
+// block waits for, it matters who shares: a fetch behind another costs that one nothing if its own first use comes sooner. From the
+// choice above each one is moved to the barrier that makes the block shorter, with fetches of 200 and of 500 clocks (the console's hub
+// fits any latency between), until nothing helps. Every first use still waits for its own one, so only the waiting changes.
+class BarrierHandOut
+{
+public:
+   struct Op { int at, use, bar, latency; };  // places in the block; use: INT_MAX if nobody waits; latency 0: a fetch
+   std::vector<Op> ops;                       // in the order they are issued
+
+   bool run()  // whether one was moved
+   {
+      const int n = int(ops.size());
+      if (n < 2 || n > 200)
+         return false;
+      for (int k = 0; k < n; ++k) {
+         events.push_back({ ops[k].at, 1, k });
+         if (ops[k].use != INT_MAX)
+            events.push_back({ ops[k].use, 0, k });
+      }
+      std::sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
+         return a.place != b.place ? a.place < b.place : a.set != b.set ? a.set < b.set : a.op < b.op;
+      });
+      int best = clocks(200) + clocks(500);
+      const int first = best;
+      for (int round = 0; round < 4; ++round) {
+         const int before = best;
+         for (Op &op : ops) {
+            int bar = op.bar;
+            for (int b = 0; b < 6; ++b) {
+               op.bar = b;
+               const int now = b == bar ? best : clocks(200) + clocks(500);
+               if (now < best) {
+                  best = now;
+                  bar = b;
+               }
+            }
+            op.bar = bar;
+         }
+         if (best == before)
+            break;
+      }
+      return best < first;
+   }
+
+private:
+   struct Event { int place, set, op; };
+   std::vector<Event> events;
+
+   int clocks(int fetch) const  // of one warp through the block, an instruction taking two
+   {
+      int waited = 0, ready[6] = {};
+      for (const Event &e : events) {
+         const Op &op = ops[e.op];
+         const int now = e.place * 2 + waited;
+         if (e.set)
+            ready[op.bar] = MAX2(ready[op.bar], now + (op.latency ? op.latency : fetch));
+         else
+            waited += MAX2(0, ready[op.bar] - now);
+      }
+      return waited;
+   }
+};
+
 bool
 SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
 {
+   if (nv50_ir_get_banjo_flags2() & 33554432u)
+      return giveBarriers(bb, NULL, false);
+   BarrierHandOut handOut;
+   giveBarriers(bb, &handOut, false);
+   if (!handOut.run())
+      return true;
+   for (Instruction *i = bb->getEntry(); i; i = i->next)
+      i->sched = 0x7e0;  // as visit() set it
+   return giveBarriers(bb, &handOut, true);
+}
+
+// plan: what is given is noted there (take: false), or it says what to give (true).
+bool
+SchedDataCalculatorGM107::giveBarriers(BasicBlock *bb, BarrierHandOut *plan, bool take)
+{
+   size_t given = 0;
+   const int start = bb->getEntry() ? bb->getEntry()->serial : 0;
+   const auto noted = [&](const Instruction *i, const Instruction *use, int bar, bool write) {
+      if (!plan)
+         return bar;
+      if (take)
+         return plan->ops[given++].bar;
+      const int latency = !write ? 8 : isTextureOp(i->op) ? 0 : i->op == OP_LOAD ? 100 : i->op == OP_LINTERP || i->op == OP_PINTERP ? 16 : 14;
+      plan->ops.push_back({ i->serial - start, use ? use->serial - start : INT_MAX, bar, latency });
+      return bar;
+   };
    std::list<LiveBarUse> live_uses;
    std::list<LiveBarDef> live_defs;
    Instruction *insn, *next;
@@ -4509,13 +4606,14 @@ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
          usei = findFirstUse(insn);
 
          // Allocate and emit a new barrier.
-         // dmc_devil-nx (e3cbf45e, its #38, banjo flag 1048576): a write with no reader in this block shares barrier 5
+         // dmc_devil-nx (e3cbf45e, its #38, sharedBarrier): a write with no reader in this block shares barrier 5
          // (the fallback below: a Maxwell scoreboard counts every write on it), which the next block's entry waits on
          // anyway (visit: all six), so 0-4 stay free for the waits inside the block. Waiting on a shared barrier only
          // waits longer: the same results. Without the flag: the first free one, as before.
-         bar_id = (!usei && (nv50_ir_get_banjo_flags() & 1048576u)) ? 5 : bars.findFreeRange(1);
+         bar_id = (!usei && sharedBarrier()) ? 5 : bars.findFreeRange(1);
          if (bar_id == -1)
             bar_id = 5;
+         bar_id = noted(insn, usei, bar_id, true);  // uam patch 45
          bars.set(bar_id);
          emitWrDepBar(insn, bar_id);
          if (usei)
@@ -4532,10 +4630,11 @@ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
             continue;
 
          // Allocate and emit a new barrier.
-         // dmc_devil-nx (banjo flag 1048576): a read with no overwrite in this block, likewise on barrier 5.
-         bar_id = (!defi && (nv50_ir_get_banjo_flags() & 1048576u)) ? 5 : bars.findFreeRange(1);
+         // dmc_devil-nx (sharedBarrier): a read with no overwrite in this block, likewise on barrier 5.
+         bar_id = (!defi && sharedBarrier()) ? 5 : bars.findFreeRange(1);
          if (bar_id == -1)
             bar_id = 5;
+         bar_id = noted(insn, defi, bar_id, false);
          bars.set(bar_id);
          emitRdDepBar(insn, bar_id);
          if (defi)

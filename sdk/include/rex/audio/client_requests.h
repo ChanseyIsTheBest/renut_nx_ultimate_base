@@ -64,11 +64,14 @@ class alignas(64) ClientRequests final : public rex::thread::Semaphore {
  private:
   static constexpr uint32_t kOwn = 1u << 31, kAsleep = 1u << 30, kCount = kAsleep - 1;
 
-  [[gnu::always_inline]] bool Give(int n, int* previous) {
+  // 'moved': units the semaphore had taken already. They are never refused (port 2203): a device that gave one to the word while the worker
+  // was moving a full semaphore's over had the last of those lost, and the queue was a frame shorter from then on. The count may pass the
+  // maximum by them; the device is refused until it is below again.
+  [[gnu::always_inline]] bool Give(int n, int* previous, bool moved = false) {
     uint32_t w = word_.load(std::memory_order_relaxed);
     uint32_t next;
     do {
-      if (n < 1 || uint32_t(n) > most_ - (w & kCount)) [[unlikely]] return false;
+      if (!moved && (n < 1 || (w & kCount) + uint32_t(n) > most_)) [[unlikely]] return false;
       next = (w + uint32_t(n)) & ~kAsleep;
     } while (!word_.compare_exchange_weak(w, next, std::memory_order_seq_cst, std::memory_order_relaxed));
     if (previous) *previous = int(w & kCount);
@@ -84,7 +87,7 @@ class alignas(64) ClientRequests final : public rex::thread::Semaphore {
   }
   // (not gnu::cold: Adopt always calls it, and a caller that must call something cold counts as cold itself, here the worker's loop)
   [[gnu::noinline]] void MoveShared() {
-    while (rex::thread::Wait(shared_.get(), false, std::chrono::milliseconds(0)) == rex::thread::WaitResult::kSuccess) Give(1, nullptr);
+    while (rex::thread::Wait(shared_.get(), false, std::chrono::milliseconds(0)) == rex::thread::WaitResult::kSuccess) Give(1, nullptr, true);
   }
 
   std::atomic<uint32_t> word_{0};

@@ -784,6 +784,9 @@ bool PageHashesVerifyOn() {
 // Since the last report: checks answered by the pages, bytes hashed for them, their textures' bytes, whole hashes taken,
 // bytes hashed for those; and since the start: answers verified, wrong ones, ones a store in the meantime explains.
 uint64_t g_page_hashes[5] = {}, g_page_hashes_checked[3] = {};
+// pgr4-nx, host round 2, slice 5, 2026-12-30 (renut_texture_whole_at_load), since the last report: whole hashes taken beside an
+// upload; uploads of textures whose samples agreed; of those, with only the page in front of the texture written.
+uint64_t g_whole_at_load[3] = {};
 uint64_t TexturePageHash(uint32_t page, uint32_t from, uint32_t bytes, uint64_t seed) {
   return banjo::renut_gpu::ContentHash64(GuestPhysicalPtr<const uint8_t>(page << 12) + from, bytes, seed);
 }
@@ -884,6 +887,11 @@ uint64_t g_page_hash_ticks = 0;  // the checks by pages, since the last report (
   return !PageHashesVerifyOn() || PagesVerifyLocked(t);
 }
 void ReportPageHashes() {
+  if (g_whole_at_load[0] | g_whole_at_load[1])
+    RGPU_INFO("[renut] whole hashes beside a load's upload (renut_texture_whole_at_load, A/B 4810), 600 frames: {}; textures uploaded "
+              "although their samples agreed: {}, {} of them with only the page in front of them written",
+              g_whole_at_load[0], g_whole_at_load[1], g_whole_at_load[2]);
+  std::fill(std::begin(g_whole_at_load), std::end(g_whole_at_load), 0);
   if (g_page_hashes[0] | g_page_hashes[3]) {
     constexpr double mb = 1.0 / 1048576.0;
     RGPU_INFO("[renut] texture page hashes (tt_texture_page_hashes), 600 frames: {} checks by their written pages ({:.1f} MB "
@@ -1095,6 +1103,36 @@ uint64_t g_cards_whole[2] = {};  // port 1094: whole hashes taken, uploads they 
   return true;
 }
 
+// pgr4-nx, host round 2, slice 5, 2026-12-30: every texture a race streams in was uploaded twice (PGR4's: 1.7 to 3 second uploads a
+// frame, of 31 KB each on average): see render/texture_whole_rule.h.
+REXCVAR_DEFINE_BOOL(renut_texture_whole_at_load, true, "Renut",
+                    "renut_cards_whole_texture_hash: a tiled texture that goes up while its pages were just found written is "
+                    "hashed whole beside the upload, so its next check, which has to look at the bytes again, does not send the "
+                    "same bytes up once more. The same pictures. In-run A/B 4810. false: uploaded twice, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Whether a page of the texture's memory, or ('front') the one before either of its ranges, was found written in interval 'since' or
+// later. Its cards were read in this interval.
+bool ExtentWrittenSince(const HostTexture &t, uint32_t since, bool front) {
+  for (u32 i = 0; i < 2; ++i) {
+    const uint32_t page = t.sample_pages[i], size = t.sample_sizes[i];
+    if (!page || !size || !TexturePages::Physical(page, size))
+      continue;
+    const uint32_t last = page + TexturePages::Pages(size) - 1u;
+    if (NextPageWritten(page - (front ? 1u : 0u), last, since) <= last)
+      return true;
+  }
+  return false;
+}
+// Its next check hashes the texture again even if nothing writes it until then: a page was found written in this interval, which
+// is not older than itself (ExtentClean), or a stream read waited for marked its pages after their cards were read.
+[[gnu::noinline]] bool NextCheckLooksAgain(const HostTexture &t, bool waited) {
+  static const bool on = REXCVAR_GET(renut_texture_whole_at_load);
+  if (!on || banjo::renut_gpu::g_ab_off_plain == 4810 || !(waited || ExtentWrittenSince(t, u32(CardsInterval()), true)))
+    return false;
+  ++g_whole_at_load[0];
+  return true;
+}
+
 // The bytes may have changed: they are hashed (its cards, if any, are read already).
 [[gnu::noinline]] uint64_t HashAgain(const TextureFetch &fetch, HostTexture &t, bool sampled, bool cards) {
   const bool waited = WaitStreamReadsLocked(t);  // pgr3-nx (2026-12-03): a stream read still writing it
@@ -1126,8 +1164,10 @@ uint64_t g_cards_whole[2] = {};  // port 1094: whole hashes taken, uploads they 
     hash = WholeCheckedHash(hash, t.uploaded, t.content_hash, t.lock_whole_hash, t.lock_whole_known, [&] {
       ++g_cards_whole[0];
       return whole();
-    });
+    }, [&] { return NextCheckLooksAgain(t, waited); });
     if (t.content_hash != kept) {
+      ++g_whole_at_load[1];
+      g_whole_at_load[2] += !waited && t.hash_interval != UINT32_MAX && !ExtentWrittenSince(t, t.hash_interval, false);
       const uint64_t n = ++g_cards_whole[1];
       if ((n & (n - 1)) == 0) [[unlikely]]
         LogWholeHashUpload(t, n);
@@ -2219,6 +2259,7 @@ void CopyDepthWords(HostTexture &t, HostTexture &source) {
                          0, 0, 0, &box);
   t.copied_resolve = source.resolves;
   t.uploaded = true;
+  t.lock_whole_known = false;  // pgr4-nx (A/B 4810): not the bytes that were hashed
 }
 
 // asura-nx (asura_renut_stacked_resolve_alias):
@@ -2360,6 +2401,7 @@ void CopyStackedResolve(HostTexture &t, HostTexture &source) {
         ForgetBoundGraphicsStateLocked();
       t.copied_resolve = source.color_resolve_seq;
       t.uploaded = true;
+      t.lock_whole_known = false;  // pgr4-nx (A/B 4810): not the bytes that were hashed
       static uint32_t logged_3d = 0;
       if (logged_3d++ < 8)
         RGPU_INFO("[renut] copied {} slices ({}x{}, stride {}) via 3D draw "
@@ -2390,6 +2432,7 @@ void CopyStackedResolve(HostTexture &t, HostTexture &source) {
   }
   t.copied_resolve = source.color_resolve_seq;
   t.uploaded = true;
+  t.lock_whole_known = false;  // pgr4-nx (A/B 4810): not the bytes that were hashed
   static uint32_t logged = 0;
   if (logged++ < 8)
     RGPU_INFO("[renut] copied {} slices ({}x{}, stride {}) from 2D resolve "
@@ -3784,6 +3827,7 @@ bool TakeParkedLocked(u32 va, std::unique_ptr<HostTexture> &slot, const u32 desc
     back->uploaded = true;
     back->checked_frame = g_frame;
     back->used_frame = g_frame;
+    now.lock_whole_known = false;  // pgr4-nx (A/B 4810): its image is not of the bytes just hashed
     if (Parkable(now)) {
       ParkLocked(va, slot);
     } else {
@@ -4876,6 +4920,7 @@ namespace {
     if (ContentHash(fetch, t) != t.zero_hash) {
       ++g_zero_reuploads;
       t.uploaded = Upload(t, fetch, false);
+      t.lock_whole_known = false;  // pgr4-nx (A/B 4810): changed without a card: not the bytes that were hashed
     }
   }
   static uint64_t report_frame = 0;

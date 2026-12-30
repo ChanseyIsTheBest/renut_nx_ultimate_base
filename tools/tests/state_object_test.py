@@ -195,7 +195,8 @@ STAYS = {
     'vp_count': 'the count of the last SetViewport, compared (RestateBindsLocked)',
     'steady_none steady_others steady_packets pipeline_lookups': 'counts',
     'fx_float_sampled fx_words_viewed tex_bytes_mask tex_3d_mask tex_cube_mask tex_bytes_valid textures_valid texture_mask texture_bind_gen tex_fetch_bytes tex_word_bytes '
-    'texture_va texture_header texture_obj fx': 'of the last fill (RestateTexturesLocked, RefillTexturesLocked)',
+    'texture_va texture_header texture_obj object_headers through_slots float_slots words_slots fx': 'of the last fill (RestateTexturesLocked, RefillTexturesLocked)',
+    'named_at named_still named_deep named_fill named_slots': 'of the last fill by names, told from any later fill by its number (NamedFillLast)',
     'steady_up': 'whether the draw before had vertices of its own: SteadyMakeLocked\'s alone, behind a draw of FastDrawLocked\'s',
     'valid': 'the state is one',
     'viewport_tiles viewport_predication': 'the tiles and the replay\'s predication: moved, they end the kept state (SetTilesLocked, '
@@ -314,7 +315,9 @@ def source_checks():
         bad.append('a field or the tile is not in the name')
     if src.count('PredicatedTile(device, ') != 4:  # (ComputeViewportKey, ComputeViewportSlow, two diagnostics of tile twins)
         bad.append('another reader of the tiles than the viewport')
-    if src.count('f.steady_restate = kRestateAsk;') != 2 or len(re.findall(
+    # (banjo-nx, 2026-12-29: and DrawReplayedLocked's, before its fast draw, as DrawOneLocked's: replay_direct_test.py)
+    if src.count('f.steady_restate = kRestateAsk;') != 3 or not re.search(
+            r'f\.steady_armed = 0;\s*f\.steady_restate = kRestateAsk;\s*if \(way\.split && ', src) or len(re.findall(
             r'f\.steady_headers = kSteadyNotMade;\r?\n +f\.steady_restate = kRestateAsk;', src)) != 2:  # (and behind a composite's own, port 1892)
         bad.append('FastDrawLocked does not have StateAskLocked asked again behind its draw')
     if '++g_state_head.pipelines_made;' not in body(src, '[[gnu::noinline]] void FastPipelineMake('):

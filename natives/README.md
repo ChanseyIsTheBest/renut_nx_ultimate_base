@@ -1,8 +1,8 @@
 # Hand-written natives
 
 Every hand-written native of the ports made from this base and of the ports around it: guest functions of an Xbox 360
-game replaced by C++ written for the Switch's CPU. 1941 natives from 43 games, 1651 of them of XDK library code (the C
-runtime, Direct3D, XAudio2) that every game links, 290 of the games' own code.
+game replaced by C++ written for the Switch's CPU. 1985 natives from 44 games, 1662 of them of XDK library code (the C
+runtime, Direct3D, XAudio2) that every game links, 323 of the games' own code.
 
 **This is a reference library. Nothing in this folder is built.** The natives in use are in the port's own
 `app/src/cpu/hot`; the base's are Katamari's, with the natives its shared header already carries.
@@ -70,12 +70,23 @@ given were right there):
   match, all of them together take 45 % of a core where the copies take 90 %. Each row of `natives.csv` has what its own function showed, and
   [the guide](../docs/hand-and-machine-optimising-guide.md#3-hand-natives) why some gained little. The physics, animation and Flash
   player code is Rockstar's RAGE engine of 2006, so other early RAGE games may have the same functions.
+- `unleashed/`: Sonic Unleashed's (port 2171, from a port built another way): the LZX decoder of `XMemDecompress`, CRI's ADX decoder, the loop
+  of its resampler and its handle search, `type_info::operator==` and `typeid`. The head of each file says what it needs here (addresses, store
+  cards), and what was tested. Nobody counted their cycles against a machine copy's, so count before you keep one.
+- `banjo/nb_natives_*.h` (port 2215): 18 of Nuts & Bolts' own functions, written from what each computes and counted by the guide: poses and bone
+  matrices (`model`, `scene`), which cameras and shadow boxes see an object, the boxes of a small depth picture (`draw`), and the lists of drawn items,
+  which ask for the records of the next items while one is recorded (`items`). They take 9 to 72 % of their copies' cycles. The code is the game's own,
+  so no signature looks for it: read them as models. Their places come from `own_natives.h` (`OwnId`), their tests are in the port.
+- `pgr3/pgr3_hand_main4.h`, `_main5.h`, `_cull.h` (port 2215): Project Gotham Racing 3's two frustum culls four entries side by side, its instanced
+  meshes (0.49 ms a frame of the main thread on the Switch) and a collision mesh against a box (no gain shown).
+- `pgr3/setters/` (port 2215): the setters of a game that makes its own Direct3D objects with XDK 2.0.2099, on rr6-nx's layer; its README says for whom.
 - `signatures.json`: for `tools/natives_find.py`. Hashes of the original functions with their addresses masked out; no game
   code (the form of `tools/crt_signatures.py`).
 
-**39 of the 1941 have a row and no code.** Their code is the game's own, recompiled, with a few lines changed, and this
+**54 of the 1985 have a row and no code.** For 48 the code is the game's own, recompiled, with a few lines changed, and this
 repository holds no code generated from a game. Their rows say what was slow and what the change was. They are made from your
-own copy with the port's tools, or written anew.
+own copy with the port's tools, or written anew. The other six are Sonic Unleashed's: two setters the base has already, and
+four copies of `std::map::find`, where a native waits for memory as long as the game's own code.
 
 Title updates move addresses: each address is in the executable its port was built from (the `title_update` column).
 
@@ -95,6 +106,8 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 - spacemarine-nx by BanhMi93P: `space-marine/`.
 - smwos-nx by Zumoly: `web-of-shadows/` (written anew from what it does).
 - Transformers3DOTM-NX by mzy1996: `transformers-dotm/` (the finding; the code is the base's own).
+- [Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp) by hedge-dev, and its Switch port
+  [UnleashedRecomp-NX](https://github.com/NaGaa95/UnleashedRecomp-NX) by NaGaa95: `unleashed/`.
 - BAO-NX by FurryLilManChild, spongebob-nx and kanelynch-nx by iqbalriz, clos2-nx by jetstrike94: their games' rows (the code is the base's own natives).
 
 ## By game
@@ -103,7 +116,7 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 |---|---|---|---|---|---|
 | A Kingdom for Keflings | 2.0.7645 | 16 | 16 | 4 | `natives/keflings/` |
 | Bangai-O HD: Missile Fury | 2.0.20209 | 5 | 5 | 5 | `natives/bangai-o/` |
-| Banjo-Kazooie: Nuts & Bolts | 2.0.7645 | 8 | 8 | 8 | `app/src/cpu/hot/`, `natives/banjo/` |
+| Banjo-Kazooie: Nuts & Bolts | 2.0.7645 | 26 | 26 | 8 | `app/src/cpu/hot/`, `natives/banjo/` |
 | Batman: Arkham Origins | 2.0.21250 | 4 | 4 | 4 | `app/src/cpu/hot/` |
 | Beautiful Katamari | 2.0.5632 | 129 | 129 | 111 | `app/src/cpu/hot/` |
 | Bejeweled 3 | 2.0.20764 | 6 | 5 | 2 | `natives/bejeweled-3/` |
@@ -130,13 +143,14 @@ GPL-3.0, as the ports they come from. By ChanseyIsTheBest's ports, and:
 | Peggle | 2.0.7776 | 2 | 2 | 2 | `natives/peggle/` |
 | Peggle 2 | 2.0.21256 | 2 | 2 | 2 | `natives/peggle-2/` |
 | Poker Smash | 2.0.6534 | 14 | 14 | 0 | `app/src/cpu/hot/`, `natives/poker-smash/` |
-| Project Gotham Racing 3 | 2.0.2099 | 623 | 621 | 609 | `app/src/cpu/hot/`, `natives/pgr3/`, `natives/pgr3/sdk/`, `natives/pgr3/v2/` |
+| Project Gotham Racing 3 | 2.0.2099 | 626 | 624 | 609 | `app/src/cpu/hot/`, `natives/pgr3/`, `natives/pgr3/sdk/`, `natives/pgr3/v2/` |
 | Project Gotham Racing 4 | 2.0.6132 | 660 | 655 | 629 | `natives/pgr4/`, `natives/pgr4/fast/`, `natives/pgr4/sdk/` |
 | Ridge Racer 6 | 2.0.2135 | 4 | 4 | 1 | `natives/ridge-racer-6/` |
 | Rockstar Games Presents Table Tennis | 2.0.2417 | 146 | 146 | 143 | `natives/tabletennis/`, `natives/tabletennis/sdk/` |
 | Sonic & All-Stars Racing Transformed | 2.0.21119 | 5 | 2 | 0 | `natives/sasrt/` |
 | Sonic & SEGA All-Stars Racing | 2.0.9328 | 13 | 7 | 1 | `natives/ssasr/` |
 | Sonic Adventure 2 | 2.0.21076 | 5 | 5 | 5 | `natives/sonic-adventure-2/` |
+| Sonic Unleashed | 2.0.7776 | 23 | 8 | 11 | `natives/unleashed/` |
 | Spider-Man: Web of Shadows | 2.0.6995 | 3 | 3 | 3 | `natives/web-of-shadows/` |
 | SpongeBob SquarePants: Plankton's Robotic Revenge | 2.0.21250 | 3 | 3 | 3 | `app/src/cpu/hot/`, `natives/bangai-o/` |
 | Torchlight | not read | 15 | 15 | 8 | `natives/torchlight/` |
@@ -407,8 +421,11 @@ The first ones to look for in a new game: every game links this code from its XD
 | locale registry destructor | C++ runtime | 2099 (Project Gotham Racing 3) |
 | r = | C++ runtime | 2099 (Project Gotham Racing 3) |
 | release of a facet | C++ runtime | 2099 (Project Gotham Racing 3) |
+| std::map::find, 32-bit keys | C++ runtime | 7776 (Sonic Unleashed), no code |
 | tail jump to sub_8219A738. | C++ runtime | 2099 (Project Gotham Racing 3) |
 | the same for bit 1 -> sub_8247B9D0 | C++ runtime | 2099 (Project Gotham Racing 3) |
+| type_info::operator== | C++ runtime | 7776 (Sonic Unleashed) |
+| typeid (__RTtypeid) | C++ runtime | 7776 (Sonic Unleashed) |
 | when the count at +80 is above zero | C++ runtime | 2099 (Project Gotham Racing 3) |
 | with a _Lockit | C++ runtime | 2099 (Project Gotham Racing 3) |
 | 128-byte chunk copier, aligned source | Direct3D / XGraphics | 9328 (Enslaved: Odyssey to the West) |
@@ -427,10 +444,10 @@ The first ones to look for in a new game: every game links this code from its XD
 | PlaneFromPointNormal | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | PlaneFromPoints | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | SetLastError | Direct3D / XGraphics | 21256 (Castlevania: Lords of Shadow 2) |
-| SetPixelShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
+| SetPixelShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Sonic Unleashed), no code, 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
 | SetPixelShaderConstantF, registers 0-19 (two arguments fixed by LTCG) | Direct3D / XGraphics | 2417 (Rockstar Games Presents Table Tennis) |
 | SetTexture | Direct3D / XGraphics | ? (Forza Horizon) |
-| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
+| SetVertexShaderConstantF (the float constants' writer) | Direct3D / XGraphics | ? (Fallout 3), 2099 (Kameo: Elements of Power), 2099 (Project Gotham Racing 3), 2417 (Rockstar Games Presents Table Tennis), 6132 (Project Gotham Racing 4), 7645 (Banjo-Kazooie: Nuts & Bolts), 7776 (Sonic Unleashed), no code, 20209 (Bangai-O HD: Missile Fury), 21076 (Sonic Adventure 2), 21250 (Batman: Arkham Origins), 21256 (Castlevania: Lords of Shadow 2) |
 | SetVertexShaderConstantF, unaligned source | Direct3D / XGraphics | ? (Forza Horizon) |
 | Vec2Transform | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
 | Vec3Normalize | Direct3D / XGraphics | 2099 (Project Gotham Racing 3) |
@@ -870,7 +887,10 @@ The first ones to look for in a new game: every game links this code from its XD
 | xaudio sample loops | XAudio2 / XMA | 5632 (Beautiful Katamari), 6132 (Project Gotham Racing 4) |
 | xaudio submix effect | XAudio2 / XMA | 6132 (Project Gotham Racing 4), no code |
 | xaudio's ramped channel mix | XAudio2 / XMA | 7645 (Banjo-Kazooie: Nuts & Bolts) |
+| XMemDecompress | XMemDecompress | 7776 (Sonic Unleashed) |
 | XMemDecompress: the LZX block decoder | XMemDecompress | ? (Forza Horizon) |
+| XMemDecompress: the LZX body | XMemDecompress | 7776 (Sonic Unleashed) |
+| XMemDecompress: the LZX frame walker | XMemDecompress | 7776 (Sonic Unleashed) |
 
 ## Game code, by game
 
@@ -893,6 +913,30 @@ What each one does; natives.csv has the registers and the evidence.
 | 82180D78 | index of the n-th list element with a given id | banjo_hand_natives.h |
 | 821FCD50 | VMX128 4x4 matrix product | banjo_hand_natives.h |
 
+</details>
+
+<details><summary>Banjo-Kazooie: Nuts & Bolts (18)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 8220A6A8 | an animation's key poses unpacked; native / copy: 67 / 223 cycles a bone, with bases of 2 bytes 57 / 183 | nb_natives_scene.h |
+| 82219B88 | which cameras see an object: its ball against their planes; native / copy: 88 / 555 cycles a call, 200... | nb_natives_scene.h |
+| 82219FD8 | an object's entry in the scene's list; native / copy: 83 / 165 cycles a call, 196 / 335 on a bone | nb_natives_scene.h |
+| 8221A668 | the shadows of an object's part where it has none; native / copy: 40 / 440 cycles a call, 22 / 71 witho... | nb_natives_scene.h |
+| 8221A8A0 | an object's shadows where it has none; native / copy: 45 / 519 cycles a call, 26 / 107 without its flags | nb_natives_scene.h |
+| 8221AC00 | the bone matrices for the shader, one pass for three; native / copy: 1080 / 4304 cycles a call (20-59 m... | nb_natives_model.h |
+| 8221AD00 | the texture movements of a model part, with 8221AF80 in it; native / copy: 164 / 257 cycles for one, 37... | nb_natives_model.h |
+| 8221AF80 | one texture movement (turning ones are left to the copy); native / copy: 61 / 114 cycles | nb_natives_model.h |
+| 822216C8 | the blend of two poses, four bones at a time; native / copy: 30.9 / 82.4 cycles a bone | nb_natives_model.h |
+| 82373F70 | what the device needs to know of one drawn mesh: matrices, shader constants with one compare each, the... | nb_natives_draw.h |
+| 82376450 | a list of drawn items, with all it calls below Direct3D but the weighted streams; native / copy: 373 /... | nb_natives_items.h |
+| 82378B10 | the parts inside a part: its tree of nodes to parts, matrices and entries; native / copy: 213 / 560 cyc... | nb_natives_draw.h |
+| 8237E4C0 | a camera's parts, first to last, a part's stencil bits in it; native / copy: 83 / 211 cycles a part | nb_natives_items.h |
+| 8237F2E8 | what a camera sees: cells, shadow boxes, keys; native / copy: 450 / 1250 cycles an entry, the sort coun... | nb_natives_draw.h |
+| 82380C18 | ... last to first; native / copy: 86 / 193 cycles a part | nb_natives_items.h |
+| 823813D8 | a camera's box of planes, and the cells of three grids that are in it; native / copy: 4.2k / 22.8k cycl... | nb_natives_draw.h |
+| 82382CC0 | a box into the small depth picture that hides parts: eight corners once, four pixels at a time; native... | nb_natives_draw.h |
+| 82A02D00 | a skeleton's poses to matrices; native / copy: 57 / 133 cycles a bone | nb_natives_scene.h |
 </details>
 
 <details><summary>Beautiful Katamari (18)</summary>
@@ -1191,13 +1235,16 @@ What each one does; natives.csv has the registers and the evidence.
 
 </details>
 
-<details><summary>Project Gotham Racing 3 (14)</summary>
+<details><summary>Project Gotham Racing 3 (17)</summary>
 
 | Address | What | Code |
 |---|---|---|
+| 821629E8 | a collision mesh's triangles and edges against a box, four a test; a triangle dismissed by minima and m... | pgr3_hand_main4.h |
 | 821B12D0 | zlib 1.2.1 inflate(): the archives' blocks (.stream2 .pak ...); a whole stream on a fresh state decoded by... | pgr3_hand_inflate.h |
+| 82233480 | the second frustum cull, its three lists scanned four entries a lane, 16 entries bounded and dismissed... | pgr3_hand_main5.h |
 | 82233B40 | con4_stereo race, Main XThread, 213 of 3840 thread samples, 1.7 % of a core (its hottest game function): ~1... | pgr3_hand_main.h |
 | 82251088 | con44 Tokyo driving, Main XThread: 148 of 3673 thread samples (4.0 %, 2.2 % of a core), its hottest guest f... | - |
+| 82279B78 | the instanced meshes' groups, their constant blocks and draws: the records of a group and of the next e... | pgr3_hand_main4.h |
 | 8227BE80 | con4_stereo race, XT@822819E8, 45 of 758 thread samples, 1.7 % of a core (in the sub_8227D090 copy): the hi... | pgr3_hand_worker.h |
 | 8227D090 | con4_stereo race, XT@822819E8, 2.1 % of a core (report below 20 fps): the skin palette; 19 stvx of intermed... | pgr3_hand_worker.h |
 | 8227D688 | con4_stereo race, XT@822819E8, 37 of 758 thread samples, 1.3 % of a core: a pose set; flat over the per-rec... | pgr3_hand_worker.h |
@@ -1209,7 +1256,6 @@ What each one does; natives.csv has the registers and the evidence.
 | 8239D0E0 | faster form of n_8239D0E0: taps, recursion and gain folded into 8 multiply-adds a block, channels in pairs;... | pgr3_audio_fast_effects.h |
 | 823C9EF8 | SetPixelShaderConstantF (kameo-nx's n_820C9D80): 26 functions call it | pgr3_hand_library.h |
 | 82414798 | con4_stereo race: 122 of 3277 Audio Worker samples (1.0 % of a core), 114 in the inlined memset (four word... | pgr3_hand_audio.h |
-
 </details>
 
 <details><summary>Project Gotham Racing 4 (31)</summary>
@@ -1298,6 +1344,25 @@ What each one does; natives.csv has the registers and the evidence.
 | 825405D8 | an object update: 0.18 ms; 4 vector copies, 2 stack reloads forwarded | banjo_hand_natives.h |
 | 8262A918 | ssasr-nx (2026-11-26): the trail vertex writer (1.14 ms a frame on the main thread in rc7's race; its sampl... | banjo_hand_natives.h |
 | 8263C5A0 | a culling loop: 0.25 ms; its vector copies as bytes | - |
+
+</details>
+
+<details><summary>Sonic Unleashed (12)</summary>
+
+| Address | What | Code |
+|---|---|---|
+| 82F78148 | Havok MOPP machine: the port has a machine copy. Nuts & Bolts has another version of it at 8299D480 (583 of... | - |
+| 82F78FB0 | Havok MOPP machine: the port has a machine copy. Nuts & Bolts has another version of it at 8299E2E8 (980 of... | - |
+| 82FC4390 | Havok spline sampler: the port has a machine copy with its 6 helpers in it | - |
+| 82FCFA08 | Havok rotation from 5 bytes: three components of 12 bits, and the index and sign of the one left out. From... | - |
+| 83144DC0 | CRI buffer fill: the port has a machine copy | - |
+| 83146300 | CRI reverb, a block: the port has a machine copy with 83154100 in it; 22 registers are loaded and stored on... | - |
+| 83151FD0 | CRI mix: the port has a machine copy | - |
+| 83154100 | CRI reverb, one sample: the port has a machine copy | - |
+| 8315AC20 | CRI linear resampler: its inner loop (8315AE14 to 8315AE5F) in single precision with a double multiply-add;... | cri_resampler_loop.h |
+| 8315B168 | CRI voice kernel: the port has a machine copy | - |
+| 83167518 | CRI search for a buffer handle: a mask in place of two divisions a node where the alignment is a power of t... | cri_handle_search.h |
+| 8316AFE0 | CRI ADX decoder: a frame of 32 samples a channel, two channels side by side; every register as the original... | cri_adx_decoder.h |
 
 </details>
 

@@ -74,8 +74,12 @@ SHIPPED = {
     # cousins (Accessory Sets A-D, Character Sets A-D, Special Accessory) are kept from the game; the stage packs stay.
     'katamari_dlc_unlock_packs': 'false  # true: also load the accessory / character / special accessory packs',
 }
+# Port 2109 (pgr3-nx, 2026-12-29: four timing runs lost): not in any of the tomls, the ones with logs and the A/B lists neither. With the first two no draw
+# is steady and there are no state objects ("switches not as usual" in the 10 s lines), so whatever is timed is not what players have. By hand, to look
+# for a fault of the picture.
 PLAY = {'banjo_renut_diag_resolve_trace': 'false', 'banjo_renut_diag_gpu_shaders': 'false',
         'banjo_renut_diag_terrain': 'false'}
+SHIPPED.update(PLAY)
 # The targets that act on Beautiful Katamari's draws (direct calls, no command-buffer recordings: the census of
 # docs/katamari-notes.md): the fast draw (25), pipelines by content (28), whole-buffer copies (22), the setters' touch
 # compare (26), merged draws (33), mesh objects (42); 1 (a Vulkan-only key) is the do-nothing control on the Switch.
@@ -128,8 +132,8 @@ def main():
     shipped = apply(base, SHIPPED)
     os.makedirs(os.path.join(a.out, 'configs'), exist_ok=True)
     outs = {
-        'renut.toml': (shipped, 'the built-in settings with logs, profiler and diagnostics on (720 lines handheld, 1080 docked)'),
-        'renut_play.toml': (apply(shipped, PLAY), 'renut.toml with the render-thread diagnostics off, for playing'),
+        'renut.toml': (shipped, 'the built-in settings with logs and the profiler on (720 lines handheld, 1080 docked)'),
+        'renut_play.toml': (apply(shipped, PLAY), 'renut.toml, for playing (the same since port 2109)'),
         'renut_ab.toml': (apply(shipped, AB), 'renut.toml with an in-run A/B list, 30 s halves, target 1 as the '
                                               'control (a Vulkan-only key: nothing on the Switch)'),
     }

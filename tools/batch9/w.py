@@ -853,9 +853,9 @@ def stale_locals(root):
 _CWR = re.compile(r'^(?:\{ )?ctx\.(\w+)(?:\.(?:u64|s64|f64))? = (?!=)')
 def must_write(F, sure):
     """{f_ function of a copy: the context's registers written on every way through it}; sure(address, hooked): the same for a call"""
-    M = {f.name: R_ALL for f in F}; ch = True; Z = {}
-    for f in F:
-        z = Z[f.name] = []
+    M = {f.name: R_ALL for f in F}; ch = True; Z = []      # (port 2118: a name may stand for two versions of a member, batch 10's 1832: what both write on every way; with one place for the two
+    for f in F:                                                  #  this turned round and round between their answers and never ended)
+        z = []; Z.append(z)
         for x in f.nodes:
             v = 0; g = None
             if x.k == 'S' and x.t:
@@ -867,8 +867,8 @@ def must_write(F, sure):
             z.append((v, g))
     while ch:
         ch = False
-        for f in F:
-            N_ = f.nodes; z = Z[f.name]; IN = [None] * len(N_); IN[0] = 0; w = collections.deque([0]); e = R_ALL
+        for f, z in zip(F, Z):
+            N_ = f.nodes; IN = [None] * len(N_); IN[0] = 0; w = collections.deque([0]); e = M[f.name]
             while w:
                 i = w.popleft(); v, g = z[i]; o = IN[i] | v | (M.get(g, 0) if g else 0)
                 for q in N_[i].succ:

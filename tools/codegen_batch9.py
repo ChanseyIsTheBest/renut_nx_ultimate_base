@@ -419,67 +419,85 @@ def run_all(root, rules, jobs, say=print):
         import multiprocessing as mp
         ctx = mp.get_context('spawn')
         W = []
-        for mine in shares:
-            a, b = ctx.Pipe()
-            p = ctx.Process(target=_worker, args=(b, root, mine), daemon=True)
-            p.start()
-            W.append((a, p))
-        def loops():
-            for c, _ in W:
-                c.send(('loops',))
-            return sum([c.recv() for c, _ in W])
-        before = loops()
-        for n, (rule, module, every) in enumerate(rules):
-            t0 = time.time()
-            if every and n:  # the others' copies as they are now
-                for c, _ in W:
-                    c.send(('mine',))
-                now = {}
-                for c, _ in W:
-                    now.update(c.recv())
-                for c, _ in W:
-                    c.send(('shared', now))
-                for c, _ in W:
-                    c.recv()
-            for c, _ in W:
-                c.send(('rule', rule, module))
-            R = [c.recv() for c, _ in W]
-            errors = [r[2] for r in R if r[2]]
-            shared, clash = {}, ''
-            for r in R:
-                for k, v in r[1].items():
-                    if k in shared and shared[k] != v:
-                        clash = 'the processes made different texts of ' + os.path.basename(k)
-                    shared[k] = v
-            left = [q for r in R for q in r[4]]
-            if left and not errors and not clash and not all(only_added(shared_now.get(k) or disk(k), v) for k, v in shared.items()):
-                clash = TANGLED % ', '.join(sorted(left))  # (another process changed the lines)
-            if errors or clash:
-                for c, _ in W:
-                    c.send(('undo',))
-                for c, _ in W:
-                    c.recv()
-                # the shared files as they were in every process: a process that failed has taken its own back already
-                back = {k: shared_now.get(k) or disk(k) for k in shared}
-                shared = back
-                failed.append(rule)
-            if shared:
-                for c, _ in W:
-                    c.send(('shared', shared))
-                for c, _ in W:
-                    c.recv()
-                shared_now.update(shared)
-            say('  %-7s %6d places in %4d copies%s  %5.1f s%s%s' % (
-                rule, sum(numbers(r[0]) for r in R), sum(r[3] for r in R), ' + pch' if shared else '      ', time.time() - t0,
-                '  TAKEN BACK: ' + (errors + [clash])[0] if errors or clash else '', given_back([] if errors or clash else left)))
-        if Guard().on:
-            say("codegen_batch9: the reset guard's loops: %d before, %d now" % (before, loops()))
-        changed = {}
+        try:
+            return _share_out(root, rules, shares, ctx, W, say)
+        except (EOFError, OSError, MemoryError) as e:  # (OSError: a pipe that broke, or that found no memory for what goes through it)
+            raise NoRoom('%s: %s' % (type(e).__name__, e))
+        finally:
+            for _, p in W:
+                if p.is_alive():
+                    p.terminate()
+    changed.update(shared_now)
+    return Tree(root).by_name(changed), failed
+
+
+def _share_out(root, rules, shares, ctx, W, say):
+    """run_all with one process a share; W: their (pipe, process), for the caller to end what still runs"""
+    failed, shared_now = [], {}
+    for mine in shares:
+        a, b = ctx.Pipe()
+        p = ctx.Process(target=_worker, args=(b, root, mine), daemon=True)
+        p.start()
+        b.close()  # (else a process that dies is waited for without end)
+        W.append((a, p))
+    def loops():
         for c, _ in W:
-            c.send(('end',))
-        for c, p in W:
-            changed.update(c.recv())
-            p.join()
+            c.send(('loops',))
+        return sum([c.recv() for c, _ in W])
+    before = loops()
+    for n, (rule, module, every) in enumerate(rules):
+        t0 = time.time()
+        if every and n:  # the others' copies as they are now
+            for c, _ in W:
+                c.send(('mine',))
+            now = {}
+            for c, _ in W:
+                now.update(c.recv())
+            for c, _ in W:
+                c.send(('shared', now))
+            for c, _ in W:
+                c.recv()
+        for c, _ in W:
+            c.send(('rule', rule, module))
+        R = [c.recv() for c, _ in W]
+        errors = [r[2] for r in R if r[2]]
+        if any(e.startswith('MemoryError') for e in errors):
+            raise NoRoom('%s: %s' % (rule, next(e for e in errors if e.startswith('MemoryError'))))
+        shared, clash = {}, ''
+        for r in R:
+            for k, v in r[1].items():
+                if k in shared and shared[k] != v:
+                    clash = 'the processes made different texts of ' + os.path.basename(k)
+                shared[k] = v
+        left = [q for r in R for q in r[4]]
+        if left and not errors and not clash and not all(only_added(shared_now.get(k) or disk(k), v) for k, v in shared.items()):
+            clash = TANGLED % ', '.join(sorted(left))  # (another process changed the lines)
+        if errors or clash:
+            for c, _ in W:
+                c.send(('undo',))
+            for c, _ in W:
+                c.recv()
+            # the shared files as they were in every process: a process that failed has taken its own back already
+            back = {k: shared_now.get(k) or disk(k) for k in shared}
+            shared = back
+            failed.append(rule)
+        if shared:
+            for c, _ in W:
+                c.send(('shared', shared))
+            for c, _ in W:
+                c.recv()
+            shared_now.update(shared)
+        say('  %-7s %6d places in %4d copies%s  %5.1f s%s%s' % (
+            rule, sum(numbers(r[0]) for r in R), sum(r[3] for r in R), ' + pch' if shared else '      ', time.time() - t0,
+            '  TAKEN BACK: ' + (errors + [clash])[0] if errors or clash else '', given_back([] if errors or clash else left)))
+    if Guard().on:
+        say("codegen_batch9: the reset guard's loops: %d before, %d now" % (before, loops()))
+    changed = {}
+    for c, _ in W:
+        c.send(('end',))
+    for c, p in W:
+        changed.update(c.recv())
+        p.join()
     changed.update(shared_now)
     return Tree(root).by_name(changed), failed
 
@@ -509,9 +527,30 @@ def free_memory():
         return None
 
 
-def jobs_by_memory(most, free):
-    """Port 2097 (2026-12-29): a process of a large game takes up to 1.1 GB. Two games' twelve filled 31 GB, and the page file the disk. 2 GB stay for the others."""
-    return most if free is None else max(1, min(most, int((free / 2**30 - 2) / 1.1)))
+def jobs_by_memory(most, free, tree=0):
+    """Port 2097 (2026-12-29): a process of a large game takes up to 1.1 GB. Two games' twelve filled 31 GB, and the page file the disk. 2 GB stay for the others.
+    Port 2102: the rules with `all` read the whole of app/generated (tree: its bytes) in every process: 1.1 GB for Katamari's 240 MB, more than 2.4 GB for PGR4's 1.0 GB."""
+    return most if free is None else max(1, min(most, int((free / 2**30 - 2) / max(1.1, 4.6 * tree / 2**30))))
+
+
+def tree_size(gen):
+    """bytes of the generated code the rules read: the plain files and the hot copies"""
+    return sum(e.stat().st_size for d in (gen, os.path.join(gen, 'hot')) if os.path.isdir(d) for e in os.scandir(d) if e.name.endswith(('.cpp', '.h')))
+
+
+class NoRoom(Exception):
+    """A process ran out of memory, or was gone. Nothing is written yet."""
+
+
+def run_with_room(root, rules, jobs, say=print):
+    """run_all, and once more with half the processes where the memory was too small for them (port 2102). Was: the rule was taken back with a note, the next ones too, and the tree
+    came out without them; or the step broke off. (changed files, failed rules, processes). One process alone takes such a rule back, as any other error."""
+    while True:
+        try:
+            return run_all(root, rules, jobs, say) + (jobs,)
+        except NoRoom as e:
+            say('codegen_batch9: %d processes were too many for the memory (%s); nothing is written, once more with %d' % (jobs, str(e)[:160], jobs // 2))
+            jobs //= 2
 
 
 def main():
@@ -544,8 +583,8 @@ def main():
     os.environ['RENUT_CODEGEN_BATCH9_IMAGE'] = os.path.abspath(a.image) if a.image and os.path.isfile(a.image) else ''  # (the other processes too)
     t0 = time.time()
     rules = chosen(a.only, a.skip)
-    jobs = a.jobs or jobs_by_memory(min(12, os.cpu_count() or 1), free_memory())
-    changed, failed = run_all(os.path.dirname(os.path.dirname(gen)), rules, jobs)
+    jobs = a.jobs or jobs_by_memory(min(12, os.cpu_count() or 1), free_memory(), tree_size(gen))
+    changed, failed, jobs = run_with_room(os.path.dirname(os.path.dirname(gen)), rules, jobs)
     k = os.path.normpath(pch).replace('\\', '/')
     text = changed.get(k) or disk(pch)
     nl = b'\r\n' if b'\r\n' in text[:4000] else b'\n'

@@ -36,6 +36,7 @@
 #include "plume_deko3d_tile_pass.h"  // port 1229
 #include "plume_deko3d_depth_marks.h"  // port 1976
 #include "plume_deko3d_sunk_clear.h"  // port 1289
+#include "plume_deko3d_pre_pass_rules.h"  // port 2173
 
 namespace plume {
     // banjo-nx (2026-11-20): plume's atomic statistics bumps (Deko3DStats: binds, barriers, the GPU round's counts),
@@ -441,11 +442,13 @@ namespace plume {
         // (bit a: location a), from its shader program header's input map; all ones when not known.
         // Port 1452 (host code round, 2026-12-27): right before the shader, not after its 128 bytes: a bind reads the shader's first
         // words, and this with them (it was a line of its own that every setPipeline waited for).
+        // Port 2173: of a pixel variant: the colour channels its program writes, four bits a target.
         uint32_t vsInputs = ~0u;
         bool valid = false;
         // Port 1662 (host code round 2, 2026-12-27; Deko3DGiveShaderWords): the words deko3d binds the shader with (at most 21; 0: none caught),
         // in the place where a bind read the shader itself.
         uint8_t bindCount = 0;
+        uint16_t preFacts = Deko3DPrePassGroup::kStores;  // port 2173: what its program does of Deko3DPrePassGroup's facts (kStores: not known)
         uint32_t bindWords[24] = {};
         DkShader shader{};
         // The variant a pipeline's const DkShader * is part of.
@@ -613,6 +616,8 @@ namespace plume {
         static constexpr uint32_t kTexNear = 13;
         Deko3DShaderUsage::TexBinding texNear[kTexNear];
         // (From here on: read at a list's first bind, by the diagnostics and where the state's words are not kept.)
+        // Port 2173: what its state says of Deko3DPrePassGroup's facts (its programs' are each variant's), and the colour channels it lets through.
+        uint32_t preFacts = Deko3DPrePassGroup::kStores, preMask = 0;
         uint32_t stageMask = 0;
         uint32_t shaderCount = 0;
         uint32_t blendCount = 0;
@@ -718,9 +723,10 @@ namespace plume {
         const Deko3DTexture *colorTextures[8] = {};  // sasrt-nx (2026-11-08, Deko3DOptions::trackedReadWait)
         uint32_t width = 0, height = 0;
         uint32_t tileBytes = 0;
+        uint32_t channels = 0;  // port 2173: the channels the colour targets have, four bits each
         DkImageView colors[8]{};
         DkImageView depth{};
-        void measure();  // the four, once the targets are set
+        void measure();  // the five, once the targets are set
         // Port 1458: the words that bind these targets, once a list has caught them (bindTargetsFirst); 0: not yet.
         mutable std::atomic<uint32_t> bindWordCount{0};
         mutable uint32_t bindWordsOf = 0;  // the sum of the targets' serials then
@@ -774,6 +780,10 @@ namespace plume {
 
     // banjo-nx (2026-10-28, per-draw night): what a command list holds as its bound shaders before its first bind.
     inline const DkShader *const kDeko3DShadersUnknown = reinterpret_cast<const DkShader *>(uintptr_t(1));
+
+    // Port 2173: a use of memory or of targets that a list's pre-pass may not go in front of (Deko3DPrePassStats::Cause).
+    struct Deko3DCommandList;
+    void Deko3DPrePassEnd(Deko3DCommandList &list, uint32_t cause);
 
     struct alignas(64) Deko3DCommandList : RenderCommandList {
         // Port 1456 (host code round, 2026-12-27): the fields in the order they are used. A draw, its binds and begin() found theirs
@@ -838,7 +848,9 @@ namespace plume {
         bool dispatchSinceIdle = true;
         // Port 1661 (host code round 2, 2026-12-27; Deko3DOptions::ownWords, taken at begin()): a draw's command words are written here
         // instead of by a call of deko3d for each few of them (plume_deko3d_words.h).
-        bool ownWords = false;
+        // Port 2173: 0 or 1 (kOwn); with kKeep too: the constants pushed are kept on the CPU's side as well (Deko3DPrePass).
+        enum : uint8_t { kOwn = 1, kKeep = 2 };
+        uint8_t ownWords = 0;
         bool stateWords = false;  // port 1662 (Deko3DOptions::stateWords)
         uint32_t texLinesWritten = ~0u;  // (with texPipeline, below)
         // Port 1663: of the settled draws: the shared constant lines their textures come from, their primitive, how many there were since the
@@ -972,6 +984,15 @@ namespace plume {
         Deko3DCommandQueue *queue = nullptr;
         DkCmdList list = 0;
         bool open = false;
+        // Port 2173 (Deko3DOptions::prePass; plume_deko3d_pre_pass.inl): the pieces this list is made of before 'list', and what goes in front of
+        // them; null: off. restDraw: what nextDraw goes back to (kNextPrePass while a pass is followed). blockBytes: a block of command memory.
+        struct Deko3DPrePass *prePass = nullptr;
+        void endPrePass(uint32_t cause) {
+            if (prePass) [[unlikely]]
+                Deko3DPrePassEnd(*this, cause);
+        }
+        uint8_t restDraw = 0;
+        uint32_t blockBytes = 0;
         // Command memory: blocks reused from the start at each begin() (the application waits for the list's last
         // submission before it begins it again, as Vulkan requires).
         std::vector<std::pair<DkMemBlock, uint32_t>> memory;
@@ -1222,7 +1243,8 @@ namespace plume {
         void bindChangedBuffers();  // port 1450: its work when a slot or the pipeline changed
         DkPrimitive takePrimitive();  // port 1450: the next draw's (Deko3DSetNextPrimitive's, once, or the pipeline's)
         // port 1538: Deko3DDiscardNextDraw, Deko3DNextDrawBehind; port 2060: Deko3DNextDrawIndirect; port 1978: Deko3DNextDrawCounts
-        enum NextDraw : uint8_t { kNextPlain, kNextDiscarded, kNextBehind, kNextIndirect, kNextCounts, kNextOver };
+        // port 2173: kNextPrePass, every draw of a pass that is followed
+        enum NextDraw : uint8_t { kNextPlain, kNextDiscarded, kNextBehind, kNextIndirect, kNextCounts, kNextOver, kNextPrePass };
         uint64_t nextIndirect = 0;  // port 2060: where kNextIndirect's numbers are
         uint32_t noteDraw(const Deko3DGraphicsPipeline *p);  // port 1450: what both draws note; the draw's NextDraw
         // Port 1663: a draw like the one before it but for its vertices, indices and constants.
@@ -1533,7 +1555,7 @@ namespace plume {
         void failQueuedLocked();
         // banjo-nx (2026-10-21): Deko3DRefreshPipeline's work; true while a stage still waits.
         bool refreshPipeline(Deko3DGraphicsPipeline *p, bool &changed);
-        bool loadCode(const std::vector<uint8_t> &dksh, DkShader &shader, const char *what, uint32_t *vsInputs = nullptr);
+        bool loadCode(const std::vector<uint8_t> &dksh, DkShader &shader, const char *what, Deko3DShaderVariant *facts = nullptr);
         void compileWorker();
         void applyCompilePriority();
     };
@@ -1659,6 +1681,9 @@ namespace plume {
     // in place and copied then). 'size': a multiple of 16, at most 1024. nanFlush: a word whose exponent is all ones becomes 0.
     void Deko3DPushUniformSwapped(RenderCommandList *commandList, uint64_t address, uint32_t uboSize, uint32_t offset, const void *data, uint32_t size,
                                   bool nanFlush);
+    // banjo-nx (2026-12-29): the same update with its bytes in 'count' pieces of 64 (at most 16 of them), each where 'pieces' says.
+    void Deko3DPushUniformGathered(RenderCommandList *commandList, uint64_t address, uint32_t uboSize, uint32_t offset,
+                                   const uint8_t *const *pieces, uint32_t count, bool nanFlush);
     // The device's allocator: deko3d's own (aligned_alloc and free), counted (Deko3DStats::dkHeapBytes).
     DkResult Deko3DAlloc(void *user, size_t alignment, size_t size, void **out);
     void Deko3DFree(void *user, void *memory);
@@ -1669,6 +1694,21 @@ namespace plume {
     // restore): Zcull follows the rasterised depth, which such a draw replaces, and deko3d leaves it to the application
     // (as for copies, invalidateZcullAfterCopy). Nothing with zcull off.
     void Deko3DInvalidateZcull(RenderCommandList *commandList);
+    // Port 2173 (Deko3DOptions::prePass). FrameEnds: the frame's last list was submitted (its thread, that of the lists): the counts of a
+    // frame before are read and the draws chosen by them. Holds: a view into these targets loses by being cut in two just now (any thread).
+    struct Deko3DPrePassStats {
+        enum Cause : uint32_t { kTargets, kClear, kUsed, kBuffers, kQuery, kDraw, kColour, kListEnd, kCauses };
+        std::atomic<uint64_t> frames{0}, groups{0}, draws{0}, vertices{0}, samples{0};  // drawn first: groups, draws, their indices, the samples they pass
+        std::atomic<uint64_t> asked{0}, unknown{0}, counted{0}, refused{0};             // draws that could be, not known yet, counted; chosen but not possible
+        std::atomic<uint64_t> closes[kCauses]{};
+        std::atomic<uint64_t> checked{0}, differ{0};
+        // Port 2211: why the others stay as they are, by the first of these that holds; kOff: a view's targets bound while it is not in use.
+        enum Turn : uint32_t { kOff, kOwnKind, kMemory, kNoDepthWrite, kNotEqual, kBlends, kKills, kNoJoin, kChannels, kTurns };
+        std::atomic<uint64_t> turned[kTurns]{};
+    };
+    PLUME_DEKO3D_HIDDEN extern Deko3DPrePassStats g_deko3dPrePass;
+    void Deko3DPrePassFrameEnds();
+    bool Deko3DPrePassHolds(const RenderFramebuffer *framebuffer);
     // banjo-nx: the vertex fetch data of the next draws (storage binding 15 of the graphics stages): size bytes from
     // address, which the shaders index from 0 (shader_common.h, g_DkAddressWindow).
     bool Deko3DBindFetchData(RenderCommandList *commandList, uint64_t address, uint32_t size);
@@ -2382,6 +2422,11 @@ namespace plume {
         // Port 1669 (host code round 2, 2026-12-27; renut_stage_empty_lines): with cachedCommands and ownWords, constants of 128 bytes and more: the
         // cache lines they fill whole are not read from memory first (dc zva). Taken at a list's begin. The same words.
         bool emptyLines = true;
+        // Port 2173 (renut_pre_pass; plume_deko3d_pre_pass.inl): the few opaque draws of a view that hide much are drawn into its depth first, in
+        // front of it. Needs ownWords and stateWords. prePass: from the first list on (the constants pushed are kept from there), prePassOn: now;
+        // prePassCheck: what they hide is counted and compared; prePassLeast: the samples a draw has to hide for each of its indices.
+        bool prePass = false, prePassOn = false, prePassCheck = false;
+        float prePassLeast = 1.0f;
     };
     // sasrt-nx (2026-11-08, Deko3DOptions::dataOnlyInvalidate): plume's own invalidate bit, above deko3d's flags.
     constexpr uint32_t Deko3DDataInvalidate = 1u << 30;

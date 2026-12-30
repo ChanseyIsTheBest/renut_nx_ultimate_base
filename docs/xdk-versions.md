@@ -4,7 +4,7 @@ Read 2026-12-11. Later ports record their XDK in their own notes. A game's XDK d
 
 ## XDK by game
 
-The 35 games read span XDK builds 2.0.1884 (Hexic HD) to 2.0.21256 (Peggle 2). Five title updates moved to a newer XDK: Hexic HD's (2.0.1888), Kameo's (2.0.2135), Banjo-Kazooie's (2.0.7978), A Kingdom for Keflings' (D3D 2.0.7661) and Pac-Man Championship Edition DX's (2.0.21250); every other title update kept its game's. Sorted oldest XDK first.
+The 36 games read span XDK builds 2.0.1884 (Hexic HD) to 2.0.21256 (Peggle 2). Five title updates moved to a newer XDK: Hexic HD's (2.0.1888), Kameo's (2.0.2135), Banjo-Kazooie's (2.0.7978), A Kingdom for Keflings' (D3D 2.0.7661) and Pac-Man Championship Edition DX's (2.0.21250); every other title update kept its game's. Sorted oldest XDK first.
 
 | Game | Port | Title ID | XDK | Highest QFE | Title update |
 |---|---|---|---|---|---|
@@ -26,6 +26,7 @@ The 35 games read span XDK builds 2.0.1884 (Hexic HD) to 2.0.21256 (Peggle 2). F
 | Banjo-Kazooie: Nuts & Bolts | [renut_nx](https://github.com/ChanseyIsTheBest/renut_nx) (banjo-nx, private) | 4D5307ED | 2.0.7645 | 1 | v0.0.3.1, **2.0.7978 QFE 3** |
 | A Kingdom for Keflings | [keflings-nx](https://github.com/ChanseyIsTheBest/keflings-nx) | 584108DB | 2.0.7645 | 1 | v0.0.3.2, D3D 2.0.7661 |
 | Peggle | [peggle1-nx](https://github.com/ChanseyIsTheBest/peggle1-nx) | 58410889 | 2.0.7776 | 0 | v0.0.4.2, same XDK |
+| Sonic Unleashed | [UnleashedRecomp-NX](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX) | 53450812 | 2.0.7776 | 0 | v0.0.2.1, same XDK |
 | Mushihimesama Futari | [futari-nx](https://github.com/ChanseyIsTheBest/futari-nx) | 435A07D7 | 2.0.9328 | 4 | none |
 | Ketsui: Kizuna Jigoku Tachi | [ketsui-nx](https://github.com/ChanseyIsTheBest/ketsui-nx) | 465607D1 | 2.0.9328 | 9 | none |
 | Skate 3 | [skate3recomp-nx](https://github.com/ChanseyIsTheBest/skate3recomp-nx) | 454108E6 | 2.0.9328 | 9 | v0.0.3.3, same XDK |
@@ -44,7 +45,7 @@ The 35 games read span XDK builds 2.0.1884 (Hexic HD) to 2.0.21256 (Peggle 2). F
 | NiGHTS into Dreams... | [nights-nx](https://github.com/ChanseyIsTheBest/nights-nx) | 58411268 | 2.0.21173 | 0 | v0.0.1.1, same XDK |
 | Peggle 2 | [peggle2-nx](https://github.com/ChanseyIsTheBest/peggle2-nx) | 58411436 | 2.0.21256 | 0 | none |
 
-Not read: Sonic Unleashed ([UnleashedRecomp-NX](https://github.com/ChanseyIsTheBest/UnleashedRecomp-NX)) and Sonic the Hedgehog (2006) ([MarathonRecomp-NX](https://github.com/ChanseyIsTheBest/MarathonRecomp-NX)). Neither game's executable is on D: or E:.
+Not read: Sonic the Hedgehog (2006) ([MarathonRecomp-NX](https://github.com/ChanseyIsTheBest/MarathonRecomp-NX)). Its executable is not on D: or E:.
 
 ## XDK by game: other people's ports
 
@@ -94,6 +95,7 @@ Each game imports xboxkrnl.exe and xam.xex at its XDK build except Beautiful Kat
 | Banjo-Kazooie: Nuts & Bolts | 0.0.0.1 (TU 0.0.3.1) | 2.0.7645.0 (TU 2.0.7978.0) | 2.0.6717.0 | not recorded | not recorded |
 | A Kingdom for Keflings | 0.0.1.2 (TU 0.0.3.2) | 2.0.7645.0 | 2.0.1861.0 | not recorded | not recorded |
 | Peggle | 0.0.1.2 (TU 0.0.4.2) | 2.0.7776.0 | 2.0.1861.0 | not recorded | not recorded |
+| Sonic Unleashed | 0.0.0.1 (TU 0.0.2.1) | 2.0.7776.0 | 2.0.6717.0 | not recorded | not recorded |
 | Mushihimesama Futari | 0.0.0.1 | 2.0.9328.0 | 2.0.8498.0 | not recorded | not recorded |
 | Ketsui: Kizuna Jigoku Tachi | 0.0.0.1 | 2.0.9328.0 | 2.0.8955.0 | not recorded | not recorded |
 | Skate 3 | 0.0.0.3 (TU 0.0.3.3) | 2.0.9328.0 | 2.0.8955.0 | not recorded | not recorded |
@@ -116,11 +118,11 @@ The extra modules some games load match their game's XDK: Sonic Adventure 2's Da
 
 ## How these were read
 
-The versions come from each game's own `default.xex` header, read from the port folders on D: and E: (19 games on 2026-10-29, 8 more on 2026-11-04, 8 more on 2026-12-11).
+The versions come from each game's own `default.xex` header, read from the port folders on D: and E: (19 games on 2026-10-29, 8 more on 2026-11-04, 8 more on 2026-12-11, Sonic Unleashed on 2026-12-30).
 
 - **XDK**: the static-library list (XEX2 header `0x000200FF`) names every XDK library linked in, such as XAPILIB, D3D9, XAUDIO2 and XBOXKRNL, with its version. The build number is the XDK; the highest QFE (quick-fix) level among them is listed separately, so 2.0.9328.9 reads as build 9328, QFE 9.
 - **Kernel imports**: the import-library list (`0x000103FF`) gives the xboxkrnl.exe and xam.xex version each game linked against, and the minimum version it runs on.
-- **Title updates**: each `.xexp` header delta was applied to the base header the way ReXGlue's `XexModule::ApplyPatch` does it (LZX delta, with the SDK's libmspack), then the same lists were read. A Kingdom for Keflings' update was read from D3D's build constant in its recompiled image instead (0x000200001DED4000 = 2.0.7661.0; the base game's is 2.0.7645.1). For Halo 3, Hexic 2, Hexic HD, Kameo and Pac-Man Championship Edition DX, the same constant in the patched image agrees with the header (2.0.6132.0, 2.0.5426.2, 2.0.1888.0, 2.0.2135.0, 2.0.21250.0). For the eight games read on 2026-12-11 the same constant was read from each port's patched image: Project Gotham Racing 3 2.0.2099.6, Wik 2.0.2135.0, Project Gotham Racing 4 2.0.6132.4, Poker Smash 2.0.6534.1, Sonic & SEGA All-Stars Racing 2.0.9328.0, Blur 2.0.11164.0 and ilomilo 2.0.20209.3, each its game's build. A title update of "none" means none among the port's files, not that none was released.
+- **Title updates**: each `.xexp` header delta was applied to the base header the way ReXGlue's `XexModule::ApplyPatch` does it (LZX delta, with the SDK's libmspack), then the same lists were read. A Kingdom for Keflings' update was read from D3D's build constant in its recompiled image instead (0x000200001DED4000 = 2.0.7661.0; the base game's is 2.0.7645.1). For Halo 3, Hexic 2, Hexic HD, Kameo and Pac-Man Championship Edition DX, the same constant in the patched image agrees with the header (2.0.6132.0, 2.0.5426.2, 2.0.1888.0, 2.0.2135.0, 2.0.21250.0). For the eight games read on 2026-12-11 the same constant was read from each port's patched image: Project Gotham Racing 3 2.0.2099.6, Wik 2.0.2135.0, Project Gotham Racing 4 2.0.6132.4, Poker Smash 2.0.6534.1, Sonic & SEGA All-Stars Racing 2.0.9328.0, Blur 2.0.11164.0 and ilomilo 2.0.20209.3, each its game's build. Sonic Unleashed's update was read from the header of the patched executable its port is built from (version 0.0.2.1, every library 2.0.7776.0). A title update of "none" means none among the port's files, not that none was released.
 - Only build numbers are given. They are not mapped to XDK release names ("November 2009" and the like), since nothing here confirms that mapping.
 - The C++ runtime (LIBCPMT) in the newest games is 2.0.11886, the compiler's own build, not their XDK. Halo 3's RTDMP library is 2.0.4902, older than the rest of its libraries.
 
@@ -141,6 +143,7 @@ The XDK links the same library code into every game of a build, so a hand-writte
 | 2.0.6534 | Feeding Frenzy 2: Shipwreck Showdown | memcpy, memmove, memset, _stricmp |  |  |
 | 2.0.7645 | A Kingdom for Keflings | memcpy, memset, wcscmp | the state flush (register words) |  |
 | 2.0.7776 | Peggle | memcpy, memset |  |  |
+| 2.0.7776 (title update 0.0.2.1) | Sonic Unleashed | type_info::operator==, typeid; XMemDecompress whole, the LZX decoder | the vertex and pixel shader float-constant writers |  |
 | 2.0.7978 (title update 3) | Banjo-Kazooie: Nuts & Bolts | memcpy, memset | the vertex and pixel shader float-constant writers, the state flush (register words, float constants) | a per-voice filter, the ramped channel mix |
 | 2.0.9328 | Sonic & SEGA All-Stars Racing | memcpy |  |  |
 | 2.0.11164 | Blur | memcpy, memset |  |  |

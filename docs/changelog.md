@@ -2260,3 +2260,115 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2097: The code generator looks at the free memory before it starts its processes.
 - Port 2098: The check behind those two speed-ups follows every kind of jump, and reports one it does not know.
 - Port 2099: A game whose generated code did not compile because of a lost bracket (Sonic & All-Stars Racing Transformed) builds.
+- Port 2100: Making a port's code no longer hangs for over an hour on some games (Project Gotham Racing 3: 72 minutes, now seconds).
+- Port 2101: The code generator sees that a loop has moved a pointer on; no game was found that this had hurt.
+- Port 2102: Making the code of a very large game no longer runs out of memory and leaves optimisations out.
+- Port 2103: Making a shader package needs far less memory and no longer does the same shader's work again and again.
+- Port 2104: Long sessions no longer run out of memory because it was cut into small pieces (Sonic & All-Stars Racing Transformed closed after 8 to 9 minutes of a race).
+- Port 2105: The check that reads the generated code for lost registers no longer names functions that are right.
+- Port 2106: Games that switch many lights on and off prepare those shader combinations beforehand, so the console compiles far fewer during play.
+- Port 2107: Making a shader package twice from the same recording gives the same package.
+- Port 2108: A second game on the same disc (Geometry Wars in Project Gotham Racing 3 and 4) gets the same care as the main one when its code is made.
+- Port 2109: The settings files with logs no longer turn on checks that slow the game, so speed measured with them is what players get.
+- Port 2110: Games with a second game inside (Geometry Wars) build on the PC again.
+- Port 2111: The generator recognises one more way a memory mark is handed on, so such games keep the faster check.
+- Port 2112: One rule of the code generator is no longer dropped in games with a certain kind of loop.
+- Port 2113: The generator warns when a very big game needs its code split into more parts to build.
+- Port 2114: The tool that brings other games up to date no longer hands them Katamari's own movie code.
+- Port 1993: A game's list of prepared shaders from an older version can be brought up to date, so the first run stutters less.
+- Port 2115: Games whose helper threads wait in a busy loop while loading can start smoothly without a render thread.
+- Port 2116: Tools that compare speed and input lag with and without a render thread.
+- Port 2117: A fault in the code generator that stood Project Gotham Racing 4's cars on their tails is mended.
+- Port 2118: The check of the generated code finds more kinds of lost values and raises fewer false alarms.
+- Port 2119: A test names the code generator it uses and says when that one is out of date.
+- Port 2120: A tool for port makers that names the piece of game code behind a wrong picture in one run on the PC.
+- Port 2121: Making a port's code without the game's own program file beside it now stops with a clear message, where it could write wrong addresses into the code before.
+- Port 2122: The tool that counts what a hand-written function costs no longer overrates clearing large blocks of memory.
+- Port 2123: The recorder that port makers use for the memory predictor can rest while the game loads, instead of slowing it to a few frames a second from the start.
+- Port 2124: The tool that counts what a hand-written function costs can now measure functions with four more kinds of processor instruction (found by the Project Gotham Racing 4 port).
+- Port 2125: The tool that counts what a hand-written function costs now knows every processor instruction such a function can use, checked against an independent library.
+- Port 2126: The tool that counts what a hand-written function costs no longer leaves out some of that function's own helper functions (found by the Project Gotham Racing 4 port).
+- Port 2127: Less work for the processor in games whose shaders read a flat texture as a 3D one, and two small checks made cheaper for every draw (from the Project Gotham Racing 3 port; 0.65 ms a frame there).
+- Port 2128: The tool that compares an improvement switched on and off no longer counts moments where the camera cut to another picture in between.
+- Port 2129: Less work for the processor at draws whose shaders read vertex data by address, as skinned characters and cars do (from the Project Gotham Racing 3 port; about 0.5 ms a frame there).
+- Port 2130: Much less work for the processor in games that record their drawing and play it back (from the Banjo-Kazooie: Nuts & Bolts port; about 3.4 ms a frame there).
+- Port 2131: Fixes a texture that was used twice by one object and kept an old setting in the second place (from the same port).
+- Port 2132: Finding the shapes of recorded drawing costs much less (from the same port; about 3.8 ms a frame there).
+- Port 2133: Finding the textures of recorded drawing costs less (from the same port; about 1 ms a frame there).
+- Port 2134: The numbers a recorded draw hands to its shaders are copied once instead of twice (from the same port; about 0.6 ms a frame there).
+- Port 2135: Fixes a compile error in the generated code of some games (found by the Sonic & All-Stars Racing Transformed port), and the PC build of port 2129.
+- Port 2136: On/off measurements within one run disturb the game less (found by the PGR4 port).
+- Port 2137: Memory predictor rules at float loads are no longer lost (found by the Ridge Racer 6 port).
+- Port 2138: Games that need broken triangles cut out no longer lose the renderer's short ways: 1.9 ms less work a frame on the main thread in Project Gotham Racing 4 (measured on the Switch).
+- Port 2139: A self-check of the renderer no longer reports a difference that is none.
+- Port 2140: Small pictures that a game reads back from the GPU are copied faster: 0.8 ms less a frame on the main thread in Project Gotham Racing 4 (found by the Banjo port, measured on the Switch).
+- Port 2141: Without a render thread, waiting draws carry less and are run faster: about 0.55 ms less a frame on the main thread in Project Gotham Racing 4 (measured on the Switch).
+- Port 2142: A mesh that is drawn in many parts is looked up once, not once a part: 0.6 ms less a frame there.
+- Port 2143: More of the game's state calls take the short way: 0.2 ms less a frame there.
+- Port 2144: The tool that reads on/off comparisons can tell small gains apart when the camera stands still.
+- Port 2145: Hints about the code that comes next stay right in games that draw their picture in tiles: 0.1 ms less a frame there.
+- Port 2146: On/off comparisons of the memory predictor measure the predictor alone (before, some also switched a graphics setting).
+- Port 2147: Games whose shaders write into the game's memory need less time on the main thread for it (Nuts & Bolts in its town: about 1 ms a frame).
+- Port 2148: Draws that change shaders or textures find their prepared answers faster (Nuts & Bolts in its town: 0.7 ms a frame).
+- Port 2149: The renderer remembers the order of a whole frame's shaders, also in games that change them thousands of times.
+- Port 2150: Games with a copy of a shader for each object share what is known about it (Nuts & Bolts: 0.7 ms a frame).
+- Port 2151: Draws from recorded command lists take a shorter way (Nuts & Bolts: 0.7 ms a frame).
+- Port 2152: Recorded command lists hold only what changed, so playing them back reads half as much memory (Nuts & Bolts: 0.7 ms a frame).
+- Port 2153: Textures of draws from recorded command lists are set up faster (Nuts & Bolts: 0.7 ms a frame).
+- Port 2154: Fur that is skinned once a frame is drawn the fast way (Nuts & Bolts only: 0.7 ms a frame).
+- Port 2155: A draw's pipeline is found faster when another object with the same settings was drawn before it.
+- Port 2156: A game's port that adds something of its own to a draw is told at build time where the shortest way must know of it.
+- Port 2157: Two tools for measuring could have ended the game on the Switch when switched on; mended.
+- Port 2158: What a draw's shaders need is found faster, because a frame asks for nearly the same things in the same order as the one before.
+- Port 2159: Bones and other data that shaders read by themselves are found faster when they have not changed.
+- Port 2160: Meshes that describe their vertices in the same way share one description.
+- Port 2161: Games that prepare their drawing on several threads look up a shader's set-up less often.
+- Port 2162: Games that prepare their drawing on several threads need less processor time on those threads.
+- Port 2163: Port 2129's shorter way for a draw's data also works in games whose shaders write to memory all the time.
+- Port 2164: A setting written in the wrong place of the settings file, or misspelt, is named at the start of the log.
+- Port 2165: The shader compiler can make shaders that wait less for their textures (off until it has been timed on the Switch).
+- Port 2166: Objects that lie wholly outside the picture can be left out before they reach the GPU, in any game (off until it has been timed on the Switch).
+- Port 2167: The MAKO upscaler does the same picture with a little less work.
+- Port 2168: Two small savings on the thread that calls Direct3D, from Project Gotham Racing 4.
+- Port 2169: A small saving at every change of a texture or buffer, from Project Gotham Racing 3.
+- Port 2170: Two diagnosis settings no longer slow the frames they do not look at.
+- Port 2171: Sonic Unleashed's hand-written functions lie in the library for other games to take, with a tool that checks a finished build's arithmetic.
+- Port 2172: Test runs can press buttons at a frame of the game, and again and again.
+- Port 2173: Things hidden behind others can cost the GPU less, with the same picture (off until it has been timed on the Switch).
+- Port 2174: Test runs wait for a slow load instead of missing the level, from Banjo-Kazooie: Nuts & Bolts.
+- Port 2175: Tools: files come from the Switch at once; profiles by source line; hot functions without PGO.
+- Port 2176: Nuts & Bolts' sound limiter works out its logarithms only where they are needed again.
+- Port 2177: A small picture drawn in tiles (Naughty Bear's television in the corner) is put together in the right place.
+- Port 2178: Clearing a part of the screen no longer wipes what lies beside it.
+- Port 2179: Direct3D functions that nobody had replaced no longer write over the game's memory; a check names them when a game is built.
+- Port 2180: Status Monitor shows the frames on the screen with frame generation on (60, not 30).
+- Port 2181: Builds with an older compiler keep their settings; repairs to the build tools; a second set of bone indices for skinned models.
+- Port 2182: Option: the game waits while the menu is open (`renut_menu_pauses_game`, off). The log says how much of the game's memory is free.
+- Port 2183: Games that replay recorded drawing commands look up fewer shaders: about 1 ms a frame less in Banjo-Kazooie: Nuts & Bolts.
+- Port 2184: About half a millisecond less a frame for finding vertex data there.
+- Port 2185: Skipping what the camera cannot see (an option, off) works for more games: Project Gotham Racing 4 and Sonic & All-Stars Racing Transformed.
+- Port 2187: Shaders wait less for their textures, so the graphics chip needs less time a frame (Beautiful Katamari 1.5 %, heavier games more). Needs a shader cache made with this version.
+- Port 2188: Games that restart themselves or switch to another game on their disc no longer crash on the way (seen when leaving Geometry Wars in Project Gotham Racing 3 and 4).
+- Ports 2190-2193: Less processor work for games that replay recorded drawing lists, as Banjo-Kazooie: Nuts & Bolts does (there 3.9 ms a frame less in the town).
+- Port 2195: Surfaces whose colour the game gives once for the whole model are no longer black (seen in Chaves Kart's grass; Unreal Engine 3 games do this).
+- Port 2196: An old shader index file left beside a new shader file is noticed and made again by itself; it no longer has to be deleted by hand.
+- Port 2198: The setting that leaves out draws outside the view (off by default) now does its checking on the threads that prepare the drawing, so it no longer slows the main thread in Banjo-Kazooie: Nuts & Bolts.
+- Ports 2199-2200: The same for more kinds of draws (another 1.1 ms a frame less in that town).
+- Port 2201: Slightly less work for each draw in games that rewrite their vertex data every frame (Project Gotham Racing 3).
+- Port 2202: The setting that leaves out draws outside the view (off by default) also works for shaders the game changes after loading them.
+- Port 2203: A rare slip at the start of a sound stream that could have shortened its buffer by one frame can no longer happen.
+- Port 2204: Less work for the textures of each draw when the game runs without a render thread (Project Gotham Racing 3: ports 2204 to 2207 together save about 1.2 ms a frame of its busiest thread).
+- Port 2205: Less work for draws that use the same textures as the one before.
+- Port 2206: Less work for the shader values of each draw.
+- Port 2207: Less work to find the vertex data of each draw.
+- Port 2208: Two threads no longer slow each other down over one shared counter.
+- Port 2209: For people who make ports: the memory predictor's tools find the game's code when it lies in a folder of its own.
+- Port 2210: With TAA or FSR 3.1 on, things outside the view are drawn again, so that the picture cannot flicker when little is in view. (Only in games that skip them.)
+- Port 2211: For people who make ports: the depth pre-pass (off by default) says in the log why it leaves a game's draws alone.
+- Port 2212: Fixed a rare way in which an object could be drawn with the wrong texture after a picture made by the graphics chip had been used in its place (not seen in a game).
+- Port 2213: Scenes that mix many kinds of materials draw a little faster (Project Gotham Racing 4: 0.6 ms a frame).
+- Port 2214: Textures that load while you play are sent to the graphics chip once instead of twice.
+- Port 2215: More hand-written functions in the library for other games to take: 18 from Nuts & Bolts, 3 from Project Gotham Racing 3.
+- Port 2216: Drawing takes less of the busiest thread (Banjo-Kazooie: Nuts & Bolts: up to 2.9 ms a frame in its town).
+- Port 2217: For people who make ports: the table of what each shader costs the graphics chip is right for very big scenes too.
+- Port 2218: One of the savings of port 2216 works in every game, not only in games that play recorded drawing back.

@@ -64,6 +64,7 @@ bool UploadRing::Init(plume::RenderDevice *device, const char *name, bool consta
   host_cached_ = host_cached;
   ++s_resets_;  // banjo-nx (2026-10-23, batch 6): its chunks go
   chunks_.clear();
+  s_past_first_ -= current_ != 0;  // port 2127 (PastFirst)
   current_ = 0;
   offset_ = kChunkGuard;  // fable2-nx (2026-11-19)
   return AddChunk(kChunkSize);
@@ -167,6 +168,7 @@ void UploadRing::Reset() {
     window_chunks_ = 1;
     window_resets_ = 0;
   }
+  s_past_first_ -= current_ != 0;  // port 2127 (PastFirst)
   current_ = 0;
   offset_ = kChunkGuard;  // fable2-nx (2026-11-19)
   // Port 453 (2026-11-30; found by the review of the day's ports): from the guard on. Nothing is ever written below
@@ -234,6 +236,7 @@ UploadAllocation UploadRing::BindUsedChunk(const plume::RenderBuffer *buffer) co
 [[gnu::cold, gnu::noinline]] bool UploadRing::NextChunk(uint64_t room) {
   if (current_ + 1 >= chunks_.size() && !AddChunk(room + kChunkGuard))
     return false;
+  s_past_first_ += current_ == 0;  // port 2127 (PastFirst)
   ++current_;
   SteadyOffLocked();  // port 1602: the next draw asks whether the frame is to be split (render/draw.cpp SplitWhenLongLocked)
   offset_ = kChunkGuard;  // fable2-nx (2026-11-19)

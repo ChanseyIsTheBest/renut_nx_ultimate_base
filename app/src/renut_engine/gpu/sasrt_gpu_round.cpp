@@ -677,6 +677,7 @@ REXCVAR_DEFINE_BOOL(sasrt_rt4_export_reads_fast, true, "SASRT/RenderThread",
 #include <plume_deko3d.h>
 
 #include "renut_engine/gpu/backend/stage_round.h"  // port 1660
+#include "renut_engine/gpu/backend/pre_pass.h"     // port 2173
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (2026-11-21): StageActive
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // sasrt-nx 1.0.1: RegionCpuReserveBytes
 #endif
@@ -763,6 +764,7 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_cached_commands_with_stage, true, "Banjo/Enhanc
     static const bool opaque_blend_off = REXCVAR_GET(renut_diag_opaque_blend_off);  // port 1532 (a measurement)
     plume::g_deko3dOptions.diagOpaqueBlendOff = opaque_blend_off && banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed) != 632;
     renut::gpu::stage_round::Apply();  // ports 1660 to 1669
+    renut::gpu::pre_pass::Apply();     // port 2173
     static const uint32_t tiled_passes = plume::g_deko3dOptions.tiledPasses;  // port 1229 (renut_deko3d_tiled_passes): set just before the first call
     plume::g_deko3dOptions.tiledPasses = banjo::renut_gpu::g_ab_off.load(std::memory_order_relaxed) != 665 ? tiled_passes : 0;
   }

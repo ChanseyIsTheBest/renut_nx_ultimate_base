@@ -16,7 +16,8 @@ namespace renut::gpu {
 // memory at the kick, so a range inside a queued one holds the same bytes there.
 // Port 696 (Street12-NX, its street12_fetch_suffix_align): align_mask 15 is the 16-byte phase above; 3 a word's (a package
 // with no shader of the aw4 pass: FIFA Street's crowd records are 12 bytes apart). Any other mask is taken as 15.
-inline uint32_t ContainedOffsetOf(uintptr_t copy_src, uintptr_t copy_end, uint32_t copy_offset, uintptr_t src,
+// (Port 2129, pgr3-nx, 2026-12-29: always inline, as draw.cpp's fetch sections ask it for every copy of a draw: GCC called it.)
+[[gnu::always_inline]] inline uint32_t ContainedOffsetOf(uintptr_t copy_src, uintptr_t copy_end, uint32_t copy_offset, uintptr_t src,
                                   uint32_t size, uint32_t align_mask = 15u) {
   if (align_mask != 3u && align_mask != 7u)
     align_mask = 15u;

@@ -110,6 +110,7 @@ REXCVAR_DEFINE_STRING(gpu_backend, "any", "GPU",
 // that header is in every generated file's include chain, and changing it recompiles the whole game.
 namespace rex::cvar {
 const std::string& LastConfigError();
+std::string UnreadConfigKeys(bool misplaced);  // port 2164
 }  // namespace rex::cvar
 
 namespace rex {
@@ -313,6 +314,11 @@ bool ReXApp::SetupEnvironment() {
     REXLOG_INFO("Loaded config: {}", config_path_.string());
   else  // port 1259 (kanelynch-nx, gracemeria-nx, BAO-NX): port 565's line stood between, and this was said on every run
     REXLOG_INFO("No config file at {}: defaults", config_path_.string());
+  // Port 2164: a key behind a table is not the setting of its name, and nothing said so.
+  if (const std::string keys = rex::cvar::UnreadConfigKeys(true); !keys.empty())
+    REXLOG_WARN("NOT READ, because they stand behind a table of the config file (put them above the first [...] line): {}", keys);
+  if (const std::string keys = rex::cvar::UnreadConfigKeys(false); !keys.empty())
+    REXLOG_INFO("Keys of the config file that no setting of this build has so far: {}", keys);
   if (!toml_roots_said.empty())  // port 565
     REXLOG_INFO("Data roots from the config file (config_toml_data_roots):{}", toml_roots_said);
 

@@ -15,6 +15,9 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>  // __crc32cd
+#endif
 
 namespace renut::gpu::native {
 
@@ -51,6 +54,45 @@ struct HeaderWords {
 // lie on whole words, and the line asked for is the same). Without it a new mesh's calls put the place where the list has the
 // Releases of what is counted up now, a mesh too far, and it stayed there for the rest of the frame: on frames of which 2 to 6 %
 // changes a third to a half of the calls searched, with it a twentieth to an eighth. (tools/tests/header_seq_test.cpp)
+//
+// pgr4-nx, host slice 5, 2026-12-30 (renut_header_pairs, A/B 4902): the place found again by two calls that follow each other. The search
+// looks sixty-four entries on at most. Where a frame has a whole pass the last one had not (another face of a cube map, another half of
+// something done by turns), or draws its things in another order, the place stayed far behind and the rest of the frame was lost: in Project
+// Gotham Racing 4 more than a third of the setters' calls had no guess, searched for one in vain and then waited for their header. Now, while
+// many calls are lost, a frame's end writes down where in its list each pair of neighbours stands (HeaderPairs), and a lost call asks for the
+// place of itself and the one before it. The next call reads it (a lost call after a lost one: the line has come by then), and when the list
+// goes on there as the calls do, that is the place. The near search is then tried at a row's first two lost calls and every sixteenth.
+// When more than an eighth of a frame's calls was lost, 64 frames' pairs are written down; then a frame does without, to see.
+// The setters' list only (its 'pairs' are not null).
+struct HeaderPairs {
+  static constexpr uint32_t kBits = 13, kPlace = 14;  // 8192 pairs; an entry: 18 bits of the pair's hash, and the place of the second of the two
+  static_assert(HeaderWords::kMax <= 1u << kPlace);
+  alignas(64) uint32_t entry[1u << kBits];
+  // The pair at 'at': two entries of a list.
+  [[gnu::always_inline]] static uint32_t Hash(const uint32_t *at) {
+    uint64_t both;
+    __builtin_memcpy(&both, at, sizeof(both));
+#if defined(__ARM_FEATURE_CRC32)
+    return __crc32cd(0, both);  // (one instruction: a frame's end does this some 5,000 times)
+#else
+    return uint32_t(both * 0x9E3779B97F4A7C15ull >> 32);
+#endif
+  }
+  [[gnu::always_inline]] uint32_t &Of(uint32_t hash) { return entry[hash >> (32 - kBits)]; }
+  // Where the second of a pair stands, or 0 (the first call of a list ends no pair).
+  [[gnu::always_inline]] uint32_t Place(uint32_t hash) {
+    const uint32_t e = Of(hash) ^ hash << kPlace;
+    return e >> kPlace ? 0 : e;
+  }
+  // A list of 'count' calls. (Two pairs that want the same entry, or one that is there twice: the later one has it.)
+  void Learn(const uint32_t *list, uint32_t count) {
+#pragma GCC unroll 4
+    for (uint32_t k = 1; k < count; ++k) {
+      const uint32_t hash = Hash(list + k - 1);
+      Of(hash) = hash << kPlace | k;
+    }
+  }
+};
 template <class Switches, bool Shared>
 struct alignas(64) HeaderList {
   static constexpr uint32_t kMax = HeaderWords::kMax, kPad = HeaderWords::kPad;
@@ -65,7 +107,16 @@ struct alignas(64) HeaderList {
   Switches is;
   uint32_t jumped = 0;   // port 1725: the place a search last went to (its index in 'words' and one more; 0: none)
   uint32_t back = 0;     // and the one it left for it (an index). Only a call that searches reads the two.
-  constexpr explicit HeaderList(HeaderWords &w) : read(w.b), write(w.a), held(w.b), cur(w.a), words(w.a) {}  // ('w': zeros)
+  // Host slice 5: only a lost call and a frame's end read these.
+  HeaderPairs *pairs;       // null: a list that does without
+  bool learned = false;     // the last frame's pairs are written down
+  uint8_t keep = 0;         // for how many frames more they will be
+  uint32_t missed = 0;      // this frame's lost calls
+  uint32_t row = 0;         // the lost calls since the last that was not
+  uint32_t row_at = ~0u;    // where in 'words' the last lost one was written
+  uint32_t asked = 0;       // the hash of it and the one before it, its entry asked for (0: not)
+  constexpr explicit HeaderList(HeaderWords &w, HeaderPairs *p = nullptr)
+      : read(w.b), write(w.a), held(w.b), cur(w.a), words(w.a), pairs(p) {}  // ('w': zeros)
 
   template <class T>
   [[gnu::always_inline]] static T Get(const T &v) {
@@ -154,7 +205,8 @@ struct alignas(64) HeaderList {
       return {};
     uint32_t *&place = Place();
     uint32_t *due = Get(place);
-    Add(va, Get(write), due, Get(read));
+    uint32_t *const at = Get(write);
+    Add(va, at, due, Get(read));
     if (is.prefetch <= 0)
       return {};
     if (Get(*due) != va) {
@@ -163,7 +215,9 @@ struct alignas(64) HeaderList {
         // (Nothing followed the jump: from the place before it. Whatever other threads did to the two words, each is an index of a
         // place in the arrays, and Further may start at any.)
         uint32_t *const from = Get(jumped) == uint32_t(due - words) + 1 ? words + Get(back) : due;
-        found = Further(from, va);
+        if constexpr (!Shared)  // host slice 5
+          ++missed;
+        found = !Shared && learned ? Again(from, at, va) : Further(from, va);
         if (found && found != from) {
           Set(back, uint32_t(from - words));
           Set(jumped, uint32_t(found - words) + 2);
@@ -182,6 +236,38 @@ struct alignas(64) HeaderList {
     }
     Set(place, due + 1);
     return {Get(due[1]), is.two > 0 ? Get(due[2]) : 0};
+  }
+  // Host slice 5: Further while the last frame's pairs are written down. 'at': where the call stands in this frame's list.
+  [[gnu::noinline]] uint32_t *Again(uint32_t *from, const uint32_t *at, uint32_t va) {
+    const uint32_t place = uint32_t(at - words), hash = asked;
+    row = place == row_at + 1 ? row + 1 : 1;
+    row_at = place;
+    asked = 0;
+    if (row > 1 && hash) {  // the call before this one: does the list go on behind its pair with this one?
+      if (const uint32_t second = pairs->Place(hash)) {
+        uint32_t *const then = (cur == words ? words + kList : words) + second + 1;
+        if (*then == va)
+          return then;
+      }
+    }
+    if (row <= 2 || row % 16 == 0)
+      if (uint32_t *const found = Further(from, va))
+        return found;
+    if (at != cur) {
+      asked = HeaderPairs::Hash(at - 1);  // (Note has written it down)
+      __builtin_prefetch(&pairs->Of(asked));
+    }
+    return nullptr;
+  }
+  // Host slice 5: a frame of 'count' calls at 'list' ends: are its pairs worth writing down?
+  void Learn(const uint32_t *list, uint32_t count, bool wanted) {
+    keep = !wanted ? 0 : keep ? keep - 1 : missed > count / 8 ? 64 : 0;
+    learned = keep != 0;
+    if (learned)
+      pairs->Learn(list, count);
+    missed = 0;
+    row_at = ~0u;
+    asked = 0;
   }
   // Where 'va' comes next from 'due' on, or null. Sixteen entries at a time (an end has sixteen zeros behind it, so they can
   // all be read), and no further than one that holds a list's end.
@@ -250,6 +336,10 @@ struct alignas(64) HeaderList {
     Set(write, other);
     Set(lost, 0u);
     Set(jumped, 0u);
+    if constexpr (!Shared) {
+      if (pairs)  // host slice 5
+        Learn(list, uint32_t(end - list), is.pairs > 0);
+    }
   }
 };
 
@@ -261,6 +351,7 @@ struct SetterSwitches {
   int8_t h72 = -1;            // ssasr_renut_host50 H72 (SetTexture)
   int8_t two = 0;             // renut-ultimate (2026-12-18): renut_header_prefetch_two, less A/B 719's off half
   int8_t stay = 2;            // port 1643: 0 in A/B 1141's off half; port 1725: 2, and 1 in A/B 1144's
+  int8_t pairs = 0;           // host slice 5: renut_header_pairs, less A/B 4902's off half
   uint8_t frames = 0;         // port 1648: Swaps since they were read, and the A/B number they were read under
   int32_t read_ab = -1;
 };

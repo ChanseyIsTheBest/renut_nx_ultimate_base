@@ -39,12 +39,14 @@ CPP = r'''
 #include <vector>
 #include "spec_fetch_words.h"
 #include "spec_word7_rule.h"
+#include "spec_codes.h"
+#include <utility>
 using namespace renut::gpu;  // (spec_word7)
 using u8 = uint8_t; using u32 = uint32_t;
 #define REXCVAR_DEFINE_BOOL(...) struct Unused
 #define REXCVAR_GET(x) true
 namespace rex { template <typename F> bool LatchedFlag(std::atomic<signed char> &, F ask) { return ask(); } }
-namespace banjo::renut_gpu { int g_ab_off_plain = 0; bool TtAbOn(int n) { return g_ab_off_plain < 100000 || (g_ab_off_plain != 100000 && g_ab_off_plain != n && g_ab_off_plain != n / 100 * 100); } }
+namespace banjo::renut_gpu { int g_ab_off_plain = 0; int g_ab_off_kept = 0; bool TtAbOn(int n) { return g_ab_off_plain < 100000 || (g_ab_off_plain != 100000 && g_ab_off_plain != n && g_ab_off_plain != n / 100 * 100); } }
 constexpr u32 kNullTextureSlot = 0, kNullTexture3DSlot = 1, kNullTextureCubeSlot = 2, kSlots = 64;
 u32 g_dims[kSlots][3];
 uint64_t g_ok = 0, g_dims_epoch = 1;
@@ -78,7 +80,7 @@ template <size_t n> bool SameBytes(const void *a, const void *b) { return !std::
 bool StateKindsOn() { return true; }  // (port 1930: state_kinds_test.py has it)
 namespace spec_fetch = renut::gpu::spec_fetch;
 //BLOCK
-struct ShaderCacheEntry { u32 textureFetchMask; };
+struct ShaderCacheEntry { u32 textureFetchMask; u32 vertexFetchMemoryMask = 0; uint64_t hash = 0; };
 struct SasrtSpecWords { u32 w[36]; };
 struct FetchSpec { u32 bound[16], types_hi[12]; };
 constexpr u32 kDefaultTextureWords[3] = {kNullTextureSlot, kNullTexture3DSlot, kNullTextureCubeSlot};
@@ -89,6 +91,7 @@ bool SpecBoundSame(const SpecKeep &, const SharedConstants &) { return true; }  
 u32 BoundEntriesOf(const SharedConstants &) { return 0; }
 SpecKeep g_spec_pool[1], *g_spec_table = nullptr;
 constexpr u32 kSpecTable = 6;
+struct SpecCodesTable { spec_codes::Tags names; SpecKeep keeps[spec_codes::kSets * spec_codes::kWays]; } *g_spec_codes = nullptr; struct { u32 now, number; } g_spec_state;  // (spec_codes_test.py)
 struct SpecAsk { const ShaderCacheEntry *vs_entry, *ps_entry; uint64_t dims; };
 bool SpecKeepHolds(const SpecKeep &k, const SpecAsk &a) { return k.valid && k.vs_entry == a.vs_entry && k.ps_entry == a.ps_entry && k.dims_epoch == a.dims; }
 struct TexelStepMemo { uint64_t key = ~0ull; u32 heights = 0; bool known = false; };
@@ -100,6 +103,7 @@ enum : uint64_t { kSsDeko3D = 1, kSsStackLayers = 2, kSsTexelStepSize = 4, kSsTe
 uint64_t g_switches = 0;
 u32 g_known3d_mask = 0xFFFFu, g_marks = 0;  // port 2005: the older marks of [7], in runs with their keys on
 uint64_t SpecSwitches() { return g_switches; }
+u32 g_slot_codes_moved = 0;
 //PIECES
 // The answers of a draw, made: the words of the fetch constants and what is read of the sizes.
 SasrtSpecWords Make(const SharedConstants &sc, const ShaderCacheEntry &ps) {
@@ -138,7 +142,7 @@ int main(int argc, char **argv) {
   int bad = 0;
   uint64_t made[2] = {}, renewed[2] = {}, refused[2] = {}, settled[2] = {}, wrong = 0, moves = 0;
   for (int off = 0; off < 2; ++off) {
-    banjo::renut_gpu::g_ab_off_plain = off ? 1285 : 0;
+    banjo::renut_gpu::g_ab_off_plain = off ? 1285 : 0; banjo::renut_gpu::g_ab_off_kept = banjo::renut_gpu::g_ab_off_plain < 100000 ? banjo::renut_gpu::g_ab_off_plain : 0;
     std::mt19937 r(1877);
     for (int run = 0; run < runs; ++run) {
       std::memset(&g_draw_sc, 0, sizeof(g_draw_sc));
@@ -187,7 +191,7 @@ int main(int argc, char **argv) {
           SetShared(g_draw_sc, g_draw_sc.tessellation, t), SetShared(g_draw_sc, g_draw_sc.screen_space, p.screen);
         }
         if (r() % 8 == 0) { const float size[2] = {float(r() % 5), 1.0f}; SetShared(g_draw_sc, g_draw_sc.viewport_size, size); }
-        if (!off && r() % 100 == 0) { constexpr int kHalves[] = {0, 0, 0, 0, 1286, 1286, 100212, 100200}; banjo::renut_gpu::g_ab_off_plain = kHalves[r() % 8]; }
+        if (!off && r() % 100 == 0) { constexpr int kHalves[] = {0, 0, 0, 0, 1286, 1286, 100212, 100200}; banjo::renut_gpu::g_ab_off_plain = kHalves[r() % 8]; banjo::renut_gpu::g_ab_off_kept = banjo::renut_gpu::g_ab_off_plain < 100000 ? banjo::renut_gpu::g_ab_off_plain : 0; }
         if (r() % 2000 == 0) g_table = 16384;
         if (r() % 2000 == 0) g_model = true;
         if (r() % 300 == 0) { const u32 h = r() % 4; std::memcpy(&g_draw_sc.pad_1352[1], &h, 4); g_sc_dirty |= kSpecHeightsLine; }
@@ -266,10 +270,8 @@ def cut(text, start, end, more=''):
     return text[i:text.index(end, i)] + more
 
 
-def main():
-    draw = (RENDER / 'draw.cpp').read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
-    objects = (RENDER / 'state_objects.inl').read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
-    clang = shutil.which('clang++') or 'C:/devkitPro/msys2/clang64/bin/clang++.exe'
+# The pieces of draw.cpp that this test and spec_codes_test.py run, the draws' block and a keep.
+def source(draw):
     body = lambda start: cut(draw, start, '\n}\n', '\n}\n')
     pieces = [body('[[gnu::noinline]] void SlotWordsChanged('),
               body('[[gnu::always_inline]] inline void SetSlotWords(').replace('static_assert(', 'static_assert(true || ').replace('offsetof(SharedConstants, sampler_indices)', '0').replace('SharedLinesOf(128, 4)', '4u'),
@@ -292,6 +294,15 @@ def main():
              cut(draw, 'constexpr u32 kSpecScalars = 20;', 'REXCVAR_DEFINE_BOOL(renut_spec_lines_narrow') +
              body('[[gnu::always_inline]] inline u32 SpecBaseWord(') + body('[[gnu::always_inline]] inline void SpecScalarsOf('))
     keep = cut(draw, 'struct alignas(64) SpecKeep {', '// pgr4-nx (2026-12-07, A/B 491): the keeps, the current one')
+    return pieces, block, keep
+
+
+def main():
+    draw = (RENDER / 'draw.cpp').read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
+    objects = (RENDER / 'state_objects.inl').read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n')
+    clang = shutil.which('clang++') or 'C:/devkitPro/msys2/clang64/bin/clang++.exe'
+    pieces, block, keep = source(draw)
+    body = lambda start: cut(draw, start, '\n}\n', '\n}\n')
     taken = '    if (g_spec_lines_seen & kSpecScalarLines)\n      g_shared_marks.scalars_seen = true;  // port 1878\n'
     if draw.count(taken + '    g_spec_lines_seen = 0;\n') != 1:
         print('FAIL: the answers made take the written lines away and say it to nobody')
@@ -311,12 +322,12 @@ def main():
     listed = set(re.findall(r'\{(\d+), ', pieces[12].split('kSpecSizeWords[]')[1].split(';')[0]))
     if sets != listed:
         print('FAIL: SpecSizeWords sets', sets, 'and the list has', listed); bad += 1
-    # (Port 1895 asks for the three places beside the slot what is asked for the slot.)
-    if len(re.findall(r'SpecSizesRenew\(', draw)) != 4 or 'k != current && (SpecKeepHolds(*k, a) ? SpecInputsSame(*k, sc) : SpecSizesRenew(*k, a, sc))' not in draw or \
+    # (Port 1895 asks for the three places beside the slot what is asked for the slot. The fifth: SpecByCodes, spec_codes_test.py.)
+    if len(re.findall(r'SpecSizesRenew\(', draw)) != 5 or 'k != current && (SpecKeepHolds(*k, a) ? SpecInputsSame(*k, sc) : SpecSizesRenew(*k, a, sc))' not in draw or \
             len(re.findall(r'SpecSizesStand\(', draw)) != 2 or objects.count('SpecSizesStand(') != 1:
         print('FAIL: asked somewhere this test does not know'); bad += 1
     text = '\n'.join(pieces)
-    if draw.count('g_spec_lines_seen = 0;') != 6 or objects.count('g_spec_lines_seen = 0;') != 2:
+    if draw.count('g_spec_lines_seen = 0;') != 7 or objects.count('g_spec_lines_seen = 0;') != 2:
         print('FAIL: the written lines are taken away at a place this test does not know'); bad += 1
     broken = {
         'real': (lambda p, s: (p, s)),

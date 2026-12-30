@@ -211,6 +211,34 @@ public:
     if (end - done_.load(std::memory_order_relaxed) >= kTell) [[unlikely]]
       done_.store(end, std::memory_order_release);
   }
+  // pgr4-nx, host slice 2, 2026-12-30: Done for records that are read one right behind the other: the reader's own two words are kept here meanwhile, and
+  // put back at the end. 'done_', all that the writer looks at, is told as often as by Done.
+  class Reading {
+  public:
+    [[gnu::always_inline]] explicit inline Reading(DrawStreamOf &stream)
+        : stream_(stream), told_(stream.done_.load(std::memory_order_relaxed)), end_(stream.read_end_), read_(stream.read_) {}
+    Reading(const Reading &) = delete;
+    Reading &operator=(const Reading &) = delete;
+    [[gnu::always_inline]] inline ~Reading() {
+      stream_.read_ = read_;
+      stream_.read_end_ = uint32_t(end_);
+    }
+    [[gnu::always_inline]] inline void Done(uint32_t number, uint64_t end) {
+      if (number != read_ + 1) [[unlikely]]
+        return;
+      read_ = number;
+      end_ = end;
+      if (end - told_ >= kTell) [[unlikely]] {
+        stream_.done_.store(end, std::memory_order_release);
+        told_ = end;
+      }
+    }
+
+  private:
+    DrawStreamOf &stream_;
+    uint64_t told_, end_;
+    uint32_t read_;
+  };
   // Port 1817: the reader's: it has nothing more to read for now. What it has read is told as it is, not a kTell at a time.
   void RowDone() {
     if (read_end_ == row_end_)

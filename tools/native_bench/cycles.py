@@ -172,12 +172,13 @@ def rsqrt(x):
     b = 512
     while a * (b + 1) * (b + 1) < 1 << 28: b += 1
     return (380 - e) // 2 << 23 | ((b + 1) // 2 & 255) << 15
+def away(v): u = abs(v); r = math.floor(u); r += u - r >= 0.5; return -r if v < 0 else r      # halves away from zero (FRINTA, FCVTA*)
 def whole(v, how, bits, signed=True):
     """a float as an integer, as FCVT*S / *U give it"""
     if v != v: return 0
     lo, hi = (-(1 << bits - 1), (1 << bits - 1) - 1) if signed else (0, (1 << bits) - 1)
     if v in (math.inf, -math.inf): return hi if v > 0 else lo
-    r = math.trunc(v) if how == 'z' else math.floor(v) if how == 'm' else math.ceil(v) if how == 'p' else round(v)
+    r = math.trunc(v) if how == 'z' else math.floor(v) if how == 'm' else math.ceil(v) if how == 'p' else away(v) if how == 'a' else round(v)
     return max(lo, min(hi, r))
 
 DECODED = {}
@@ -195,6 +196,11 @@ def decode(t):
     if len(a) > 1 and re.match(r'#|x\d+$', a[-1]) and a[-2].startswith('['): a[-2:] = [a[-2] + ', ' + a[-1]]
     return op, a
 
+def plain(name):
+    """a function's name without its arguments; a returned vector's brackets are no arguments (`float __vector(4) banjo::hand::..`)"""
+    return re.sub(r' __vector\(\d+\)', '', name).split('(')[0]
+# The program's functions that are run (their plain names, a return type of any form before them); any other one is a free stand-in
+FOLLOW = re.compile(r'(__imp__)?sub_|void banjo::hot::n_\w+::f_sub_|Rex[A-Z]|rex_|ReadZva|rex::ppc|((?:[\w:&* ]|<[^()]*>)+ )?(banjo::hand::(?!Init|tt::(?!Call_))|tt::native::|banjo::hot::Card)')
 class Cpu:
     def __init__(self, mem, ids):
         self.m = mem; self.x = [0] * 32; self.v = [0] * 32; self.sp = STACK + 0x80000; self.n = self.z = self.c = self.vf = 0
@@ -303,12 +309,14 @@ class Cpu:
                     at = (self.m.r(HEAP, 8) or HEAP + 4096); self.m.w(HEAP, 8, at + self.x[0] + 4095 & -4096); self.host[w] += 1
                     for i in range(1, 18): self.x[i] = 0
                     self.x[0] = at; pc = self.x[30]; continue
-                if ea is None and not re.match(r'(__imp__)?sub_|void banjo::hot::n_\w+::f_sub_|Rex[A-Z]|rex_|ReadZva|rex::ppc|(\w+ )?banjo::hand::(?!Init|tt::(?!Call_))|([\w:&* ]+ )?tt::native::|(\w+ )?banjo::hot::Card', w):
+                if ea is None and not FOLLOW.match(w):
                     if w in ('memcpy', 'memmove', 'memset'):         # done, at a round price
                         d, q, n = self.x[0], self.x[1], self.x[2]
                         b = [self.m.r(q + i, 1) for i in range(n)] if w != 'memset' else [q & 255] * n
                         for i, v in enumerate(b): self.m.w(d + i, 1, v)
-                        for i in range(n // 32 + 1): T.extend([(pc, 'ldp\tq0, q1, [x1], #32')] * (w != 'memset') + [(pc, 'stp\tq0, q1, [x0], #32'), (pc, 'subs\tx2, x2, #0x20')])
+                        clear = w == 'memset' and not q & 255 and n >= 160            # the C library's: whole 64-byte lines with `dc zva`, as the copies' dcbz128 has them (pgr4-nx, 2026-12-29)
+                        if clear: T.extend([(pc, 'add\tx3, x3, #0x40'), (pc, 'dc\tzva, x3'), (pc, 'subs\tx2, x2, #0x40')] * (n // 64 - 1) + [(pc, 'stp\tq0, q0, [x4]')] * 4)
+                        for i in range(0 if clear else n // 32 + 1): T.extend([(pc, 'ldp\tq0, q1, [x1], #32')] * (w != 'memset') + [(pc, 'stp\tq0, q1, [x0], #32'), (pc, 'subs\tx2, x2, #0x20')])
                         T.extend([(pc, 'add\tx3, x3, #0x1')] * 8)
                         self.host[w] += 1; pc = self.x[30]; continue
                     self.calls.append((w,)); self.host[w] += 1        # the emulator's own code: a free stand-in
@@ -460,7 +468,7 @@ class Cpu:
             v = g(a[1]); s(a[0], self.fb((sx(v, 8 * self.size(a[1])) if op[0] == 's' else v) / 2 ** num(a[2]), self.size(a[0]))); return nx
         if op == 'ucvtf' and '.' not in a[0]: s(a[0], self.fb(float(g(a[1])), self.size(a[0]))); return nx
         if op[:5] == 'frint' and '.' not in a[0]:
-            z = self.size(a[0]); v = self.fl(g(a[1]), z); how = {'z': 'z', 'm': 'm', 'p': 'p'}.get(op[5], 'n')
+            z = self.size(a[0]); v = self.fl(g(a[1]), z); how = op[5] if op[5] in 'zmpa' else 'n'
             s(a[0], self.fb(v if v != v or abs(v) == math.inf else math.copysign(float(whole(v, how, 1200)), v), z)); return nx
         if op in ('fmul', 'fadd', 'fsub', 'fdiv', 'fnmul', 'fneg', 'fabs', 'fsqrt', 'fmadd', 'fmsub', 'fnmadd', 'fnmsub', 'fmax', 'fmin', 'fmaxnm', 'fminnm', 'fcsel', 'faddp', 'fabd') and '.' not in a[0]:
             z = self.size(a[0])
@@ -481,6 +489,7 @@ class Cpu:
             u, v = f(a[0]), f(a[1])
             self.n, self.z, self.c, self.vf = (0, 0, 1, 1) if u != u or v != v else (0, 1, 1, 0) if u == v else (1, 0, 0, 0) if u < v else (0, 0, 1, 0)
             return nx
+        if self.more_scalar(op, a, bits): return nx
         raise Exception(f'{pc:#x}: {t}')
     def fl(self, b, z): return struct.unpack('<d' if z == 8 else '<f', b.to_bytes(z, 'little'))[0]
     def fb(self, v, z):
@@ -496,7 +505,7 @@ class Cpu:
             if op == 'fsub': return a - b
             if op == 'fabd': return abs(a - b)
             if op == 'fdiv': return a / b if b else (math.nan if a == 0 or a != a else math.copysign(math.inf, a) * math.copysign(1, b))
-            if op == 'fsqrt': return a ** 0.5
+            if op == 'fsqrt': return math.sqrt(a) if a else a      # (below zero: no number; -0 stays)
             if op == 'fmadd': return fused(a, b, c, z)
             if op == 'fmsub': return fused(-a, b, c, z)
             if op == 'fnmadd': return fused(-a, b, -c, z)
@@ -510,6 +519,84 @@ class Cpu:
             if op == 'frsqrts': return 1.5 if (a == 0 and abs(b) == math.inf) or (b == 0 and abs(a) == math.inf) else fused(-a, b, 3.0, z) / 2
         except (ZeroDivisionError, ValueError): return float('nan')
         raise Exception(op)
+    # Port 2125 (2026-12-29): the forms that Beautiful Katamari's and PGR4's whole Switch programs use and the lines of step() and vector() do not know,
+    # but for encryption and what a Cortex-A57 has not. native_bench_simd_test.py holds each against simde's version of the same instruction.
+    ONE_LANE = re.compile(r'(cm(eq|ge|gt|hi|hs|le|lt|tst)|[su]r?shr|[su]r?sra|s[lr]i|[su]q(add|sub|xtn)|sq(abs|neg|xtun)|sqr?dmulh|[su]q?r?shl|abs)$')
+    def more_scalar(self, op, a, bits):
+        g, s = self.g, self.s; m = re.fullmatch(r'(ld|st)(a?|l?)x([rp])([bh]?)', op)
+        if op in ('bti', 'xpaclri'): return True
+        if m and m[1] == 'ld':
+            n = {'b': 1, 'h': 2, '': self.size(a[0])}[m[4]]; q = self.addr(a[-1]); s(a[0], self.m.r(q, n))
+            if m[3] == 'p': s(a[1], self.m.r(q + n, n))
+        elif m:
+            n = {'b': 1, 'h': 2, '': self.size(a[1])}[m[4]]; q = self.addr(a[-1]); self.m.w(q, n, g(a[1]))
+            if m[3] == 'p': self.m.w(q + n, n, g(a[2]))
+            s(a[0], 0)
+        elif op in ('adc', 'adcs', 'sbc', 'sbcs', 'ngc', 'ngcs'):
+            u, v = (0, g(a[1])) if op[0] == 'n' else (g(a[1]), g(a[2])); v = v if op[0] == 'a' else ~v
+            s(a[0], self.addflags(u, v, self.c, bits) if op[-1] == 's' else u + v + self.c)
+        elif op == 'mneg': s(a[0], -g(a[1]) * g(a[2]))
+        elif op in ('smnegl', 'umnegl'): u, v = g(a[1]), g(a[2]); s(a[0], -sx(u, 32) * sx(v, 32) if op[0] == 's' else -u * v)
+        elif re.fullmatch('crc32c?[bhwx]', op):
+            u = g(a[1]) ^ g(a[2]) & (1 << {'b': 8, 'h': 16, 'w': 32, 'x': 64}[op[-1]]) - 1
+            for _ in range({'b': 8, 'h': 16, 'w': 32, 'x': 64}[op[-1]]): u = u >> 1 ^ (0x82F63B78 if op[5] == 'c' else 0xEDB88320) * (u & 1)
+            s(a[0], u)
+        elif op == 'addp': s(a[0], sum(self.getv(a[1])))
+        elif re.fullmatch('[su](addl|max|min)v', op):
+            w = self.lanes(a[1])[2]; l = [sx(x, w) if op[0] == 's' else x for x in self.getv(a[1])]; s(a[0], {'a': sum, 'm': max if op[2] == 'a' else min}[op[1]](l))
+        elif a and re.fullmatch(r'[bhsd]\d+', a[0]) and self.ONE_LANE.match(op): self.vector(op, [re.sub(r'^([bhsd])(\d+)$', r'v\2.1\1', x) for x in a])
+        else: return False
+        return True
+    def more(self, op, a):
+        G, S = self.getv, self.setv
+        m = re.fullmatch(r'\{v(\d+)\.(\d*)([bhsd])\b.*\}(?:\[(\d+)\])?', a[0])
+        if m and re.fullmatch('(ld|st)[234]|ld[234]r', op):                 # one lane of two to four registers, or one value a register for all its lanes
+            b = {'b': 8, 'h': 16, 's': 32, 'd': 64}[m[3]]; q = self.addr(a[1])
+            for i in range(int(op[2])):
+                r = (int(m[1]) + i) % 32; at = q + b // 8 * i
+                if op[-1] == 'r': S(f'v{r}.{m[2]}{m[3]}', [self.m.r(at, b // 8)] * int(m[2])); continue
+                k = b * int(m[4]); mk = (1 << b) - 1
+                if op[0] == 's': self.m.w(at, b // 8, self.v[r] >> k & mk)
+                else: self.v[r] = self.v[r] & ~(mk << k) | self.m.r(at, b // 8) << k
+            return True
+        if m or op[0] not in 'sucfr': return False
+        f = op[:-1] if op[-1] == '2' else op; up = f != op; sg = f[0] == 's'; t = f[1:]
+        i, n, b, _ = self.lanes(a[0]); old = G(a[0]); w = self.lanes(a[1])[2]; mk = (1 << b) - 1
+        E = lambda l, w: [sx(x, w) for x in l] if sg else l
+        clamp = lambda x, sg, b: max(-(1 << b - 1), min((1 << b - 1) - 1, x)) if sg else max(0, min((1 << b) - 1, x))
+        all_ = lambda r, n: [G(r)] * n if r[-1] == ']' else G(r)            # one lane stands for all
+        k = num(a[-1]) if a[-1][0] == '#' else None; half = (1 << k - 1) if k else 0
+        if f in ('cnt', 'clz', 'cls'):
+            u = G(a[1]); S(a[0], [x.bit_count() if f == 'cnt' else b - x.bit_length() if f == 'clz' else b - 1 - (~x & mk if x >> b - 1 else x).bit_length() for x in u]); return True
+        if f[:5] == 'frint':
+            z = b // 8; u = [self.fl(x, z) for x in G(a[1])]; how = f[5] if f[5] in 'zmpa' else 'n'
+            S(a[0], [self.fb(x if x != x or abs(x) == math.inf else math.copysign(float(whole(x, how, 1200)), x), z) for x in u]); return True
+        if f in ('sli', 'sri'): S(a[0], [x << k & mk | d & (1 << k) - 1 if f == 'sli' else x >> k | d & ~(mk >> k) for d, x in zip(old, G(a[1]))]); return True
+        m = re.fullmatch('([su]?q?)(r?)shr(u?)n', f)
+        if m:                                                               # narrower, shifted, rounded, held within the narrow range
+            u = [x + (half if m[2] else 0) >> k for x in E(G(a[1]), w)]
+            if 'q' in m[1]: u = [clamp(x, sg and not m[3], b) for x in u]
+            S(a[0], ([self.v[i] >> b * j for j in range(len(u))] if up else []) + u); return True
+        if not re.match('[su]', f): return False
+        if t in ('sra', 'rsra', 'rshr'): S(a[0], [(d if t[-1] == 'a' else 0) + (x + (half if t[0] == 'r' else 0) >> k) for d, x in zip(old, E(G(a[1]), b))]); return True
+        if t in ('addlp', 'adalp'): u = E(G(a[1]), w); S(a[0], [(d if t == 'adalp' else 0) + u[2 * j] + u[2 * j + 1] for j, d in enumerate(old)]); return True
+        if f in ('sqabs', 'sqneg'): S(a[0], [clamp(abs(x) if t == 'qabs' else -x, True, b) for x in E(G(a[1]), b)]); return True
+        if t in ('shl', 'qshl', 'rshl', 'qrshl') and not up:                # by a number, or lane by lane by the third register's low byte (below zero: right)
+            by = [k] * n if k is not None else [sx(x, 8) for x in G(a[2])]; u = E(G(a[1]), b)
+            u = [x << y if y >= 0 else x + ((1 << -y - 1) if 'r' in t else 0) >> -y for x, y in zip(u, by)]
+            S(a[0], [clamp(x, sg, b) for x in u] if t[0] == 'q' else u); return True
+        if t in ('addw', 'subw', 'mlal', 'mlsl', 'mull', 'abal', 'abdl', 'addl', 'subl', 'shll'):      # wide = narrow with narrow, or wide with narrow; `2`: their upper halves
+            low = lambda r: E(all_(r, 2 * n)[n if up else 0:][:n], self.lanes(r)[2])
+            if t == 'shll': S(a[0], [x << k for x in low(a[1])]); return True
+            u = E(G(a[1]), b) if t[-1] == 'w' else low(a[1])
+            F = {'add': lambda d, x, y: x + y, 'sub': lambda d, x, y: x - y, 'mla': lambda d, x, y: d + x * y, 'mls': lambda d, x, y: d - x * y, 'mul': lambda d, x, y: x * y,
+                 'aba': lambda d, x, y: d + abs(x - y), 'abd': lambda d, x, y: abs(x - y)}[t[:3]]
+            S(a[0], [F(d, x, y) for d, x, y in zip(old, u, low(a[2]))]); return True
+        F = {'qadd': lambda d, x, y: x + y, 'qsub': lambda d, x, y: x - y, 'hadd': lambda d, x, y: x + y >> 1, 'rhadd': lambda d, x, y: x + y + 1 >> 1, 'hsub': lambda d, x, y: x - y >> 1,
+             'abd': lambda d, x, y: abs(x - y), 'aba': lambda d, x, y: d + abs(x - y), 'qdmulh': lambda d, x, y: 2 * x * y >> b, 'qrdmulh': lambda d, x, y: 2 * x * y + (1 << b - 1) >> b}.get(t)
+        if F and not up and not (sg is False and 'mulh' in t):
+            u = [F(d, x, y) for d, x, y in zip(old, E(G(a[1]), b), E(all_(a[2], n), b))]; S(a[0], [clamp(x, sg, b) for x in u] if t[0] == 'q' else u); return True
+        return False
     def vector(self, op, a):
         G, S = self.getv, self.setv
         F = lambda r, z: [self.fl(x, z) for x in G(r)]
@@ -527,6 +614,7 @@ class Cpu:
             b = self.lanes(a[0])[2]
             S(a[0], [(x << k if k < b else 0) if k >= 0 else (sx(x, b) if op == 'sshl' else x) >> min(-k, 2 * b) for x, k in zip(G(a[1]), (sx(y, 8) for y in G(a[2])))]); return
         if op == 'abs': b = self.lanes(a[0])[2]; S(a[0], [abs(sx(x, b)) for x in G(a[1])]); return
+        if op == 'neg': S(a[0], [-x for x in G(a[1])]); return
         if op in ('umax', 'umin', 'smax', 'smin'):
             b = self.lanes(a[0])[2]; q = (lambda v: sx(v, b)) if op[0] == 's' else (lambda v: v); f = max if op[1:] == 'max' else min
             S(a[0], [f(q(x), q(y)) for x, y in zip(G(a[1]), G(a[2]))]); return
@@ -548,7 +636,7 @@ class Cpu:
             if op == 'st1': self.m.w(q, b // 8, G(r))
             else: i, k = int(m.group(1)), int(m.group(3)); self.v[i] = (self.v[i] & ~(((1 << b) - 1) << (b * k))) | (self.m.r(q, b // 8) << (b * k))
             return
-        if op in ('ld2', 'ld3', 'ld4', 'st2', 'st3', 'st4'):
+        if op in ('ld2', 'ld3', 'ld4', 'st2', 'st3', 'st4') and a[0][-1] == '}':
             m = re.match(r'\{v(\d+)\.(\w+)', a[0]); c = int(op[2]); n = int(re.match(r'\d+', m.group(2)).group()); t = m.group(2).lstrip('0123456789'); b = {'b': 8, 'h': 16, 's': 32, 'd': 64}[t]
             regs = [f'v{(int(m.group(1)) + i) % 32}.{m.group(2)}' for i in range(c)]; q = self.addr(a[1])
             if op[0] == 'l':
@@ -562,6 +650,13 @@ class Cpu:
             i, n, b, k = self.lanes(a[0]); v = num(a[1])
             if len(a) > 2: v <<= num(a[2].split()[1])
             S(a[0], [v if op == 'movi' else ~v] * n); return
+        if op in ('orr', 'bic') and a[1].startswith('#'):                # with a number in place of a register
+            v = num(a[1]) << (num(a[2].split()[1]) if len(a) > 2 else 0); S(a[0], [x | v if op == 'orr' else x & ~v for x in G(a[0])]); return
+        if op.rstrip('2') in ('uqxtn', 'sqxtn', 'sqxtun', 'addhn', 'subhn'):
+            b = self.lanes(a[1])[2]; h = b // 2; u = G(a[1]); f = op.rstrip('2')
+            if f[3:] == 'hn': u = [(x + y if f == 'addhn' else x - y) >> h for x, y in zip(u, G(a[2]))]
+            else: lo, hi = (-(1 << h - 1), (1 << h - 1) - 1) if f == 'sqxtn' else (0, (1 << h) - 1); u = [min(max(x if f == 'uqxtn' else sx(x, b), lo), hi) for x in u]
+            low = self.v[self.lanes(a[0])[0]]; S(a[0], ([low >> (h * j) for j in range(len(u))] if op[-1] == '2' else []) + u); return
         if op in ('orr', 'and', 'eor', 'bic', 'orn') and len(a) == 3 and not a[2].startswith('#'):
             u, v = G(a[1]), G(a[2]); S(a[0], [{'orr': x | y, 'and': x & y, 'eor': x ^ y, 'bic': x & ~y, 'orn': x | ~y}[op] for x, y in zip(u, v)]); return
         if op == 'mov' and a[1][0] == 'v' and self.lanes(a[0])[3] is None: S(a[0], G(a[1])); return
@@ -578,8 +673,10 @@ class Cpu:
         if op == 'ext':
             u, v = G(a[1]), G(a[2]); k = num(a[3]); S(a[0], (u + v)[k:k + len(u)]); return
         if op == 'tbl':
-            u = [x for r in a[1].strip('{}').split(',') for x in G(r)]; S(a[0], [u[x] if x < len(u) else 0 for x in G(a[2])]); return
-        if re.match(r'[su](sub|add|mull)l?2?$', op) and op.rstrip('2')[-1] == 'l' and '.' in a[0]:
+            m = re.match(r'\{v(\d+)\.16b-v(\d+)\.16b\}', a[1])          # objdump writes neighbours as a range
+            regs = [f'v{(int(m.group(1)) + i) % 32}.16b' for i in range((int(m.group(2)) - int(m.group(1))) % 32 + 1)] if m else a[1].strip('{}').split(',')
+            u = [x for r in regs for x in G(r)]; S(a[0], [u[x] if x < len(u) else 0 for x in G(a[2])]); return
+        if re.match(r'[su](sub|add|mull)l?2?$', op) and op.rstrip('2')[-1] == 'l' and '.' in a[0] and a[2][-1] != ']':
             b = self.lanes(a[1])[2]; n = len(G(a[0])); w = [G(x)[-n:] if op[-1] == '2' else G(x)[:n] for x in a[1:3]]
             w = [[sx(x, b) for x in l] if op[0] == 's' else l for l in w]
             S(a[0], [x - y if 'sub' in op else x + y if 'add' in op else x * y for x, y in zip(*w)]); return
@@ -613,6 +710,7 @@ class Cpu:
                 if op == 'ld1': self.v[int(r[1:])] = self.m.r(p + w * i, w)
                 else: self.m.w(p + w * i, w, self.v[int(r[1:])])
             return
+        if self.more(op, a): return
         raise Exception(f'{op} {a}')
 
 # ---- a recording ------------------------------------------------------------------------------------------------------------------
@@ -694,8 +792,8 @@ def where_of(pc):
     s = symbols(); i = bisect.bisect_right(s, (pc, 1 << 62, '')) - 1
     if pc >= NATIVE:
         k = [a for a in CODE.name if a >= NATIVE and a <= pc]
-        return CODE.name[max(k)].split('(')[0] if k else '?'
-    return re.sub(r'\(.*', '', s[i][2])
+        return plain(CODE.name[max(k)]) if k else '?'
+    return plain(s[i][2])
 def by_function(trace):
     c = collections.Counter()
     for pc, _ in trace:

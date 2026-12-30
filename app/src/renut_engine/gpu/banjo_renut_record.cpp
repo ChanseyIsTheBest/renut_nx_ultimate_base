@@ -587,8 +587,34 @@ constexpr uint32_t kSharedUboSlot = 2;  // plume_deko3d_commands.cpp SharedUboSl
     plume::Deko3DDepthMarksEnd(cmd, e.address, e.size, e.count, e.who);
   }
 }
+// banjo-nx (2026-12-29, banjo_constants_where_recorded): the groups by their places in the recordings, and the shader's literals behind them.
+Count g_groups_at, g_groups_at_literals;
+std::atomic<uint64_t> g_groups_at_checked{0}, g_groups_at_differ{0};  // banjo_constants_where_recorded_verify
+[[gnu::noinline]] void PlayPushGroupsAt(plume::RenderCommandList *cmd, const uint8_t *p) {
+  using namespace stage_pushes;
+  const GroupsHead &head = *reinterpret_cast<const GroupsHead *>(p);
+  uint32_t differ = 0;
+  const LiteralRuns *const literals =
+      PlayGroupsAt(head, p + sizeof(GroupsHead), differ, [cmd](uint64_t address, uint32_t at, const uint8_t *const *from, uint32_t n, bool zero) {
+        plume::Deko3DPushUniformGathered(cmd, address, kGroupsUbo, at, from, n, zero);
+      });
+  g_groups_at.Add(uint32_t(std::popcount(head.groups)));
+  if (literals) {  // (the updates that a command a run made: render/draw.cpp PushLiteralRuns)
+    for (const LiteralRuns::Run &run : literals->runs())
+      plume::Deko3DPushUniform(cmd, head.address & ~uint64_t(kHeadBits), kGroupsUbo, run.first * 16, literals->values() + run.value_word,
+                               run.count * 16);
+    g_groups_at_literals.Add(1);
+  }
+  if (head.address & kCopies) [[unlikely]] {
+    g_groups_at_checked.fetch_add(uint32_t(std::popcount(head.groups)), std::memory_order_relaxed);
+    if (differ && g_groups_at_differ.fetch_add(differ, std::memory_order_relaxed) < 16)
+      REXLOG_WARN("[renut] banjo_constants_where_recorded_verify: {} constant groups of a recording changed before the stage read them", differ);
+  }
+}
 [[gnu::noinline]] void PlayPushGroups(plume::RenderCommandList *cmd, const uint8_t *p) {
   using namespace stage_pushes;
+  if (reinterpret_cast<const GroupsHead *>(p)->address & kPlaces) [[likely]]
+    return PlayPushGroupsAt(cmd, p);
   PlayGroups(*reinterpret_cast<const GroupsHead *>(p), p + sizeof(GroupsHead),
              [cmd](uint64_t address, uint32_t at, const uint8_t *bytes, uint32_t n, bool zero) {
                plume::Deko3DPushUniformSwapped(cmd, address, kGroupsUbo, at, bytes, n, zero);
@@ -1637,6 +1663,7 @@ plume::RenderCommandList *Wrap(plume::RenderCommandList *real) {
 }
 
 #if defined(PLUME_DEKO3D)
+void VerifySharedBehind() { g_recorder.VerifyShared(); }
 namespace detail {
 // (PushUniform, SharedLinesWritten, BindFetchData, PushUniformRawBegin/End: inline in the header since 2026-12-09)
 void BindUniform(uint32_t slot, uint64_t address, uint32_t size) { g_recorder.D3BindBuf(kD3BindUniform, slot, address, size); }
@@ -1717,6 +1744,8 @@ void Hand() {
 }
 
 bool StageCallDone(uint64_t serial) { return !serial || g_queue.CallsMade() >= serial; }  // port 1255
+uint64_t StageMark() { return g_queue.Handed() + (g_recorder.Pending() ? 1 : 0); }  // banjo-nx (2026-12-29): the chunk in hand goes next
+bool StagePlayed(uint64_t mark) { return g_queue.Played() >= mark; }
 
 void WaitStageCall(uint64_t serial) {
   if (StageCallDone(serial))
@@ -1818,7 +1847,12 @@ void Report(int seconds) {
   const uint64_t bytes = g_stream_bytes.Take(), chunks = g_chunks.Take(), drains = g_drains.Take();
   const uint64_t wait_us = g_drain_wait_us.Take(), busy_us = g_worker_busy_us.Take(), wakes = g_wakes.Take();
   const uint64_t looks = g_worker_looks.Take(), sleeps = g_worker_sleeps.Take(), draw_streams = g_draw_streams.Take();
+  uint64_t groups_at = 0, literals_at = 0, groups_checked = 0, groups_differ = 0;  // banjo-nx (2026-12-29)
 #if defined(PLUME_DEKO3D)
+  groups_at = g_groups_at.Take();
+  literals_at = g_groups_at_literals.Take();
+  groups_checked = g_groups_at_checked.exchange(0, std::memory_order_relaxed);
+  groups_differ = g_groups_at_differ.load(std::memory_order_relaxed);
   const uint64_t destroy_drains = g_destroy_drains.exchange(0, std::memory_order_relaxed);
   const uint64_t retired_skips = g_retired_free_skips.exchange(0, std::memory_order_relaxed);
   uint64_t kinds[9];
@@ -1834,7 +1868,9 @@ void Report(int seconds) {
               "the render thread waited {:.1f} ms in {} drains; image "
               "tables' updates {} in the stream, {} direct, {} off the render thread with a stage list open; drains "
               "before an object went {} (buffers {}, textures {}, descriptor sets {}, query pools {}, pipelines {}, views {}, compute {}, framebuffers {}; {} retired "
-              "objects went without one); shared copies checked {}, differ {}{}",
+              "objects went without one); shared copies checked {}, differ {}{}; constant groups read where they were recorded {} "
+              "(banjo_constants_where_recorded, A/B 4200; checked {}, differ {}), shaders' literals where they are kept {} "
+              "(banjo_literals_where_kept, A/B 4201)",
               g_deko3d_stage ? ", banjo_deko3d_command_stage" : "", lists, direct, double(bytes) / 1024.0, chunks, wakes, draw_streams, g_draw_layouts.Take(),
               double(busy_us) / 1000.0, looks, sleeps, g_worker_straight.Take(), double(wait_us) / 1000.0, drains,
               g_image_tracks.exchange(0, std::memory_order_relaxed),
@@ -1842,7 +1878,7 @@ void Report(int seconds) {
               g_image_tracks_other_thread.exchange(0, std::memory_order_relaxed), destroy_drains, kinds[1], kinds[2],
               kinds[3], kinds[4], kinds[5], kinds[6], kinds[7], kinds[8], retired_skips,
               g_shared_checked.exchange(0, std::memory_order_relaxed), g_shared_differ.load(std::memory_order_relaxed),
-              OpCensusReport());
+              OpCensusReport(), groups_at, groups_checked, groups_differ, literals_at);
   // Port 1310 (PES18-NX): the render thread's wait for the stage's present is as long as this.
   const StageLate::Counts late[2] = {g_stage_late[0].Take(), g_stage_late[1].Take()};
   for (int i = 0; i < 2; ++i) {

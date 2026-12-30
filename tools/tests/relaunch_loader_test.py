@@ -64,7 +64,7 @@ check('lock' not in fn and 'malloc' not in fn and 'new ' not in fn, 'the pause t
 check('pause(g_thread.handle);' in fn and 'for (auto& s : g_slots)' in fn, 'the profiler thread and every slot')
 
 # Port 1018 (sims3-nx): the restart through the system comes first; the loader's way is what is left when it returns.
-check('REXCVAR_DEFINE_BOOL(xam_relaunch_by_system, false, "Kernel"' in x, 'xam_relaunch_by_system: defined, off')
+check('REXCVAR_DEFINE_BOOL(xam_relaunch_by_system, true, "Kernel"' in x, 'xam_relaunch_by_system: defined, on (port 2188)')
 check('REXCVAR_DEFINE_INT32(xam_relaunch_test, 0, "Kernel"' in x, 'the test start is off')
 code_x = re.sub(r'//[^\n]*', '', x)
 loads = len(re.findall(r'\n +envSetNextLoad\(__system_argv', code_x))

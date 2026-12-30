@@ -215,8 +215,10 @@ bool LockedSinceCheck(HostTexture &) { return false; }
 uint64_t HashAfterLock(const TextureFetch &, HostTexture &, bool) { return 0; }
 u32 SampledExtentBytes(const HostTexture &) { return 0; }
 bool CardsVerifyDiffers(const TextureFetch &, HostTexture &, bool, uint64_t) { return false; }
-template <class F>
-uint64_t WholeCheckedHash(uint64_t h, bool, uint64_t &, uint64_t &, bool &, F) { return h; }
+template <class F, class G>
+uint64_t WholeCheckedHash(uint64_t h, bool, uint64_t &, uint64_t &, bool &, F, G) { return h; }
+bool NextCheckLooksAgain(const HostTexture &, bool) { return false; }
+bool ExtentWrittenSince(const HostTexture &, uint32_t, bool) { return false; }
 void LogWholeHashUpload(const HostTexture &, uint64_t) {}
 uint64_t g_cards_whole[2] = {};
 u32 g_refresh_kind = 0;

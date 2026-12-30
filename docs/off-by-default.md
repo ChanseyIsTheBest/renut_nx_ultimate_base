@@ -198,7 +198,7 @@ different may measure them again.
 | `memory_helpers_busy_pct` (port 1846; 0 = off) | The memory predictor's two helper threads stand still while all the game's threads together use less than this many per cent of one core. | It trades one for the other: less CPU over all threads, a little more on the game's own, in scenes that have time to spare. Not measured on a console yet (in-run A/B 677, with the key at 60). | Beautiful Katamari, a model from console profiles: all threads -4 to -8 % a frame, the main thread +4 to +8 % of its own, in scenes below the mark; busy scenes as before |
 | `banjo_display_sync` | A thread follows the display's vsync; the frame limiter releases frames on it. | In Ryujinx every run with it stalled or hung (banjo-nx runs 65, 67, 68); for a console trial. | A latency change; not measured on the console |
 | `banjo_renut_core_layout` | Pins the drawing thread to core 0 and the other game threads to cores 1-2 at the first Swap. | Hung the first Swap in Ryujinx in 4 of 12 runs (re-masking running threads). Port 103 (dishonored-nx's, sa2-nx's) applies the layout from each thread at its own next wait instead, the cause of those hangs: 3 of 3 Ryujinx runs passed the first Swap since; off until a console trial. | Faster in sa2-nx: render thread 12.5 -> 11.5 ms, game thread 17.6 -> 17.3 ms |
-| `banjo_renut_deferred_chain` | Begin*Vertices draws join the snapshot delta chain instead of a whole device copy. | The chain is one for every device; a game drawing on two devices from two threads gets a delta on the wrong device (emulator hangs in 4 of 8 runs). | Less copying; not measured since |
+| `banjo_renut_deferred_chain` | Begin*Vertices draws join the snapshot delta chain instead of a whole device copy. | The chain is one for every device; a game drawing on two devices from two threads gets a delta on the wrong device (emulator hangs in 4 of 8 runs). With it on, no draw goes the short ways of ports 1412 and 1635 (sa2-nx, 2026-12-29). | Less copying; most likely a loss since those ports, not measured |
 | `banjo_deko3d_eager_kicks`, `banjo_deko3d_latency_trim` | Input-latency A/Bs: the frame sent to the GPU in more, earlier parts; the render thread waits for the GPU to trim its queue. | Latency trials, per game. | Lower input latency is the aim; frame time may rise |
 | `banjo_deko3d_skin_once`, `banjo_deko3d_light_branch`, `banjo_deko3d_gpr32` | GPU A/Bs of Banjo's fur and lit shaders: skinning once a frame, per-light branches, a 32-register cap. | The same pixels; whether faster is the console's to say (their configs/*_on.toml). Light branch and gpr32 act only on the pixel shaders Banjo's lists name (tools/lightbranch_shaders.txt, tools/gpr32_shaders.txt): in another game they change no shader, so they are no A/B targets there (vivapinata-nx, 2026-11-12: its in-run A/B halves of them ran at 2 fps, every pipeline looked up again as the variant key changed). | Not measured on the console |
 | `banjo_gpu_zcull_greater` | Asks the driver for ZCULL in the GREATER direction (reversed depth). | A console trial; the picture should be the same. It acts only on the Mesa/NVK path (setenv NVK_ZCULL for banjo-nx's patched NVK); on deko3d it does nothing, and nothing is needed there: dkCmdBufClearDepthStencil writes SET_ZCULL_DIR_FORMAT itself (method 0x36F), GREATER when the depth clear value is under 0.5 and LESS otherwise, so a reversed-depth game that clears depth to 0 already culls in its direction (vivapinata-nx, from libdeko3d.a's disassembly, 2026-11-12). | Not measured |
@@ -356,7 +356,11 @@ by the scene again) stays a toml setting: the base keeps it off (port 202: Sonic
 | `dmc_crt_cards_after_write` | 339 | the CRT memcpy / memset hooks mark the store cards after the write, behind a barrier |
 | `dmc_renut_target_wide_alpha`, `DMC_TARGET_WIDE_ALPHA` (env, package time) | 344 | 16_16_16_16 targets with an exponent bias keep their wide alpha |
 | `dmc_renut_handover_fullscreen_take` | 347 | an opaque full-viewport rectangle takes a handed target's image (corners unchecked) |
-| `dmc_deko3d_uam_shared_barrier`, `_prmt_latency`, `_uniform_phi`, `_rescue_40` | 349 | uam compiler changes (each changes the shader cache's name) |
+| `dmc_deko3d_uam_prmt_latency`, `_uniform_phi`, `_rescue_40` | 349 | uam compiler changes (each changes the shader cache's name) |
+| `renut_view_cull` | 2166 | Draws wholly outside the view left out, for any vertex shader whose position is a sum of products with constants: exact, and pays only where many draws of a frame lie outside: in Nuts & Bolts 0.3 frames a second more since the recording threads look (port 2198); Project Gotham Racing 3 and 4, Sonic Transformed (5 to 13 of 1,100 to 1,270 draws in a race) and Katamari hardly draw anything outside |
+| `renut_view_cull_beside_scene` | 2210 | `renut_view_cull` also while TAA or FSR 3.1 is chosen: both count a frame's draws to find the camera, and may take another one with little in view |
+| `renut_pre_pass` | 2173 | The few opaque draws that hide much are drawn in front once for their depth: exact, to be timed on the console first. Worth a try when the table of `renut_diag_draw_census_s` shows clearly more than one shaded pixel for each visible one and the GPU is the limit; it costs those draws' vertices twice and the recording thread (core 3 with the command stage) about 1 us for each |
+| `banjo_renut_diag_repeat_ops` | 2175 | A count for porters (banjo-nx): how many replayed draws are the draw at their place a frame before; it costs time and changes nothing |
 | `dmc_renut_hw_srgb_rgba8` | 350 | hardware sRGB views for RGBA8 / BGRA8 guest textures |
 | `DMC_GLSL_PWL_FAST` (env, package time) | 355 | a four-line fit for the PWL gamma decode (up to 0.0019 off) |
 | `dmc_renut_view_sync_write_seq` | 356 | halo3's view sync by the alias written last |
@@ -703,7 +707,7 @@ The default is in brackets where it is not `false`.
 | Key | What it does when on | Why it is off |
 | --- | --- | --- |
 | `stfs_contiguous_check` | walks the hash chain of contiguous package files as well and logs a difference | a test: it takes the time port 1014 saves |
-| `xam_relaunch_by_system`, `xam_relaunch_test` | a title's relaunch through the system; the test does one after so many seconds | nobody has confirmed it on a console |
+| `xam_relaunch_test` | the title starts itself again through the system after so many seconds | a test; `xam_relaunch_by_system` itself is on since port 2188 |
 | `masseffect_io_cache_mb` (with `_block_kb`, `_ahead`) | a cache of blocks read from the card, with read-ahead | memory the game may need; no gain measured in the base |
 | `input_switch_latch_presses` | a tap between two of the game's reads is kept for the next | already off (port 695); a tap can arrive a frame late |
 | `input_menu_combo_hide_shoulder` | the shoulder that completes the menu combo is kept from the game | LB and RB held together would never reach the game with an L + R combo |
@@ -801,7 +805,7 @@ The default is in brackets where it is not `false`.
 | `renut_watch_critsec_sites` | the section of prototype_watch_critsec by thread and call site every 10 s | diagnostic; adds clock reads inside the section |
 | `renut_gpu_untile` | large tiled texture levels untiled by a compute shader | exact, but its GPU time during loads is not measured on the console, and the base's CPU path is already faster than the peer's was; A/B 1008 |
 | `renut_gpu_untile_verify` | the CPU's rows compared with the GPU's | diagnostic, slow |
-| `app/spin_waits.txt` (list, empty) | a polling loop of the game sleeps on the word it reads | which loops wait for another thread, and whether they wait long enough for a sleep to pay, is the game's matter |
+| `app/spin_waits.txt` (list, empty) | a polling loop of the game sleeps on the word it reads, or a worker's on the word that says whether it has a job (port 2115) | which loops wait for another thread, and whether they wait long enough for a sleep to pay, is the game's matter |
 | `audio_output_thread_cores` (0) | the audio output thread's cores | which core has the room is the game's matter |
 | `audio_diag_stalls` | gaps, shortfalls and silences of the game's sound in the log | diagnostic |
 | `renut_half_targets_full` | half-size targets at the console's size while the 3D is smaller | costs GPU time; only a game with such a pass needs it |
@@ -911,6 +915,12 @@ Standing still in Beautiful Katamari's hub, against the same build without it.
 | `renut_deko3d_uam_kill_first` (port 2010) | a pixel's discard first in its shader | 5 of 60 shaders need 8 registers more, and `vivapinata_shader_earlykill` does most of it |
 | `renut_deko3d_uam_zero_skip`, `renut_deko3d_uam_zero_skip_fetches` (port 2011) | work that is multiplied by zero is skipped by a branch | untimed; the fetches' form is right for maps with one level only |
 | `renut_taa_marks_check`, `renut_taa_marks_out` (ports 1976, 1978) | paint what TAA takes for moving; take its marks out of the stencil at once | diagnoses: the first is not the game's picture, the second costs what the marks save |
+
+## 41. naughty-bear-nx (ports 2177-2182): the key off
+
+| Key | What it does when on | Why it is off |
+| --- | --- | --- |
+| `renut_menu_pauses_game` (port 2182) | the game waits between two frames while the port's menu is open | a row of the menu shows its effect in the running game at once, which this holds back until the menu closes; a game online cannot wait |
 
 ## Keeping this page
 

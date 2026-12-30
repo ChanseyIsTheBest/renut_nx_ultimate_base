@@ -35,6 +35,7 @@ import tempfile
 # runs, docs/porting-a-360-game-prompt.md step 6): the promotions, the no-cache sites, the hot edges and functions,
 # the copy lists and the hand-written natives' list.
 SKIP_PREFIX = ('docs/', 'dist/', 'pgo/', 'pgo-inplace/', 'app/katamari', 'app/src/katamari', 'README.md',
+               'app/src/cpu/katamari_',  # port 2114 (sa2-nx): its movie hook and stage diagnostic, at Katamari's addresses
                'app/indirect_promotions', 'app/indirect_no_cache', 'app/src/cpu/hot/prefetch_ahead.txt', 'app/src/cpu/hot/silent_stores.txt', 'app/config/hot_edges.txt',
                'app/config/hot_functions.txt', 'app/src/cpu/hot/localized', 'app/src/cpu/hot/hand.txt',
                'app/src/cpu/hot/banjo_hot_opt.inc',  # port 800: Katamari's job-thread roots (a port makes its own list)
@@ -52,6 +53,12 @@ DEFAULT_HAND = ('app/src/renut_engine/gpu/d3d/hooks/', 'app/src/renut_engine/gpu
 
 def git(base, *args, text=False):
     return subprocess.run(['git', '-C', base] + list(args), capture_output=True, text=text)
+
+
+def is_commit(base, rev):
+    """Port 2114 (sa2-nx): not by `rev^{commit}`: devkitPro's git, started by a Windows program, takes braces for a pattern and drops them."""
+    r = git(base, 'rev-list', '-n', '1', rev, '--', text=True)
+    return r.returncode == 0 and bool(r.stdout.strip())
 
 
 def git_show(base, rev, path):
@@ -118,7 +125,7 @@ def main():
             ap.error('--one-step needs --range A..B, and cannot leave ports out (--skip)')
         since, last = a.range.split('..')
         for rev in (since, last):
-            if git(a.base, 'rev-parse', '--verify', '--quiet', rev + '^{commit}').returncode:
+            if not is_commit(a.base, rev):
                 ap.error('%s is no commit of %s' % (rev, a.base))
         ports = [[0, last]]
     else:

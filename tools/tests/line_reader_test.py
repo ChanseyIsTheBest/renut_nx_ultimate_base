@@ -244,7 +244,8 @@ class TestTable(unittest.TestCase):
             with open(p, encoding='utf-8') as f:
                 t = ast.parse(f.read())
             T = [n.value if isinstance(n.value, str) else n.value.decode('utf-8', 'replace') for n in ast.walk(t) if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))]
-            out.append('\n'.join(x for x in T if x.count('/*') == x.count('*/')) + '\n')  # ('hot/*.h' would open a comment)
+            T = [re.sub(r'/\*.*?\*/', ' ', x, flags=re.S) for x in T]  # (each text's own comments first: '/*/' has as many ends as beginnings and opens one)
+            out.append('\n'.join(x for x in T if '/*' not in x and '*/' not in x) + '\n')  # ('hot/*.h' would open a comment)
         return out
 
     def test_no_macro_writes_more_than_the_table_says(self):

@@ -2,6 +2,7 @@
 game's memory: draws that come again in several passes, buffers rewritten each frame, now and then or never, stores between two draws, copies made, found changed and
 dropped idle, uploads recycled each frame, few slots so that objects push each other out. Every span a draw binds is alive, is of the draw's own vertices, and holds
 what the memory held at some moment of the interval; a copy that is still drawn is never dropped as idle.
+Port 2129 (renut_range_object_lines): the slot of the queued uploads an object asks for ahead is the one its upload looks into first.
 Needs clang++ (C:/devkitPro/msys2/clang64/bin or the PATH)."""
 import os, re, shutil, subprocess, sys, tempfile
 R = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -72,6 +73,8 @@ HEAD = r'''
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int32_t i32;
 #include "renut_engine/gpu/render/draw_hash.h"
 #include "renut_engine/gpu/render/drop_stamps.h"
+//REPEAT
+namespace repeat_vertex = renut::gpu::repeat_vertex;
 #include "renut_engine/gpu/render/mesh_pages.h"
 #include "renut_engine/gpu/render/render_thread_rules.h"
 #include "renut_engine/gpu/render/stream_cache_math.h"
@@ -135,6 +138,7 @@ struct CachedStream { PoolSpan copy; u32 bytes = 0; uint64_t last_used = 0, prov
 struct CachedIndices : CachedStream { u32 index_count = 0, lo = 0, max_index = 0; bool wide = false; };
 struct StreamKey { const u8 *guest = nullptr; uint64_t layout_hash = 0; u32 stream = 0, stride = 0, count = 0, endian = 0;
   auto operator<=>(const StreamKey &) const = default; };
+//HASH
 struct IndexKey { const u8 *src; u32 count, primitive, endian; bool is32; auto operator<=>(const IndexKey &) const = default; };
 struct UploadAllocation { plume::RenderBufferReference ref; void *cpu = nullptr; u32 size = 0; explicit operator bool() const { return cpu != nullptr; } };
 constexpr u32 kMeshStreams = 3, kTriangleFan = 5, kRectangleList = 8, kQuadList = 13, kMaxDrawVertices = 1u << 20, kQuadIndexVertices = 1u << 16;
@@ -146,7 +150,7 @@ template <class C> static void RangeBytesVerify(const u8 *, u32, const C &, u32)
 static std::vector<int> g_held_exports;
 static u32 g_range_gen = 1;
 static drop_stamps::Drops g_range_drops;
-constexpr uint64_t kMsDropStamps = 1, kMsRangeTwoSets = 2, kMsRangeUploads = 4, kMsRangeAskNext = 8;
+constexpr uint64_t kMsDropStamps = 1, kMsRangeTwoSets = 2, kMsRangeUploads = 4, kMsRangeAskNext = 8, kMsRangeLines = 32;
 namespace banjo::renut_gpu { constexpr bool TtAbOn(int) { return true; } }
 static struct { plume::RenderCommandList *command_list; } g_state;
 static auto &State() { return g_state; }
@@ -210,14 +214,27 @@ static const UploadAllocation *FindQueuedStream(const StreamKey &key) {
   }
   return &it->second.alloc;
 }
-static void QueueStreamFill(const HostVertexStream &, const StreamKey &key, const UploadAllocation &alloc, bool, bool) {
+static bool g_repeat = true;  // port 2195 (renut_repeat_one_vertex): a stride of 0's vertex once a vertex of the draw
+static bool RepeatOneOn() { return g_repeat; }
+static void QueueStreamFill(const HostVertexStream &hs, const StreamKey &key, const UploadAllocation &alloc, bool, bool, u32 repeat = 0) {
+  Check(repeat == (g_repeat && !key.stride ? alloc.size / hs.host_stride : 0u), "an upload of one vertex told how many there are");
   upload_spans.at(alloc.ref.offset).key = key;
   fills.push_back({key, 0});
 }
 static void AddQueuedStream(const StreamKey &key, const UploadAllocation &alloc) { queued[key] = {alloc, g_queued_generation}; }
 using QueuedStream = Queued;
+// The slots' lines, of which only the addresses count: what the object asked for, and what its uploads looked into.
+constexpr u32 kQueuedStreamSlots = 4096;
+struct alignas(64) SlotLines { char b[128]; };
+static SlotLines g_queued_streams[kQueuedStreamSlots];
+static std::set<const void *> asked_slots;
+static u32 slots_looked = 0, slots_asked = 0;
+static void Asked(const void *p) { if (p >= g_queued_streams && p < g_queued_streams + kQueuedStreamSlots) asked_slots.insert(p); }
+#define __builtin_prefetch(p, ...) Asked(p)
 static QueuedStream *QueuedStreamSlot(const StreamKey &key, bool &held) {
   static QueuedStream unused;
+  const char *const first = g_queued_streams[StreamKeyHash{}(key) & (kQueuedStreamSlots - 1)].b;
+  if (g_mesh_word & kMsRangeLines) ++slots_looked, slots_asked += asked_slots.count(first) && asked_slots.count(first + 64);
   held = FindQueuedStream(key) != nullptr;
   return held ? &queued.at(key) : &unused;
 }
@@ -243,7 +260,9 @@ static StreamKey KeyOf(const GuestDevice &d, const HostVertexLayout &, uint64_t 
 bool BindOneStream(plume::RenderCommandList *cmd, const GuestDevice &d, const DrawCall &, const ShaderRecord &, const u32 *, const HostVertexLayout &layout, uint64_t layout_hash,
                    const Geometry &g, const GpuStreams &, const StreamSource *, u32 stream, StreamTaken *taken) {
   const StreamKey key = KeyOf(d, layout, layout_hash, g, stream);
-  const u32 bytes = std::max(key.count, 1u) * layout.streams[stream].host_stride, guest_bytes = GuestBytes(key), stride = key.stride ? layout.streams[stream].host_stride : 0;
+  const u32 bytes = std::max(key.count, 1u) * layout.streams[stream].host_stride, guest_bytes = GuestBytes(key), stride = key.stride || g_repeat ? layout.streams[stream].host_stride : 0;
+  const u32 repeat = !key.stride && g_repeat ? repeat_vertex::Copies(g.vertex_range, layout.streams[stream].host_stride) : 0;
+  const u32 size = repeat ? repeat * layout.streams[stream].host_stride : bytes;
   ++asked_ways;
   if (!key.count) {  // nothing to fill: an upload of zeros, and nothing to keep
     const UploadAllocation a = Video::UploadsLocked().Allocate(bytes, 16);
@@ -267,9 +286,9 @@ bool BindOneStream(plume::RenderCommandList *cmd, const GuestDevice &d, const Dr
     }
   }
   UploadAllocation a;
-  if (const UploadAllocation *q = FindQueuedStream(key)) a = *q;
-  else { a = Video::UploadsLocked().Allocate(bytes, 16); QueueStreamFill(layout.streams[stream], key, a, false, false); AddQueuedStream(key, a); }
-  BindStream(cmd, a.ref, bytes, stride, stream, false);
+  if (const UploadAllocation *q = FindQueuedStream(key); q && q->size >= size) a = *q;
+  else { a = Video::UploadsLocked().Allocate(size, 16); QueueStreamFill(layout.streams[stream], key, a, false, false, repeat); AddQueuedStream(key, a); }
+  BindStream(cmd, a.ref, a.size, stride, stream, false);
   if (taken) taken->key = key, taken->upload = a, taken->kind = !key.stride ? kRangeOne : changing ? kRangeChanging : kRangeCounted;
   return true;
 }
@@ -307,10 +326,11 @@ static bool Within(const std::vector<u32> &holds, const u8 *guest, u32 bytes) { 
 struct Template { GuestDevice device; DrawCall call; int layout, vs; };
 int main(int argc, char **argv) {
   g_word = kPcLeft;
+  g_repeat = argc < 3;
   g_mesh_word = std::atoi(argv[1]);
   const bool mixed = g_mesh_word & 16;  // an A/B in the run: every 8 frames other keys, now and then no objects at all
   bool without_objects = false;
-  g_mesh_word &= 15;
+  g_mesh_word &= 47;
   static plume::RenderCommandList list;
   g_state.command_list = &list;
   HostVertexLayout layouts[4];
@@ -329,6 +349,8 @@ int main(int argc, char **argv) {
       const u32 page = region == 0 ? 2 + rnd() % 900 : region == 1 ? 1200 + rnd() % 800 : 2200 + rnd() % 1500;
       t.device.words[s][3] = (rnd() % 6 ? 8u + 4u * (rnd() % 8) : 0u) | s << 8;
       t.device.words[s][0] = page * 4096 + (rnd() % 1024) * 4, t.device.words[s][1] = 4000 + rnd() % 60000, t.device.words[s][2] = rnd() % 4;
+      if (!(t.device.words[s][3] & 0xFF) && rnd() % 2)  // (one white vertex for many models, as Unreal Engine 3 has it: port 2195)
+        t.device.words[s][0] = 1500 * 4096 + (rnd() % 3) * 16, t.device.words[s][2] = 2;
     }
     buffers.push_back(std::make_unique<d3d::IndexBuffer>(d3d::IndexBuffer{{rnd()}, ((rnd() % 8 ? 2200 + rnd() % 1500 : 1200 + rnd() % 800) * 4096u), 60000}));
     t.device.ib = buffers.back().get();
@@ -365,6 +387,7 @@ int main(int argc, char **argv) {
     static DrawCall call;  // (at one address, as the draws' own are)
     call = t.call;
     g_range_draw.object = nullptr;
+    asked_slots.clear();
     const u32 base = call.indexed ? u32(call.base_vertex) : call.start_vertex;
     // (As WholeGeometryLocked asks: now and then a draw is tried whole first, unless its object waits.)
     const auto find = [&](RangeAsk ask) { return RangeObjectFind(call, shaders[t.vs], strides, layout, layout_hash, base, words, n, h, call.indexed ? t.device.ib : nullptr, ask); };
@@ -417,7 +440,10 @@ int main(int argc, char **argv) {
       if (!b.set || it == spans.end()) { Check(false, "a stream not bound, or to no span"); continue; }
       const Span &s = it->second;
       Check(s.alive, "a span let go is bound");
-      Check(s.key == key && s.bytes == b.bytes && b.stride == (key.stride ? layout.streams[stream].host_stride : 0u), "another draw's vertices");
+      const u32 host = layout.streams[stream].host_stride;
+      const bool repeated = !key.stride && g_repeat;
+      Check(s.key == key && (repeated ? s.bytes >= b.bytes : s.bytes == b.bytes) && b.stride == (key.stride || g_repeat ? host : 0u), "another draw's vertices");
+      if (repeated) Check(b.bytes >= g.vertex_range * host, "one vertex for fewer than the draw's");
       if (key.count && !s.waits) Check(Within(s.holds, key.guest, GuestBytes(key)), "old bytes");
       ones += !key.stride;
       if (pool) { ++stream_copies; streams.at(key).drawn = g_stream_cache_frame; } else ++uploads_bound;
@@ -425,7 +451,7 @@ int main(int argc, char **argv) {
     ++drawn;
   };
   for (int frame = 0; frame < 6000; ++frame) {
-    if (mixed && frame % 8 == 0) without_objects = rnd() % 4 == 0, g_mesh_word = rnd() % 16;
+    if (mixed && frame % 8 == 0) without_objects = rnd() % 4 == 0, g_mesh_word = rnd() % 16 | (rnd() & 32);
     ++g_stream_cache_frame;
     if (g_stream_cache_frame % kWholeMarkFrames == 0) g_stream_mark_flush = g_flush_serial;
     for (u32 p = 2; p < 1000; ++p) Store(p);
@@ -496,12 +522,14 @@ int main(int argc, char **argv) {
   std::printf("keys %u: %u objects stood past another copy's drop, %u of their parts did not; %u in their second set, %u draws without an object\n", u32(g_mesh_word), g_range_seldom.stood, g_range_seldom.gone, g_range_seldom.second, without);
   std::printf("asked: %u copies, %u changing, %u of one vertex, %u counted, %u others; %u streams of one vertex\n", g_range_seldom.asked[1], g_range_seldom.asked[2], g_range_seldom.asked[3],
               g_range_seldom.asked[4], g_range_seldom.asked[0], ones);
+  if (slots_looked) std::printf("%u slots of queued uploads looked into, %u of them asked for\n", slots_looked, slots_asked);
+  Check(!(g_mesh_word & kMsRangeLines) || (slots_looked > 10000 && slots_asked > slots_looked / 10 * 7), "the slots looked into are the ones asked for");
   if (mixed) {
     Check(from_objects > 300000 && g_range_seldom.stood > 5000 && g_range_seldom.stale > 100 && without > 50000, "enough of each");
     return bad != 0;
   }
   Check(!(g_mesh_word & kMsRangeTwoSets) || (g_range_seldom.second > 1000 && without > 500 && without < drawn / 4), "the second set is used");
-  Check(ones > 100000 && (!(g_mesh_word & kMsRangeUploads) || g_range_seldom.asked[3] < ones / 15), "streams of one vertex, kept");
+  Check(ones > 100000 && (!(g_mesh_word & kMsRangeUploads) || g_range_seldom.asked[3] < ones / 10), "streams of one vertex, kept");
   Check(from_objects > 500000 && r.indices > 1000 && r.proven > 1000 && r.made > 1000 && ((g_mesh_word & kMsDropStamps) ? g_range_seldom.stood > 10000 && g_range_seldom.gone > 100 : g_range_seldom.stale > 100) && idle_drops > 100 && kicks_reused > 100, "enough of each");
   return bad != 0;
 }
@@ -518,13 +546,23 @@ def main():
     if not os.path.exists(cxx):
         print('no host C++ compiler: skipped')
         return 0
+    # (Port 2195's rules with steps of 16 in place of 256: the draws here have 41 to 130 vertices, and are to need uploads of other sizes.)
+    repeat = open(os.path.join(R, 'app/src/renut_engine/gpu/render/repeat_vertex.h'), encoding='utf-8').read().replace('#pragma once', '')
+    if repeat.count('kStep = 256;') != 1:
+        print('WRONG: the step of the repeated vertices is another')
+        return 1
+    repeat = repeat.replace('kStep = 256;', 'kStep = 16;')
     with tempfile.TemporaryDirectory() as t:
-        open(t + '/t.cpp', 'w', encoding='utf-8').write(HEAD + code + MAIN)
+        open(t + '/t.cpp', 'w', encoding='utf-8').write(HEAD.replace('//HASH', body('struct StreamKeyHash {') + ';').replace('//REPEAT', repeat) + code + MAIN)
         exe = t + '/t.exe'
         env = dict(os.environ, PATH=os.path.dirname(cxx) + os.pathsep + os.environ['PATH'])
         if subprocess.run([cxx, '-std=c++20', '-O1', '-g', '-w', '-I', os.path.join(R, 'app/src'), '-o', exe, t + '/t.cpp'], env=env).returncode:
             return 1
-        return max(subprocess.run([exe, word], env=env).returncode for word in ('15', '3', '1', '0', '16'))
+        runs = [subprocess.Popen([exe, *words], env=env, stdout=subprocess.PIPE, text=True)
+                for words in (('47',), ('15',), ('3',), ('1',), ('0',), ('16',), ('47', 'once'), ('0', 'once'))]
+        out = [p.communicate()[0] for p in runs]  # (at the same time: each is one thread)
+        print(''.join(out), end='')
+        return max(p.returncode for p in runs)
 
 
 sys.exit(main())

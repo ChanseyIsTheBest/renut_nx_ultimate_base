@@ -11,13 +11,17 @@ What it takes: the same settings, clocks and start (no input) for every run, lon
 more and instructions less.
 
   python tools/console_scenes.py RUN [RUN ...] [--scenes 3] [--busy 25] [--threads "Main XThread,XT@82225E10,renut render"] [-v]
-RUN: a rex_profile.log, or a folder with one in it. The first is what the others are compared with."""
+RUN: a rex_profile.log, or a folder with one in it. The first is what the others are compared with.
+
+A run whose log says that its draws were not a player's is named (port 2109; pgr3-nx's four runs of 2026-12-29 had two diagnosis keys on, and nothing said
+so): fine between runs with the same keys, not next to one without them. So is a run that compiled many shaders: they take a core's time from the game."""
 import argparse
 import os
 import re
 import sys
 
 REPORT = re.compile(r'^==== ([\d.]+) s .*?game ([\d.]+) fps')
+COMPILES = re.compile(r'\buam (\d+) compiles \(avg')
 THREAD = re.compile(r'^-- thread (\d+) "([^"]*)": CPU ([\d.]+)%')
 
 
@@ -39,6 +43,25 @@ def load(path):
             name = m.group(2).split('#')[0].split(' (')[0]
             out[-1][2][name] = out[-1][2].get(name, 0.0) + float(m.group(3))
     return out
+
+
+def spoilt(path):
+    """(10 s lines of the renderer's log that say its draws were not a player's, all such lines, shaders compiled during the run)"""
+    bad = lines = compiled = 0
+    folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+    if os.path.basename(folder) == 'rex':
+        folder = os.path.dirname(folder)
+    logs = [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith('.log')]
+    logs += [os.path.join(folder, 'logs', n) for n in (os.listdir(os.path.join(folder, 'logs')) if os.path.isdir(os.path.join(folder, 'logs')) else ()) if n.endswith('.log')]
+    for log in logs:
+        for line in open(log, encoding='utf-8', errors='replace'):
+            if 'fast draws (banjo_renut_fast_draw)' in line:
+                lines += 1
+                bad += 'switches not as usual' in line
+            elif ' compiles (avg' in line:
+                m = COMPILES.search(line)
+                compiled = max(compiled, int(m.group(1))) if m else compiled
+    return bad, lines, compiled
 
 
 def scenes(reports, busy, wanted):
@@ -94,6 +117,12 @@ def main():
     a = ap.parse_args()
     first = None
     for path in a.runs:
+        bad, lines, compiled = spoilt(path)
+        if bad:
+            print('  (%s: in %d of %d reports the draws were not a player\'s ("switches not as usual"): a diagnosis or verify key is on in its toml; '
+                  'compare it with runs that have the same ones)' % (path, bad, lines))
+        if compiled > 40:
+            print('  (%s compiled %d shaders while it ran: a run with the cache warm says more)' % (path, compiled))
         r = measure(path, a)
         if first is None:
             first = r

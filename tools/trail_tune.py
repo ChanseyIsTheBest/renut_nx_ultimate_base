@@ -363,6 +363,7 @@ def main():
     ap.add_argument('--rounds', type=int, default=4)
     ap.add_argument('--fans', type=int, default=0, metavar='TURNS', help='NOT recommended (slower on the console, port 790): let the helper ask for whole objects; so many turns of looking for fans')
     a = ap.parse_args()
+    a.gen, a.raw = mr.code_folder(a.gen), mr.code_folder(a.raw)
     sys.stdout.reconfigure(line_buffering=True)
     if a.census:
         return from_census(a)

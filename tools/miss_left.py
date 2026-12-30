@@ -37,6 +37,7 @@ def main():
     ap.add_argument('--thread', type=int, default=0, help='this thread only (its number from the first lines)')
     ap.add_argument('--top', type=int, default=30)
     a = ap.parse_args()
+    a.gen, a.raw = mr.code_folder(a.gen), mr.code_folder(a.raw)
     number = {}
     for l in open(a.sites, encoding='utf-8'):
         i, _, rest = l.strip().partition(' ')

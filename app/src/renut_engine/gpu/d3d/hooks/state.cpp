@@ -1167,10 +1167,10 @@ namespace {
 namespace setters = ::renut::gpu::native::setters;
 }  // namespace
 #define RENUT_QUICK_STATE(state)                                                                         \
-  RENUT_QUICK_HOOK(SetRenderStateHook<state>,                                                            \
+  RENUT_QUICK_HOOK_RECORDERS(SetRenderStateHook<state>,                                                  \
                    setters::kRenderStateFns<setters::PlainDevice>[state](d, ctx.r4.u32); return true;)
 #define RENUT_QUICK_SAMPLER(state)                                                                       \
-  RENUT_QUICK_HOOK(SetSamplerStateHook<state>,                                                           \
+  RENUT_QUICK_HOOK_RECORDERS(SetSamplerStateHook<state>,                                                 \
                    if (ctx.r4.u32 >= setters::kTextureSamplers) [[unlikely]] return false;               \
                    setters::kSamplerStateFns<setters::PlainDevice>[state](d, ctx.r4.u32, ctx.r5.u32);    \
                    return true;)
@@ -1184,12 +1184,37 @@ RENUT_QUICK_STATE(50) RENUT_QUICK_STATE(51) RENUT_QUICK_STATE(52) RENUT_QUICK_ST
 RENUT_QUICK_STATE(96) RENUT_QUICK_STATE(97)
 RENUT_QUICK_SAMPLER(0) RENUT_QUICK_SAMPLER(1) RENUT_QUICK_SAMPLER(2) RENUT_QUICK_SAMPLER(4) RENUT_QUICK_SAMPLER(5)
 RENUT_QUICK_SAMPLER(6) RENUT_QUICK_SAMPLER(7) RENUT_QUICK_SAMPLER(8) RENUT_QUICK_SAMPLER(9) RENUT_QUICK_SAMPLER(13)
-RENUT_QUICK_HOOK(D3DDevice_SetTexture_hook, return setters::PlainSetTexture(d, ctx.r4.u32, ctx.r5.u32);)
-RENUT_QUICK_HOOK(D3DDevice_SetStreamSource_hook,
+// pgr4-nx, host slice 5, 2026-12-30 (renut_quick_setters_more, A/B 4901): what Project Gotham Racing 4 sets draw by draw besides, which went
+// the general way (the look for the device, its touch slot and a table of functions, about 60 instructions for a word that stays as it is).
+#define RENUT_QUICK_MORE \
+  if (!(::renut::gpu::native::g_setter_hot.round4 & ::renut::gpu::native::kRound4QuickMore)) [[unlikely]] return false;
+#define RENUT_QUICK_STATE_MORE(state)                                                                    \
+  RENUT_QUICK_HOOK_RECORDERS(SetRenderStateHook<state>, RENUT_QUICK_MORE                                 \
+                   setters::kRenderStateFns<setters::PlainDevice>[state](d, ctx.r4.u32); return true;)
+#define RENUT_QUICK_SAMPLER_MORE(state)                                                                  \
+  RENUT_QUICK_HOOK_RECORDERS(SetSamplerStateHook<state>, RENUT_QUICK_MORE                                \
+                   if (ctx.r4.u32 >= setters::kTextureSamplers) [[unlikely]] return false;               \
+                   setters::kSamplerStateFns<setters::PlainDevice>[state](d, ctx.r4.u32, ctx.r5.u32);    \
+                   return true;)
+RENUT_QUICK_STATE_MORE(77) RENUT_QUICK_STATE_MORE(81) RENUT_QUICK_STATE_MORE(84)
+RENUT_QUICK_SAMPLER_MORE(10) RENUT_QUICK_SAMPLER_MORE(11) RENUT_QUICK_SAMPLER_MORE(15)
+RENUT_QUICK_HOOK(D3DDevice_SetVertexShaderConstantB_hook, RENUT_QUICK_MORE
+                 return setters::PlainSetShaderConstantsB<0x2780>(d, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);)
+RENUT_QUICK_HOOK(D3DDevice_SetPixelShaderConstantB_hook, RENUT_QUICK_MORE
+                 return setters::PlainSetShaderConstantsB<0x2790>(d, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32);)
+// (banjo-nx, 2026-12-29: RENUT_QUICK_HOOK_RECORDERS: a recording device's too, banjo_renut_recorders_plain.)
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetTexture_hook,
+                           if (recording) return setters::RecordingSetTexture(d.id, d.base, ctx.r4.u32, ctx.r5.u32);
+                           return setters::PlainSetTexture(d, ctx.r4.u32, ctx.r5.u32);)
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetStreamSource_hook,
+                 if (recording)
+                   return setters::RecordingSetStreamSource(d.id, d.base, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);
                  return setters::PlainSetStreamSource(d, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32);)
-RENUT_QUICK_HOOK(D3DDevice_SetIndices_hook, return setters::PlainSetIndices(d, ctx.r4.u32);)
-RENUT_QUICK_HOOK(D3DDevice_SetVertexDeclaration_hook,
-                 if (d.ChangeW(setters::kVertexDeclaration, ctx.r4.u32) && setters::AsksForRecords())  // port 1831
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetIndices_hook,
+                           if (recording) return setters::RecordingSetIndices(d.id, d.base, ctx.r4.u32);
+                           return setters::PlainSetIndices(d, ctx.r4.u32);)
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetVertexDeclaration_hook,
+                 if (d.ChangeW(setters::kVertexDeclaration, ctx.r4.u32) && !recording && setters::AsksForRecords())  // port 1831
                    ::renut::gpu::ask_ahead::Declaration(ctx.r4.u32);
                  return true;)
 RENUT_QUICK_HOOK(D3DDevice_SetPredication_hook, setters::SetPredication(d.id, d.base, ctx.r4.u32); return true;)

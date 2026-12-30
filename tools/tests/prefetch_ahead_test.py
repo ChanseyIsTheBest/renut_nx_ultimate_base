@@ -77,6 +77,18 @@ check('a trail: vectors and a plain load', there == {0x82000100, 0x82000104, 0x8
       V[5] == '\tREX_PF_TRAIL(ctx.r4.u32, 0x82000104u, 0);' and V[6].startswith('\t// lvlx') and
       V[V.index('\tctx.r9.u64 = REX_LOAD_D_U32(ctx.r4.u32, 4);') - 1:][:3:2] == ['\tREX_PF_TRAIL(ctx.r4.u32 + 4, 0x82000108u, 0);', '\tREX_PF_LINES(ctx.r9.u32, 0x82000108u, 64);'])
 check('and out again', pa.one('\n'.join(V), {}, set(), True) == VEC)
+# rr6-nx (2026-12-30): the float loads tools/float_loads.py writes, by a register and an offset and by a sum
+ANY = '''DEFINE_REX_FUNC(sub_82000300) {
+\t// lfs f13,8(r10)
+\tctx.f13.f64 = REX_LOAD_D_F64ANY(ctx.r10.u32, 8);
+\t// lfsx f12,r9,r10
+\tctx.f12.f64 = REX_LOAD_F64ANY(ctx.r9.u32 + ctx.r10.u32);
+}
+'''
+there = set()
+A = pa.one(ANY, rules('82000300 ahead 64\n82000304 trail\n'), there, False)
+check('float loads as REX_LOAD_D_F64ANY and REX_LOAD_F64ANY', there == {0x82000300, 0x82000304} and
+      'REX_PF_AHEAD(ctx.r10.u32 + 8, 0x82000300u, 64);' in A and 'REX_PF_TRAIL(ctx.r9.u32 + ctx.r10.u32, 0x82000304u, 0);' in A and pa.one(A, {}, set(), True) == ANY)
 # port 1856: a trail at a lwarx, as generated and with tools/interlocked.py's #if behind the comment; no other rule there
 ATO = '''DEFINE_REX_FUNC(sub_82000200) {
 loc_82000200:

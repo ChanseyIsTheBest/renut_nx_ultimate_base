@@ -292,6 +292,7 @@ def loops(text, st):
 
 def make(a):
     import miss_report as mr
+    a.gen, a.raw = mr.code_folder(a.gen), mr.code_folder(a.raw)
 
     def read(path):
         d = {}

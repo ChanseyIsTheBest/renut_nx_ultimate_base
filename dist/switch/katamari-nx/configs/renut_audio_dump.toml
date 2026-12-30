@@ -518,11 +518,11 @@ banjo_renut_pipeline_memo = true
 # The "[renut]" lines every 10 s (frame rate, render thread, GPU, draw kinds, depth words, check worker) are always on;
 # switch_profile_stacks above samples every thread's code (logs/rex/rex_profile.log).
 renut_gpu_profile = 10.0
-banjo_renut_diag_resolve_trace = true
+banjo_renut_diag_resolve_trace = false
 # Package 30 (your request): the GPU profile split by pixel shader and blending as well ("GPU profile" lines: the main
 # 1280x720 pass in ms, with draws a frame), to see where deko3d's GPU time goes. Its timestamps cost a little GPU and
 # render thread time; false gives the plain profile.
-banjo_renut_diag_gpu_shaders = true
+banjo_renut_diag_gpu_shaders = false
 # Frame pacing (your "it likes 20 if it cannot hold 30"): the game no longer waits for the display's vblanks itself
 # (its present interval rounded every frame to 33 or 50 ms); the frame cap holds 30 and a frame rate between 20 and 30
 # shows as it is. configs/banjo_pacing_game.toml puts the game's own pacing back.
@@ -580,7 +580,7 @@ banjo_renut_replay_record_prefetch = false
 banjo_renut_shadow_sort = false
 banjo_renut_clear_repeat = true
 banjo_deko3d_provisional_count = true
-banjo_renut_diag_terrain = true
+banjo_renut_diag_terrain = false
 # Title update 3 (2026-10-29): banjo-nx is now the updated game (docs/title-update-3.md). The update's default.xexp
 # goes next to default.xex in game_root, its db_index.txt and 12 bundles in sdmc:/switch/katamari-nx/update/, and the
 # DLC package (optional) in sdmc:/switch/katamari-nx/dlc/. The native copies of game functions are called directly

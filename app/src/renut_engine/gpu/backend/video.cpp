@@ -38,6 +38,7 @@ bool SsasrPresentComputeOn();
 #include "renut_engine/gpu/backend/gpu_profile.h"
 #include "renut_engine/gpu/backend/job_ring.h"  // port 1443 (tested: tools/tests/ring_cleaner_order_test.py)
 #include "renut_engine/gpu/backend/stage_ahead.h"  // port 1564
+#include "renut_engine/gpu/backend/pre_pass.h"  // port 2173
 #include "renut_engine/gpu/backend/latched_switch.h"
 #include "renut_engine/gpu/backend/readback_early_rule.h"  // port 1255 (tested: tools/tests/readback_early_rule_test.cpp)
 #include "renut_engine/gpu/log.h"
@@ -54,6 +55,7 @@ bool SsasrPresentComputeOn();
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
 #include "renut_engine/gpu/render/textures.h"  // port 506: ReclaimUploadMemoryLocked
+#include <rex/input/input_system.h>  // port 2174: NoteScriptFrameDraws
 #include <rex/frame_latency.h>  // banjo-nx (2026-10-20): the latency probe's "input -> GPU done"
 #include <rex/sys_counters.h>  // port 1699: ReportIsWritten
 #include <rex/cvar.h>  // sa2-nx (2026-10-20): pacman_renut_double_buffer
@@ -236,6 +238,7 @@ REXCVAR_DEFINE_BOOL(pacman_renut_double_buffer, false, "PacMan/Renderer",
 namespace renut::gpu {
 
 bool PreshaderRcpWanted();  // port 532: render/draw.cpp (ssasr_gpu_preshader_rcp)
+void FdlFrameEndLocked();  // pgr3-nx perf slice 1 (2026-12-29): render/draw.cpp (renut_fdl_quiet_frames)
 
 // S4ep2-XBLA-nx (s4ep2_frame_capture): the texture each bindless slot was last given (render/draw.cpp reads a sampled
 // slot's image from it); kept only with the key on (a freed slot is cleared in DrainSlot).
@@ -1531,6 +1534,7 @@ void StageSubmitCall(const void *a) {
   plume::RenderCommandSemaphore *signals[] = {args.signal};
   args.queue->executeCommandLists(args.lists, args.count, args.wait ? waits : nullptr, args.wait ? 1 : 0,
                                   args.signal ? signals : nullptr, args.signal ? 1 : 0, args.fence);
+  pre_pass::FrameEnds();     // port 2173
   stage_ahead::NextFrame();  // port 1564: once a frame, on the stage's thread
 }
 
@@ -1933,6 +1937,7 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
     g_gpu_done_noted[cur] = g_presenting_swap == 0;
     s.last_frame_draws = s.frame_draws;  // port 164 (banjo_deko3d_progressive_submit)
     s.frame_draws = 0;
+    rex::input::NoteScriptFrameDraws(s.last_frame_draws);  // port 2174: input_script's wait items
   } else if (s.list_open) {
     FinishRecordingLocked(s);
     EndListTiming(s, true);
@@ -1951,6 +1956,7 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
     s.queue->executeCommandLists(lists, count, wait ? waits : nullptr, wait ? 1 : 0,
                                  signal ? signals : nullptr, signal ? 1 : 0,
                                  s.fences[cur].get());
+    pre_pass::FrameEnds();  // port 2173
     banjo::renut_gpu::NoteWorkloadSubmit();  // deadpool-nx (deadpool_switch_profiler_counters)
     s.submitted[cur] = true;
     // banjo-nx (2026-10-20, input latency): the guest Swap this frame ends, for the probe's "input -> GPU done".
@@ -1958,6 +1964,7 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
     g_gpu_done_noted[cur] = g_presenting_swap == 0;
     s.last_frame_draws = s.frame_draws;  // port 164 (banjo_deko3d_progressive_submit)
     s.frame_draws = 0;
+    rex::input::NoteScriptFrameDraws(s.last_frame_draws);  // port 2174: input_script's wait items
 #if defined(PLUME_DEKO3D)
     g_trim.frame_end[cur] = plume::Deko3DCopyFence(s.fences[cur].get());
     FirstGpuWorkLocked(cur);
@@ -1969,6 +1976,7 @@ void SubmitAndAdvance(VideoState &s, plume::RenderCommandSemaphore *wait,
 
   // Record into the other slot next; the GPU keeps working on this one.
   s.frame = (cur + 1) % kFramesInFlight;
+  FdlFrameEndLocked();  // pgr3-nx perf slice 1: the next frame's GPU profile flag is set at its first list's begin
   WaitSlotLocked(s, s.frame);
 #if defined(PLUME_DEKO3D)
   g_trim.kick_submits[s.frame] = 0;  // banjo-nx (2026-10-20, banjo_deko3d_latency_trim): the slot's new frame
@@ -2280,7 +2288,8 @@ void Video::KickLocked(bool leaves) {
   // submits a frame against the input latency banjo_deko3d_kick_submit buys).
   const bool ends = banjo::renut_gpu::KickSubmitOn() && banjo::renut_gpu::g_ab_off_plain != 179 &&
                     s.list_draws >= (eager ? detail::kEagerKickDraws : progressive ? detail::PieceDraws(s) : detail::kKickSubmitDraws) &&
-                    s.kick_lists_used[cur] < (eager || progressive ? VideoState::kKickLists : detail::kKickListsAFrame);
+                    s.kick_lists_used[cur] < (eager || progressive ? VideoState::kKickLists : detail::kKickListsAFrame) &&
+                    !pre_pass::HoldsKick();  // port 2173
   // Port 1885 (idea 9211): most kicks end no list and find none that waits: the GPU gets nothing of what was written until a later kick or the
   // present, each of which hands over all that was written up to it. A few hundred bytes wait for that; more go now, so that the cleaner has
   // its head start and what is left for the last hand-over stays with what a kick cleans itself (RingCleaner::kCleanHere).

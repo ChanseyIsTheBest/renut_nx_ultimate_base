@@ -189,7 +189,12 @@ static uint32_t barrierWhy(uint32_t, RenderBarrierStages, uint32_t) { return 0; 
 static void noteFramebuffer(const Deko3DFramebuffer *, const Deko3DFramebuffer *) {}
 struct Deko3DCondDraws { uint32_t count = 0; static void read(uint32_t &) {} };
 struct TilePass { uint32_t left = 0; bool on = false; void Refuse() {} void StartPass(uint32_t, uint32_t, uint32_t, bool, uint32_t) {} };
+struct Deko3DPrePassStats { enum { kTargets, kClear, kUsed, kBuffers }; };  // (port 2173: tools/tests/pre_pass_list_test.py)
+struct Deko3DCommandList;
+static void prePassBarriers(Deko3DCommandList *, RenderBarrierStages, uint32_t, const RenderTextureBarrier *, uint32_t) {}
+static void prePassTargets(Deko3DCommandList *, const Deko3DFramebuffer *) {}
 struct Deko3DCommandList : RenderCommandList {
+  void *prePass = nullptr; uint8_t restDraw = 0; void endPrePass(uint32_t) {}
   enum NextDraw : uint8_t { kNextPlain, kNextDiscarded, kNextBehind, kNextIndirect, kNextCounts, kNextOver }; uint8_t nextDraw = 0; uint32_t sampleMaskSet = 0xFFFFFFFFu;
   uint16_t sampleMaskAsked = 0xFFFFu; void sampleMaskFor(const Deko3DFramebuffer *) {}  // (sample_mask_targets_test.py's)
   void dropCovered(const Deko3DTexture *);
@@ -595,7 +600,7 @@ MUTANTS = [
     ('what stays forgets its pipeline', 'text', 'sunkBound = !graphicsPipeline || graphicsPipeline->stencilEnabled;', 'sunkBound = false;'),
     ('what stays keeps its depth', 'sunk', 'const uint32_t left = clears[i].planes & planes;', 'const uint32_t left = clears[i].planes;'),
     ('all goes', 'sunk', '        count = kept;\n    }\n\n    // Everything held lies', '        count = 0;\n    }\n\n    // Everything held lies'),
-    ('a discarded draw drops the clear', 'text', 'nextDraw != kNextPlain || ', ''),
+    ('a discarded draw drops the clear', 'text', 'nextDraw != restDraw || ', ''),
     ('a draw without a pipeline drops the clear', 'text', '!graphicsPipeline || !graphicsPipeline->valid ||\n            nextDraw', 'nextDraw'),
     ('a draw without its sample drops the clear', 'text', '!(sampleMaskSet & 1u) || ', ''),
     ("another image's draw drops the clear", 'text', 'f->colorTextures[0] != t || ', ''),

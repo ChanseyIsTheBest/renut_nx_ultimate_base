@@ -40,6 +40,7 @@
 
 namespace renut::gpu {
 std::string DroppedDrawsReport();
+void FdlListBegunLocked();  // pgr3-nx perf slice 1 (render/draw.cpp, renut_fdl_quiet_frames)
 }
 
 extern "C" {
@@ -73,11 +74,14 @@ bool g_recording_counts = false;
 
 namespace {
 
-// Timestamps one frame may write; past them its work stays with the last
-// kind marked.
-constexpr uint32_t kMaxMarks = 2048;  // the base's: a diagnostic frame past it counts the marks it dropped
+// Timestamps one frame may write. banjo-nx (2026-12-30): with the breakdown by shader a town of Nuts & Bolts needs 3,100: past
+// 2,048 the rest of the frame stayed with whichever shader was marked last, and read as that shader's own time. So more of
+// them with that key (16 bytes each, 80 more with the counters, made at a slot's first timed frame), and what still finds no room has a
+// label of its own (kNoRoom) and is counted in the report. The last kKeptMarks are for the borders of the lists.
+constexpr uint32_t kMarks = 2048, kMarksByShader = 8192, kKeptMarks = 64;
 constexpr uint32_t kEndOfList = 0;  // a list's last timestamp: no span follows
 constexpr uint32_t kOther = 1;      // a list's start, before any kind is marked
+constexpr uint32_t kNoRoom = 2;     // everything behind a frame's last mark
 
 struct Slot {
   std::unique_ptr<plume::RenderQueryPool> pool;
@@ -94,12 +98,12 @@ struct Slot {
   uint32_t dropped_marks = 0;
   uint32_t list = 0;
   uint32_t current = kEndOfList;
-  std::array<uint32_t, kMaxMarks> labels{};
-  std::array<uint32_t, kMaxMarks> lists{};
+  uint32_t room = 0;  // the marks its pools hold
+  std::vector<uint32_t> labels, lists;
 };
 std::array<Slot, kFramesInFlight> g_slots;
 
-std::vector<std::string> g_names = {"(list end)", "other"};
+std::vector<std::string> g_names = {"(list end)", "other", "NOT TOLD APART: behind a frame's last mark"};
 
 // Since the last report: GPU nanoseconds per kind, and frames.
 std::vector<uint64_t> g_totals;
@@ -115,6 +119,7 @@ bool CountersOn() {
 #endif
 }
 uint64_t g_frames = 0;
+uint64_t g_frames_no_room = 0, g_marks_no_room = 0;  // since the last report: frames whose marks ran out, the marks not written
 std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock::now();
 // ssasr-nx (2026-12-01, the shader-cost goal): the whole run's GPU nanoseconds per kind and frames, by the A/B half the
 // frame was recorded in ([0] on: no target off; [1] a target's off half). With one target (a batch at once, 2 s halves)
@@ -277,8 +282,8 @@ DekoStatsSnap SnapshotDekoStats() {
     SortShortList(sorted_passes, std::greater<>());  // port 1447 (equal times: by name, by number, the last first)
     SortShortList(sorted_labels, std::greater<>());
 
-    std::fprintf(f, "Captured frame GPU total: %.3f ms (marks used %u/%u, dropped %u)\n",
-                 double(total_ns) / 1e6, marks_used, kMaxMarks, marks_dropped);
+    std::fprintf(f, "Captured frame GPU total: %.3f ms (marks used %u, dropped %u)\n",
+                 double(total_ns) / 1e6, marks_used, marks_dropped);
     std::fprintf(f, "-- 2A. By Pass / Target --\n");
     for (const auto &p : sorted_passes) {
       const uint64_t dc = pass_draws[p.second];
@@ -440,8 +445,12 @@ template <typename F>
   }
   // pgr4-nx (2026-12-11, renut_diag_bench_cycle): the phase this report measured, then the next one's settings.
   const std::string phase = banjo::renut_gpu::BenchCyclePhase();
-  RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}{}", double(total) / per_frame,
-            g_frames, phase.empty() ? std::string() : " [cycle " + phase + "]", lines);
+  std::string no_room;
+  if (g_frames_no_room)
+    no_room = fmt::format(" (IN {} OF THEM THE MARKS RAN OUT, {} a frame not written: the times by kind are too small, the rest is under '{}')",
+                          g_frames_no_room, g_marks_no_room / g_frames_no_room, g_names[kNoRoom]);
+  RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}{}{}", double(total) / per_frame,
+            g_frames, no_room, phase.empty() ? std::string() : " [cycle " + phase + "]", lines);
   banjo::renut_gpu::BenchCycleOnReport();
   // ssasr-nx (2026-12-01): the profile by A/B half, whole run so far: the kinds whose ms a frame differ most.
   if (g_half_frames[0] && g_half_frames[1]) {
@@ -495,7 +504,7 @@ template <typename F>
   std::fill(g_draws.begin(), g_draws.end(), 0);
   std::fill(g_frags.begin(), g_frags.end(), 0);
   std::fill(g_zcull.begin(), g_zcull.end(), std::array<uint64_t, 8>{});
-  g_frames = 0;
+  g_frames = g_frames_no_room = g_marks_no_room = 0;
 }
 
 } // namespace
@@ -560,9 +569,11 @@ void MarkTimed(VideoState &s, uint32_t label) {
   Slot &slot = g_slots[s.frame];
   if (!slot.active || !s.command_list || label == slot.current)
     return;
-  if (slot.count + 2 >= kMaxMarks) {
+  if (slot.count + kKeptMarks >= slot.room) [[unlikely]] {
     ++slot.dropped_marks;
-    return;
+    if (slot.current == kNoRoom || slot.count + 1 >= slot.room)
+      return;
+    label = kNoRoom;
   }
   Write(s, slot, label);
 }
@@ -607,11 +618,14 @@ void MarkTimed(VideoState &s, uint32_t label) {
 
 // Port 1442: a slot's query pools, made at its first timed frame.
 [[gnu::cold, gnu::noinline]] static void MakePools(VideoState &s, Slot &slot) {
-  slot.pool = s.device->createQueryPool(kMaxMarks);
+  slot.room = REXCVAR_GET(banjo_renut_diag_gpu_shaders) ? kMarksByShader : kMarks;
+  slot.labels.resize(slot.room);
+  slot.lists.resize(slot.room);
+  slot.pool = s.device->createQueryPool(slot.room);
   slot.active = slot.pool != nullptr;
   if (slot.active && CountersOn()) {  // vivapinata-nx (2026-11-12, renut_gpu_profile_counters)
-    slot.frag_pool = s.device->createQueryPool(kMaxMarks);
-    slot.zcull_pool = s.device->createQueryPool(kMaxMarks * 4);
+    slot.frag_pool = s.device->createQueryPool(slot.room);
+    slot.zcull_pool = s.device->createQueryPool(slot.room * 4);
     if (!slot.frag_pool || !slot.zcull_pool)
       slot.frag_pool.reset(), slot.zcull_pool.reset();
   }
@@ -647,11 +661,12 @@ void BeginList(VideoState &s) {
       slot.regular_profile = false;  // no pool: no draws counted, as the base's CountDraw (it read slot.active)
     // Vulkan queries are reset before they are written again.
     if (slot.active)
-      s.command_list->resetQueryPool(slot.pool.get(), 0, kMaxMarks);
+      s.command_list->resetQueryPool(slot.pool.get(), 0, slot.room);
   }
   g_recording_timed = slot.active;  // banjo-nx (2026-10-19, render-thread proposal 7)
   g_recording_counts = slot.regular_profile || slot.diag_capture;
-  if (slot.active && slot.count + 2 < kMaxMarks)
+  ::renut::gpu::FdlListBegunLocked();  // pgr3-nx perf slice 1 (2026-12-29): the fast draw's words follow the timed flag
+  if (slot.active && slot.count + 2 < slot.room)
     Write(s, slot, kOther);
 }
 
@@ -675,13 +690,13 @@ void BeginList(VideoState &s) {
 void EndListNow(VideoState &s, bool last_in_frame) {
   Slot &slot = g_slots[s.frame];
   if (slot.active && s.command_list) {
-    if (slot.count < kMaxMarks)
+    if (slot.count < slot.room)
       Write(s, slot, kEndOfList);
     ++slot.list;
     // Vulkan returns no results while any query of the pool is unwritten.
     // banjo-nx (package 28b): unless the pool reads only the written ones (plume's queryResults(count)).
     if (last_in_frame && IsVulkan() && !slot.pool->partialResults()) {
-      for (uint32_t i = slot.count; i < kMaxMarks; ++i)
+      for (uint32_t i = slot.count; i < slot.room; ++i)
         s.command_list->writeTimestamp(slot.pool.get(), i);
     }
   }
@@ -797,6 +812,8 @@ void Collect(VideoState &s, uint32_t index) {
       CollectCounters(slot, ns, marks_used);
 #endif
     ++g_frames;  // so Report always has a frame to report
+    g_frames_no_room += marks_dropped != 0;
+    g_marks_no_room += marks_dropped;
     if (std::chrono::duration<double>(std::chrono::steady_clock::now() - g_last_report).count() >=
         REXCVAR_GET(renut_gpu_profile)) [[unlikely]] {
       const render_thread::WaitScope lines("the GPU profile's lines");  // port 1590: 46 ms with the log on the SD card: no frame's work

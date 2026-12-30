@@ -4,7 +4,9 @@
 The program's own functions at both ends (the two recorded commands of banjo_renut_record.h, their play in stage_pushes.h) beside the form
 before: one command a run of neighbours, its words swapped in the stream. Random groups and lines, words with exponents of all ones, both signs,
 zeros. Checked: the updates are the same (address, place, bytes) with a run of more than 1 KB in the pieces plume makes; the stage's copy and
-the renderer's held copy of the shared constants; the command's size is what was written; the stream is not written by its reader."""
+the renderer's held copy of the shared constants; the command's size is what was written; the stream is not written by its reader.
+banjo-nx (2026-12-29): and the groups by their places in a recording (banjo_constants_where_recorded): the same updates again, a part of the groups
+in the stream, the shader's literals handed on, a byte changed before the play found by the check."""
 import os, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +26,10 @@ struct Emitted { uint8_t *at; bool due; };
 alignas(64) uint8_t g_stream[16384];
 size_t g_size = 0;
 constexpr uint16_t kEmitOpD3PushGroups = 61, kEmitOpD3PushLines = 62;
-Emitted EmitBegin(uint16_t, size_t payload) { g_size = payload; std::memset(g_stream, 0xEE, sizeof(g_stream)); return {g_stream + 8, false}; }
+bool g_kept = false;  // the payload is written before its head (PushGroupsAt)
+struct { uint8_t *wp = g_stream; } g_emit;
+constexpr size_t kEmitRoom = sizeof(g_stream);
+Emitted EmitBegin(uint16_t, size_t payload) { g_size = payload; if (!g_kept) std::memset(g_stream, 0xEE, sizeof(g_stream)); return {g_stream + 8, false}; }
 void EmitEnd(const Emitted &) {}
 template <typename... Words> void PutWords(uint8_t *p, Words... words) { ((std::memcpy(p, &words, 4), p += 4), ...); }
 @EMITS@
@@ -86,6 +91,68 @@ int main() {
                              [&](uint64_t a, uint32_t at, const uint8_t *b, uint32_t n, bool z) { got.push_back({a, at, Turned(b, n, z, round)}); });
     Check(got == want, "the groups' updates", round);
     Check(!std::memcmp(stream.data(), g_stream, stream.size()), "the stream was written by its reader", round);
+    // the same groups by their places: some of them in the stream after all (another bytes' source: the running device's)
+    {
+      static const stage_pushes::LiteralRuns lits;
+      const bool copies = r() % 3 == 0;
+      const stage_pushes::LiteralRuns *const literals = r() % 2 ? &lits : nullptr;
+      const uint64_t inline_groups = r() % 2 ? 0 : uint64_t(r()) << 32 | r();
+      std::memset(g_stream, 0xEE, sizeof(g_stream));
+      g_kept = true;
+      detail::PushGroupsAt(0x5000, groups, std::popcount(groups), zero, literals, copies, [&](uint32_t g, uint8_t *to) -> const uint8_t * {
+        if (int64_t(inline_groups << g) >= 0) return guest + g * 64;
+        std::memcpy(to, guest + g * 64, 64);
+        return nullptr;
+      });
+      g_kept = false;
+      if (!copies && !inline_groups) {  // banjo-nx (renut_replayed_floats): the same command by PushPlaces, and none where a place is missing
+        static uint8_t held[sizeof(g_stream)];
+        const uint8_t *at[64];
+        for (uint32_t g = 0; g < 64; ++g) at[g] = int64_t(groups << g) < 0 ? guest + g * 64 : nullptr;
+        const size_t size = g_size;
+        std::memcpy(held, g_stream, sizeof(held));
+        std::memset(g_stream, 0xEE, sizeof(g_stream));
+        g_kept = true;
+        g_size = 0;
+        const int without = std::countl_zero(groups);
+        const uint8_t *const place = std::exchange(at[without], nullptr);
+        Check(detail::PushPlaces(0x5000, groups, zero, literals, at) == 0 && g_size == 0, "a group without a place", round);
+        at[without] = place;
+        std::memset(g_stream, 0xEE, sizeof(g_stream));
+        Check(detail::PushPlaces(0x5000, groups, zero, literals, at) == uint32_t(std::popcount(groups)), "the places' number", round);
+        g_kept = false;
+        Check(g_size == size && !std::memcmp(held, g_stream, sizeof(held)), "the command by PushPlaces", round);
+      }
+      const size_t n = std::popcount(groups), in = copies ? n : std::popcount(groups & inline_groups);
+      Check(g_size == 16 + (literals ? 8 : 0) + n * 8 + in * 64 && g_stream[8 + g_size] == 0xEE, "the places' size", round);
+      const auto play = [&](uint32_t &differ) {
+        got.clear();
+        return stage_pushes::PlayGroupsAt(*reinterpret_cast<const stage_pushes::GroupsHead *>(g_stream + 8), g_stream + 24, differ,
+                                          [&](uint64_t a, uint32_t at, const uint8_t *const *from, uint32_t count, bool z) {
+          std::vector<uint8_t> all;
+          Check(count && count <= 16, "pieces", round);
+          for (uint32_t i = 0; i < count; ++i) all.insert(all.end(), from[i], from[i] + 64);
+          got.push_back({a, at, Turned(all.data(), uint32_t(all.size()), z, round)});
+        });
+      };
+      uint32_t differ = 0;
+      Check(play(differ) == literals && !differ, "the literals", round);
+      Check(got == want, "the updates of the groups by place", round);
+      if (copies && std::popcount(groups & ~inline_groups)) {
+        uint8_t &b = guest[std::countl_zero(groups & ~inline_groups) * 64 + r() % 64];
+        b ^= 1;
+        play(differ);
+        b ^= 1;
+        Check(differ == 1, "a byte changed before the play", round);
+      }
+      got.clear();
+      std::memset(g_stream, 0xEE, sizeof(g_stream));
+      g_kept = true;
+      detail::PushGroupsAt(0x5000, 0, 0, false, &lits, false, [](uint32_t, uint8_t *) -> const uint8_t * { return nullptr; });
+      g_kept = false;
+      Check(play(differ) == &lits && got.empty() && g_size == 24, "literals alone", round);
+      got = want;
+    }
     // one run's command
     const uint32_t at = r() % 64 * 64, size = std::min<uint32_t>(4096 - at, (1 + r() % 70) * 16);
     std::vector<uint8_t> bytes;

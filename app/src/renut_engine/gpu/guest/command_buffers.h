@@ -95,6 +95,7 @@ void RecordRun(u32 device_va, u32 command_buffer_va);
 // banjo-nx (2026-10-26, banjo_renut_diag_fast_census): replayed recordings against the frame before's; empty when none.
 // (2026-10-29: its own name; it shared render/draw.h's, one definition of the two was linked.)
 std::string ReplayRepeatCensusReport();
+std::string RepeatOpsReport();  // banjo-nx (2026-12-30, banjo_renut_diag_repeat_ops): replayed draws against the same draws one frame ago
 // banjo-nx (2026-10-28, banjo_renut_diag_packet_census): replayed draws a whole-state keyed cache would answer.
 std::string PacketCensusReport();
 std::string StateSourceReport();  // banjo-nx (2026-10-26, banjo_renut_diag_fast_census)

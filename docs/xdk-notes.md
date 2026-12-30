@@ -262,6 +262,21 @@ rest went by link order (tools/hook_interp.py does that now) and by reading; the
   the file is read. Nobody has checked whether the 360 shows the stripes too, or whether the renderer's depth bias or
   depth format makes them: look at that first in another Unreal game.
 
+## XDK 2.0.9328 without LTCG (naughty-bear-nx, Naughty Bear Gold Edition; HolyJoey, 2026-12-19 to 12-29; ports 2177-2182)
+
+- **The device is Sonic & SEGA All-Stars Racing's** (the same XDK, ports 372-385), the table above but for what LTCG changes: the scissor
+  test's word 0x2F00, the scissor 0x3234, tile count and rectangles 0x327C / 0x3280, the tiling flags 0x3434. The clear colour behind
+  them lies on a multiple of 16 here (0x3440, 12 behind the flags; 4 at Katamari's XDK): d3d_native.h takes both.
+- **BeginTiling and EndTiling take the full list of arguments** (0x82F37138, 0x82F37798), and the game uses pResolveRects (port 2177).
+- **The segments of a tiled frame.** Direct3D puts such a frame's packets into 4 KB segments that hang on the device: the write
+  pointer is at 0x350C and its limit behind it (`off::SegmentWrite`; 0x3430 at 2.0.5632). Every function that writes there has the same
+  few instructions: the block's address (`addi rA,device,0x3500`), the two words loaded, the end compared with the limit, a call for
+  a new segment, the pointer stored back. tools/unhooked_d3d_check.py finds them by that. Here two of them had no hook, 0x82F376D0
+  (between BeginTiling and EndTiling) and 0x82F37C50 (behind EndTiling): by size and place EndZPass's helper and one of the two Z-pass
+  functions, not proven.
+- Left without a hook there because nobody has found them: DrawIndexedTessellatedVertices, SetSurfaceClip, SetScreenExtentQueryMode;
+  BeginRingManual is inlined.
+
 ## XDK 2.0.6995 (smwos-nx, Spider-Man: Web of Shadows; Zumoly, 2026-12-11 to 12-24; port 1164)
 
 | Field | Katamari (2.0.5632) | 2.0.6995 |

@@ -80,6 +80,12 @@ REXCVAR_DEFINE_INT32(renut_lsfg_mode, 0, "Renut",
 // images of its own). Here the chain stays the one of one picture, whose second stage runs once for each picture of the plan with that
 // picture's time in its constants (lsfg_order.h's PictureRepeats says when it may): no more memory than x2 but for the pictures themselves, the
 // light form and the kept lists as in the other modes, and a real frame that is shown alone costs the first stage only.
+// Port 2180 (naughty-bear-nx 4680d612, 2026-12-20, its user: "when i do 2x frame gen, it stays 30 with the 30 fps cap enabled"): Planned, below.
+REXCVAR_DEFINE_INT32(renut_lsfg_min_cap, 40, "Renut",
+                     "LSFG runs only while the frame cap is this many frames a second or more, or off (40, the default: at a cap of 30, and in "
+                     "a game whose own rate is 30 with the cap at Game, there is no frame generation). 0: at any cap; for a "
+                     "game that runs at 30, where a cap of 30 is what x2 wants (60 on the display)")
+    .range(0, 60);
 REXCVAR_DEFINE_INT32(renut_lsfg_dynamic_max, 2, "Renut",
                      "Dynamic frame generation (renut_lsfg_mode 4): the most generated pictures between two real frames. 2: 60 shown "
                      "from 20 real ones on; 1: from 30; 3: from 15, for more GPU time")
@@ -276,6 +282,8 @@ REXCVAR_DEFINE_BOOL(renut_lsfg_recorded, true, "Renut",
                     "owns the GPU queue). The same commands, so the same picture (renut_lsfg_check compares it with a "
                     "chain recorded on the spot). false: recorded every frame, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+extern "C" void RexSwitchPerfShownFrame();  // port 2180: sdk/src/ui/switch_perf.cpp
 
 #if defined(RENUT_LSFG_WITHOUT_MENU)
 // Port 761 (NFSMW-Renut, c7a35ed7): for a port that builds neither game_menu.cpp nor the frame cap's file: no menu to pause
@@ -1677,6 +1685,7 @@ void PresentWorker() {
         st.interval_now = interval;
       }
       dkQueuePresentImage(st.present_queue, swap->swapchain, target);
+      RexSwitchPerfShownFrame();  // port 2180: a console overlay's FPS
       // colosia-nx's [lsfg pace] (v169): the images really presented, the interval before each (acquire returns as
       // the display frees an image: the cadence the eye sees), every 10 s.
       static uint64_t last = 0, start = 0;
@@ -1800,7 +1809,7 @@ uint32_t Planned(uint32_t width, uint32_t height, uint32_t swap_images) {
   // when framerate cap is set to 40fps or above so both conditions must be met"): the frame cap 40 frames a second or
   // more, or none ("Off": up to the display's 60). "Game" is the game's own 30: no frame generation.
   const int cap = BlurFrameCapNow();
-  if (cap > 0 && cap < 40) {
+  if (cap > 0 && cap < REXCVAR_GET(renut_lsfg_min_cap)) {  // port 2180: 40, or the game's own choice
     g_renut_lsfg_hold_fps.store(0, std::memory_order_relaxed);  // port 742
     return 0;
   }

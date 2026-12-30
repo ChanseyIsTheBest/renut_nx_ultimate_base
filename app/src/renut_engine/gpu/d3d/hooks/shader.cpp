@@ -35,7 +35,9 @@
 
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // port 1554: g_ab_off_plain
 #include "renut_engine/gpu/d3d/hooks/shader_order.h"  // port 1554
+#include "renut_engine/gpu/d3d/hooks/shared_shaders.h"  // banjo-nx (2026-12-29)
 #include "renut_engine/gpu/d3d/state_census.h"  // port 1640
+#include "renut_engine/gpu/render/position_program.h"  // port 2166
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/draw_cover_rule.h"  // port 1175
 #include "renut_engine/gpu/render/alpha_rule.h"  // port 1547
@@ -110,6 +112,20 @@ REXCVAR_DEFINE_BOOL(banjo_renut_recorded_binds, true, "Banjo/Renut",
 REXCVAR_DEFINE_BOOL(renut_shader_order, true, "Renut",
                     "Renut's renderer: a frame's shaders are kept in the order the frame before looked them up, and found at the next "
                     "place there instead of in the 512 KB table (port 1554). The same answers. In-run A/B 1023. false: always the table")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_shader_order_whole, true, "Renut",
+                    "Renut's renderer: renut_shader_order's list holds 8,192 changes of shader a frame instead of 1,024, and a frame that left "
+                    "draws out goes on in it further on (banjo-nx, 2026-12-29). The same answers. In-run A/B 4301. false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(banjo_renut_shared_shader_records, true, "Banjo/Enhancements",
+                    "Renut's renderer (banjo-nx, 2026-12-29): the shader objects the game set up in place (one a mesh) that hold the same "
+                    "shader have one record, not one each: a draw with another object of the same shader is told as one with the same "
+                    "shader, and the few hundred records stay in the caches. The same draws. In-run A/B 4101 (it must stand in "
+                    "banjo_renut_ab_targets from the start). false: a record an object, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(banjo_renut_shader_record_ahead, true, "Banjo/Enhancements",
+                    "Renut's renderer (banjo-nx, 2026-12-29): the lines a draw reads of its shaders' records are asked for an op ahead, "
+                    "where the frame's list (renut_shader_order) names the record. Prefetches only. In-run A/B 4102. false: not asked for")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(renut_shader_record_look, true, "Renut",
                     "Renut's renderer: whether a shader's address is one of its own live records is asked of the record (a mark on its "
@@ -231,7 +247,59 @@ constexpr u32 kPixelShaderPhysical = 0x18;
 
 // Guest shader objects registered in place, by object address. The render
 // thread's (State().mutex).
-std::unordered_map<u32, std::unique_ptr<ShaderRecord>> g_guest_shaders;
+// banjo-nx (2026-12-29, banjo_renut_shared_shader_records): with one record for all objects of a shader (shared_shaders.h).
+struct GuestShaderRules {
+  static std::unique_ptr<ShaderRecord> Copy(const ShaderRecord &r) {  // (what RegisterGuestShader fills in)
+    auto copy = std::make_unique<ShaderRecord>();
+    copy->kind = r.kind;
+    copy->self_va = r.self_va;
+    copy->hash = r.hash;
+    copy->entry = FindShaderEntry(r.hash);
+    copy->fetch_3d_mask = r.fetch_3d_mask;
+    copy->export_only = r.export_only;
+    copy->fetch_filters = r.fetch_filters;
+    copy->position = r.position;
+    copy->view_program = r.view_program;  // port 2202
+    copy->texcoord0 = r.texcoord0;
+    copy->copies_fetch = r.copies_fetch;
+    copy->unseen = r.unseen;
+    copy->unread_ask = r.unseen && r.unseen->kind == PixelProgram::Kind::kMix;
+    copy->straight = r.straight;
+    return copy;
+  }
+  // The hash says it already; this is the check of it. (The entry: null in a record whose host shader could not be made.)
+  static bool Same(const ShaderRecord &a, const ShaderRecord &b) {
+    const bool same = a.hash == b.hash && a.kind == b.kind && a.entry == b.entry && a.fetch_3d_mask == b.fetch_3d_mask &&
+                      a.export_only == b.export_only && a.copies_fetch == b.copies_fetch &&
+                      std::memcmp(&a.fetch_filters, &b.fetch_filters, sizeof(a.fetch_filters)) == 0 && !a.position == !b.position &&
+                      !a.view_program == !b.view_program &&
+                      !a.texcoord0 == !b.texcoord0 && !a.unseen == !b.unseen && !a.straight == !b.straight && !a.applied_binding;
+    static uint32_t logged = 0;
+    if (!same && logged++ < 8)
+      RGPU_WARN("[renut] shader {:016X} at {:08X}: not the same as the record of that hash: a record of its own "
+                "(banjo_renut_shared_shader_records)", b.hash, b.self_va);
+    return same;
+  }
+  static void Leaves(ShaderRecord &r, bool last) {
+    // Port 1603 (2026-12-27; a fault): as DestroyShaderRecord. The next record may lie at this address, and the fast draw would
+    // take that shader for the one of the draw before.
+    InvalidateFastDrawForRecordLocked(&r);
+    if (!last)
+      return;
+    std::lock_guard shader_lock(r.host_mutex);  // banjo-nx (2026-10-23, batch 6): its host shader kept
+    ReleaseHostShader(&r);  // banjo-nx (2026-10-28)
+  }
+};
+GuestShaders<ShaderRecord, GuestShaderRules> g_guest_shaders;
+bool g_shared_records = true;  // not the A/B's off half (SyncSharedShaderRecords)
+bool SharedShaderRecordsOn() {
+  static std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(banjo_renut_shared_shader_records)); });
+}
+bool ShaderRecordAheadOn() {
+  static std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(banjo_renut_shader_record_ahead)); }) && banjo::renut_gpu::g_ab_off_plain != 4102;
+}
 
 // Recent FindShaderLocked results (two lookups a draw otherwise, one under a
 // shared lock). An entry goes when its shader does (ForgetShader): both kinds
@@ -245,6 +313,7 @@ std::unordered_map<u32, std::unique_ptr<ShaderRecord>> g_guest_shaders;
 // (FindShaderLocked never looks it up).
 struct ShaderMemo {
   u32 va = 0;
+  u32 spot = 0;  // where the frame's list last had it (shader_order.h; a hint)
   ShaderRecord *record = nullptr;
 };
 // A table per kind, a set of four entries per cache line, the most recent
@@ -275,6 +344,10 @@ ShaderMemoSet &ShaderMemoSetFor(u32 kind_index, u32 shader_va) {
 ShaderMemo g_last_shader[2];
 // Port 1554: and a frame's changes of each kind in their order (shader_order.h).
 ShaderOrder<ShaderRecord> g_shader_order[2];
+bool ShaderOrderWholeOn() {
+  static std::atomic<int8_t> slot{0};
+  return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(renut_shader_order_whole)); }) && banjo::renut_gpu::g_ab_off_plain != 4301;
+}
 bool ShaderOrderOn() {
   static std::atomic<int8_t> slot{0};
   return ::rex::LatchedFlag(slot, [] { return bool(REXCVAR_GET(renut_shader_order)); }) && banjo::renut_gpu::g_ab_off_plain != 1023;
@@ -290,13 +363,63 @@ void ForgetShader(u32 shader_va) {
       g_last_shader[kind] = {};
     g_shader_order[kind].Forget();  // (port 1554: with the key off too)
   }
+  g_recorded_shaders.Drop(shader_va);  // banjo-nx (2026-12-30): the ops that name what it stood for are not believed any more
 }
 
 } // namespace
 
 namespace renut::gpu {
 
+// banjo-nx (2026-12-30, banjo_renut_shaders_in_ops): what 'shader_va' stands for from here on, behind ForgetShader. A full table is written anew with
+// the addresses there are; when those alone nearly fill it, new ones are looked up as before.
+static void NoteRecordedShader(u32 shader_va) {
+  static bool full = false;
+  const auto set = [](u32 va) {
+    const ShaderRecord *const record = g_guest_shaders.Find(va, g_shared_records);
+    if (!record || FindRecord<ShaderRecord>(va, record->kind))  // (a created shader there is found first: FindShaderInTables)
+      return true;
+    return g_recorded_shaders.Set(va, record, record->kind == RecordKind::PixelShader);
+  };
+  if (full || set(shader_va)) [[likely]]
+    return;
+  g_recorded_shaders.Clear();
+  g_guest_shaders.Each([&set](u32 va) { set(va); });
+  full = g_recorded_shaders.used > recorded_shaders::Table::kMost / 8 * 7;
+  RGPU_INFO("[renut] the recorded draws' shader table written anew: {} addresses{}", g_recorded_shaders.used, full ? ", no room for others" : "");
+}
+
+// The table's places, when a recording has asked for them (port 2183's wish). Render thread, at a replay.
+void MakeRecordedShaderPlaces() {
+  g_recorded_shaders.MakePlaces();
+  g_guest_shaders.Each([](u32 va) { NoteRecordedShader(va); });
+}
+
+// banjo-nx (2026-12-29, A/B 4101): the half's records from here on, and none of the other half's answers. Render thread (AbApply).
+void SyncSharedShaderRecords() {
+  if (std::exchange(g_shared_records, banjo::renut_gpu::g_ab_off_plain != 4101) == g_shared_records)
+    return;
+  g_recorded_shaders.Clear();  // banjo-nx (2026-12-30)
+  g_guest_shaders.Each([](u32 va) { NoteRecordedShader(va); });
+  for (u32 kind = 0; kind < 2; ++kind) {
+    std::fill(std::begin(g_shader_memo[kind]), std::end(g_shader_memo[kind]), ShaderMemoSet{});
+    g_last_shader[kind] = {};
+    g_shader_order[kind].Forget();
+  }
+}
+
 ShaderLookSpan g_shader_look;  // port 1640
+recorded_shaders::Table g_recorded_shaders;  // banjo-nx (2026-12-30)
+bool g_recorded_shaders_verify = false;
+uint64_t g_recorded_shaders_verified = 0, g_recorded_shaders_differ = 0, g_recorded_shaders_asked = 0;
+[[gnu::cold, gnu::noinline]] ShaderPair VerifyRecordedShaders(u32 vs_va, u32 ps_va, ShaderPair named) {
+  const ShaderPair found{FindShaderLocked(vs_va, RecordKind::VertexShader), FindShaderLocked(ps_va, RecordKind::PixelShader)};
+  ++g_recorded_shaders_verified;
+  if ((found.vs != named.vs || found.ps != named.ps) && g_recorded_shaders_differ++ < 16)
+    RGPU_ERROR("banjo_renut_shaders_in_ops_verify: shaders {:08X} and {:08X}: the op says {} and {}, the tables {} and {}", vs_va, ps_va,
+               static_cast<const void *>(named.vs), static_cast<const void *>(named.ps), static_cast<const void *>(found.vs),
+               static_cast<const void *>(found.ps));
+  return found;
+}
 
 namespace {
 // Port 1640's check (renut_shader_record_look_check): the same look as ShaderRecordAt's, whatever g_shader_look says; the answer of
@@ -406,8 +529,12 @@ void PrefetchShaderLocked(u32 shader_va, RecordKind kind) {
     return;
   }
   // (port 1554: not the set of a shader that is found without it, a trip for nothing)
-  if (ShaderRecord *soon; ShaderOrderOn() && g_shader_order[kind_index].Soon(shader_va, soon))
+  if (ShaderRecord *soon; ShaderOrderOn() && g_shader_order[kind_index].Soon(shader_va, soon)) {
+    // banjo-nx (2026-12-29, A/B 4102): the draw's first look into the record was its longest wait of all (58 of FastDrawLocked's 998 samples).
+    if (soon && soon != last.record && ShaderRecordAheadOn())
+      AskShaderLines(soon);
     return;
+  }
   __builtin_prefetch(&ShaderMemoSetFor(kind_index, shader_va));
 }
 
@@ -533,8 +660,8 @@ static ShaderRecord *FindShaderInTables(u32 shader_va, RecordKind kind) {
   const bool order_on = ShaderOrderOn();
   if (order_on) [[likely]] {
     ShaderRecord *record;
-    if (order.Next(shader_va, record) || order.Look(shader_va, TextureFrameLocked(), record)) [[likely]] {
-      last = {shader_va, record};
+    if (order.Next(shader_va, record) || order.Look(shader_va, TextureFrameLocked(), ShaderOrderWholeOn(), record)) [[likely]] {
+      last = {shader_va, 0, record};
       return record;
     }
   }
@@ -549,18 +676,36 @@ static ShaderRecord *FindShaderInTables(u32 shader_va, RecordKind kind) {
     hit = kShaderMemoWays - 1;  // the least recent goes
     ShaderRecord *record = FindRecord<ShaderRecord>(shader_va, kind);
     if (!record) {
-      auto it = g_guest_shaders.find(shader_va);
-      record = it != g_guest_shaders.end() && it->second->kind == kind ? it->second.get() : nullptr;
+      record = g_guest_shaders.Find(shader_va, g_shared_records);
+      if (record && record->kind != kind)
+        record = nullptr;
     }
-    found = {shader_va, record};
+    found = {shader_va, 0, record};
   }
   for (u32 i = hit; i > 0; --i)
     ways[i] = ways[i - 1];
   ways[0] = found;
   last = found;
   if (order_on)
-    order.Keep(shader_va, found.record);
+    order.Keep(shader_va, found.record, ways[0].spot);
   return found.record;
+}
+std::string ShaderOrderReport() {
+  std::string out;
+  for (u32 k = 0; k < 2; ++k) {
+    const auto c = std::exchange(g_shader_order[k].counts, {});
+    if (c.used + c.written + c.rested == 0)
+      continue;
+    out += fmt::format("{}{} shaders: {} frames by the list ({:.0f} changes each, {:.1f} not at their place, {:.1f} times taken up again further on), "
+                       "{} frames wrote it, {} left it alone, dropped {} times for a shader that came or went",
+                       out.empty() ? "the frame's shaders in order (renut_shader_order_whole, A/B 4301): " : "; ", k ? "pixel" : "vertex", c.used,
+                       c.used ? double(c.changes) / c.used : 0.0, c.used ? double(c.misses) / c.used : 0.0, c.used ? double(c.taken_up) / c.used : 0.0,
+                       c.written, c.rested, c.forgot);
+  }
+  if (!out.empty() && SharedShaderRecordsOn())
+    out += fmt::format("; {} shader objects in place share {} records (banjo_renut_shared_shader_records, A/B 4101)",
+                       g_guest_shaders.Addresses(), g_guest_shaders.Shaders());
+  return out;
 }
 ShaderRecord *FindShaderElsewhereLocked(u32 shader_va, RecordKind kind) {
   if (!shader_va)
@@ -575,17 +720,9 @@ ShaderRecord *FindShaderElsewhereLocked(u32 shader_va, RecordKind kind) {
 }
 
 void ReleaseGuestShaderLocked(u32 shader_va) {
-  auto it = g_guest_shaders.find(shader_va);
-  if (it == g_guest_shaders.end())
+  if (!g_guest_shaders.Find(shader_va, true))
     return;
-  if (ShaderRecord *record = it->second.get()) {  // banjo-nx (2026-10-23, batch 6): its host shader kept
-    // Port 1603 (2026-12-27; a fault): as DestroyShaderRecord. The next record may lie at this address, and the fast draw would
-    // take that shader for the one of the draw before.
-    InvalidateFastDrawForRecordLocked(record);
-    std::lock_guard shader_lock(record->host_mutex);
-    ReleaseHostShader(record);  // banjo-nx (2026-10-28)
-  }
-  g_guest_shaders.erase(it);
+  g_guest_shaders.Remove(shader_va);  // (GuestShaderRules::Leaves: what a record that goes takes with it)
   ForgetShader(shader_va);
 }
 
@@ -727,6 +864,37 @@ const VertexDeclarationRecord *OwnDeclaration(u32 number, u32 declaration_va) {
   return GuestDeclaration(declaration_va);
 }
 
+// banjo-nx (2026-12-29, renut_shared_declarations): resources.h.
+SharedDeclarations g_shared_declarations;
+[[gnu::cold, gnu::noinline]] static uint8_t SharedDeclarationNumber(const VertexDeclarationRecord &declaration, const u32 (&strides)[d3d::kMaxStreams]) {
+  struct Kept {
+    VertexDeclarationRecord declaration;
+    u32 strides[d3d::kMaxStreams];
+  };
+  SharedDeclarations &g = g_shared_declarations;
+  static uint64_t hashes[std::size(g.of)];  // (together: a game that binds a shader anew at every draw comes here as often)
+  ++g.records;
+  for (u32 i = 1; i < g.count; ++i) {
+    if (hashes[i] != declaration.layout_hash)
+      continue;
+    const VertexDeclarationRecord &d = *g.of[i].declaration;
+    if (d.layout_hash == declaration.layout_hash && d.elements.size() == declaration.elements.size() &&
+        std::memcmp(g.of[i].strides, strides, sizeof(strides)) == 0 &&
+        std::memcmp(d.elements.data(), declaration.elements.data(), d.elements.size() * sizeof(GuestVertexElement)) == 0)
+      return uint8_t(i);
+  }
+  if (g.count == std::size(g.of)) {
+    ++g.left_out;
+    return 0;
+  }
+  auto *const kept = new Kept{declaration, {}};
+  kept->declaration.look_mark = 0;  // (no record of the game's)
+  std::memcpy(kept->strides, strides, sizeof(strides));
+  g.of[g.count] = {&kept->declaration, kept->strides};
+  hashes[g.count] = declaration.layout_hash;
+  return uint8_t(g.count++);
+}
+
 const VertexDeclarationRecord *ShaderFetchDeclarationLocked(ShaderRecord &vs) {
   if (vs.fetch_declaration_built)
     return vs.fetch_declaration.get();
@@ -760,6 +928,8 @@ const VertexDeclarationRecord *ShaderFetchDeclarationLocked(ShaderRecord &vs) {
     return nullptr;
   BuildDeclarationLayout(*declaration);
   vs.fetch_declaration = std::move(declaration);
+  if (!vs.bound_declaration)  // (a bound one goes first)
+    vs.shared_declaration = SharedDeclarationNumber(*vs.fetch_declaration, vs.fetch_strides);
   return vs.fetch_declaration.get();
 }
 
@@ -1087,6 +1257,15 @@ void ApplyBindingLocked(u32 id) {
   auto *shader = FindShaderLocked(b->shader_va, RecordKind::VertexShader);
   if (!shader || shader->applied_binding == id)
     return;
+  // banjo-nx (2026-12-29): the bind is this object's alone, so its record is too from here on.
+  if (shader == g_guest_shaders.Find(b->shader_va, g_shared_records)) {
+    bool other;
+    shader = g_guest_shaders.Own(b->shader_va, &other);
+    if (other) {
+      ForgetShader(b->shader_va);
+      NoteRecordedShader(b->shader_va);  // banjo-nx (2026-12-30)
+    }
+  }
   // banjo-nx (2026-10-27, render thread night): the fast path and its stream memo may hold the declaration this replaces
   // and read these strides: dropped (a bind after the first draws; N&B binds at creation).
   InvalidateFastDrawForRecordLocked(shader);
@@ -1096,6 +1275,7 @@ void ApplyBindingLocked(u32 id) {
     if (stream < d3d::kMaxStreams)
       shader->bound_strides[stream] = b->strides[stream];
   }
+  shader->shared_declaration = SharedDeclarationNumber(*shader->bound_declaration, shader->bound_strides);  // (renut_shared_declarations)
   shader->applied_binding = id;
 }
 
@@ -1168,6 +1348,26 @@ bool ContainerIsExportOnly(const uint8_t *container) {
   return ((u32(*reinterpret_cast<const be_u32 *>(container + word_offset)) >> 24) & 7) == 7;
 }
 
+// Port 2166 (renut_view_cull): what a vertex shader's microcode does to its position, or null when that is more than products with constants
+// (position_program.h says why). One for each shader, by its container's hash, and never freed: a draw keeps the pointer across records.
+const position_program::Program *ViewProgramOf(uint64_t hash, const uint8_t *container) {
+  static std::mutex mutex;
+  static std::unordered_map<uint64_t, std::unique_ptr<const position_program::Program>> programs;
+  {
+    std::lock_guard lock(mutex);
+    if (const auto it = programs.find(hash); it != programs.end())
+      return it->second.get();
+  }
+  const auto *header = reinterpret_cast<const d3d::ShaderContainer *>(container);
+  auto program = std::make_unique<position_program::Program>(
+      position_program::Make(container, size_t(u32(header->virtualSize)) + u32(header->physicalSize)));
+  const bool plain = std::none_of(program->ops.begin(), program->ops.end(), [](const position_program::Op &o) { return o.condition != 0; });
+  if (!*program || !plain)  // (none of six games' has an instruction of it under a bool constant: not read at a draw)
+    program.reset();
+  std::lock_guard lock(mutex);
+  return programs.try_emplace(hash, std::move(program)).first->second.get();
+}
+
 u32 CreateShaderRecord(const be_u32 *function, bool pixel) {
   if (!function)
     return 0;
@@ -1204,6 +1404,8 @@ u32 CreateShaderRecord(const be_u32 *function, bool pixel) {
   shader->fetch_filters = ScanFetchFilters(container);  // port 145 (tw2de_nx's, 2026-10-31)
   if (!pixel && CoverProofWanted())  // port 1175
     shader->position = ScanPositionProgram(container);
+  if (!pixel && ViewCullWanted())  // port 2166
+    shader->view_program = ViewProgramOf(shader->hash, container);
   if (CopyScanWanted())  // port 1181 (1533)
     ScanRestoreShader(container, pixel, shader->texcoord0, shader->copies_fetch);
   if (pixel && (UnseenPassesWanted() || UnreadTexturesWanted())) {  // ports 1538 and 1549
@@ -1258,6 +1460,8 @@ void RegisterGuestShader(u32 shader_va, u32 physical_va, bool pixel) {
   const FetchFilterOverrides fetch_filters = ScanFetchFilters(container.data());  // port 145 (tw2de_nx's)
   std::shared_ptr<const PositionProgram> position =  // port 1175
       !pixel && CoverProofWanted() ? ScanPositionProgram(container.data()) : nullptr;
+  const position_program::Program *const view_program =  // port 2166
+      !pixel && ViewCullWanted() ? ViewProgramOf(hash, container.data()) : nullptr;
   std::shared_ptr<const PositionProgram> texcoord0;  // port 1181
   int8_t copies_fetch = -1;
   if (CopyScanWanted())
@@ -1266,21 +1470,17 @@ void RegisterGuestShader(u32 shader_va, u32 physical_va, bool pixel) {
       pixel && (UnseenPassesWanted() || UnreadTexturesWanted()) ? ScanUnseenShader(container.data()) : nullptr;
   NoteUnseenShader(unseen.get());
   std::shared_ptr<const StraightShader> straight = StraightShaderWanted(container.data());  // ports 1547 and 1978
+  static const bool ab = banjo::renut_gpu::AbListed(4101);  // banjo-nx (2026-12-29): then each has a record of its own as well
   render_thread::Queue([shader_va, pixel, hash, kind, fetch_3d_mask = Fetch3DMask(container.data()), export_only,
-                        fetch_filters, position, texcoord0, copies_fetch, unseen, straight] {
-    auto &shader = g_guest_shaders[shader_va];
-    if (shader && shader->hash == hash && shader->kind == kind)
+                        fetch_filters, position, view_program, texcoord0, copies_fetch, unseen, straight] {
+    if (const ShaderRecord *const now = g_guest_shaders.Find(shader_va, true); now && now->hash == hash && now->kind == kind)
       return;
     // A different shader in the same memory: pipelines keep their own compiled
     // copy of the old one, so its module can go now. Draws before it may also
     // have found none there (FindShaderLocked).
     ForgetShader(shader_va);
-    if (shader) {  // banjo-nx (2026-10-23, batch 6): the old one's host shader kept
-      InvalidateFastDrawForRecordLocked(shader.get());  // port 1603: as in ReleaseGuestShaderLocked
-      std::lock_guard shader_lock(shader->host_mutex);
-      ReleaseHostShader(shader.get());  // banjo-nx (2026-10-28)
-    }
-    shader = std::make_unique<ShaderRecord>();
+    g_guest_shaders.Remove(shader_va);  // (GuestShaderRules::Leaves)
+    auto shader = std::make_unique<ShaderRecord>();
     shader->kind = kind;
     shader->self_va = shader_va;
     shader->hash = hash;
@@ -1289,12 +1489,15 @@ void RegisterGuestShader(u32 shader_va, u32 physical_va, bool pixel) {
     shader->export_only = export_only;  // vivapinata-nx (2026-11-03)
     shader->fetch_filters = fetch_filters;  // port 145
     shader->position = position;            // port 1175
+    shader->view_program = view_program;    // port 2166
     shader->texcoord0 = texcoord0;          // port 1181
     shader->copies_fetch = copies_fetch;
     shader->unseen = unseen;  // port 1538
     shader->unread_ask = unseen && unseen->kind == PixelProgram::Kind::kMix;  // port 1549
     shader->straight = straight;  // port 1547
     PipelineShaderLoaded(shader->entry);
+    g_guest_shaders.Put(shader_va, std::move(shader), SharedShaderRecordsOn(), ab);
+    NoteRecordedShader(shader_va);  // banjo-nx (2026-12-30)
   });
   NoteInPlaceShader(shader_va, kind, sort_entry);  // blur-nx (2026-11-13, #13's fix): after the item above is queued
 }

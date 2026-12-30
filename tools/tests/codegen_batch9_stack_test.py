@@ -876,6 +876,25 @@ class TestStack(unittest.TestCase):
             p = subprocess.run([tmp + '/t.exe'], capture_output=True, text=True)
             self.assertEqual(p.returncode == 0, fault is None, '%s %s' % (name, p.stdout[-2000:]))
 
+    def test_5547_behind_parameters_left_out(self):
+        """a member with 5511b's parameter, left out at the call: 5547's own goes behind it, not on its place (Project Gotham Racing 4's cars stood on their tails for it)"""
+        import hidden_args_test
+        sign = 'PPCRegister& l_r9) {'
+        for name, first, there, want in (('left out', ', uint64_t* rex_fo_l_r3_16_8) {', '', ', nullptr, &rex_gw_l_r1_80_8);'), ('two of them', ', uint64_t* rex_fo_l_r3_16_8, uint64_t* rex_fo_l_r3_24_8) {', '', ', nullptr, nullptr, &rex_gw_l_r1_80_8);'),
+                                         ('one of two there', ', uint64_t* rex_fo_l_r3_16_8, uint64_t* rex_fo_l_r3_24_8) {', ', &rex_fw_l_r1_96_8', ', &rex_fw_l_r1_96_8, nullptr, &rex_gw_l_r1_80_8);'),
+                                         ('there', ', uint64_t* rex_fo_l_r3_16_8) {', ', &rex_fw_l_r1_96_8', ', &rex_fw_l_r1_96_8, &rex_gw_l_r1_80_8);'), ('none', ') {', '', ', &rex_gw_l_r1_80_8);')):
+            a = '82000000'; h = HEAD % (a, a); k = h.index('template <class S>')
+            t = self.tree([])
+            with open(t.root + '/app/generated/hot/n_%s.h' % a, 'w', newline='') as f:
+                f.write(h[:k] + (MEMBER % STORE64).replace(sign, sign[:-3] + first) + h[k:] + CALLER().replace('l_r3, l_r4, l_r9);', 'l_r3, l_r4, l_r9%s);' % there) + TAIL)
+            t = step.Tree(t.root)
+            _, _, error, _ = step._run_rule(t, {}, 'i5547', 'cc')
+            new, = [t.read(p).decode() for p in t.every() if '/hot/n_' in p.replace(chr(92), '/')]
+            with self.subTest(name):
+                self.assertEqual(error, '')
+                self.assertIn('f_sub_82009000(ctx, base, s, l_r3, l_r4, l_r9' + want, new)
+                self.assertEqual(hidden_args_test.wrong(new), (1, []))
+
     def test_a_load_inside_another_bracket(self):
         """a plain address without a displacement: the end of REX_VALUE_LOAD( stays (Table Tennis and Banjo had lines with a bracket too few, which no compiler takes)"""
         front = '\tREX_FUNC_PROLOGUE();\n\tl_r9.u64 = REX_ONE_SUM(l_r1.s64 + 84);\n' + frame('U32', 84, 'r11.u32', 1)

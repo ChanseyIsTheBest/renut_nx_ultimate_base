@@ -51,6 +51,10 @@ public:
   static constexpr uint64_t kChunkSize = 16ull << 20;
   // kameo-nx (2026-11-04, banjo_renut_split_frame_mb): the chunk this frame is writing, so how far it has got.
   size_t CurrentChunk() const { return current_; }
+  // Port 2127 (pgr3-nx, 2026-12-29; renut_split_ring_gate): how many rings stand past their first chunk now (NextChunk counts a ring in
+  // when it leaves chunk 0, Reset and Init count it out). 0: every ring's CurrentChunk() is 0, so no frame is long enough to be split, and
+  // render/draw.cpp asks no ring at a draw (State(), its frame and the ring's line, three loads one behind the other).
+  static uint32_t PastFirst() { return s_past_first_; }
   // Resets (frames of this slot) after which chunks beyond what those frames
   // used are released.
   static constexpr uint32_t kTrimResets = 300;
@@ -133,6 +137,7 @@ private:
   size_t window_chunks_ = 1;
   uint32_t window_resets_ = 0;
   static inline uint64_t s_resets_ = 1;
+  static inline uint32_t s_past_first_ = 0;  // port 2127: PastFirst()
   std::function<void()> reclaim_fn_;  // port 506
   uint32_t fail_inject_ = 0;  // port 506's test
   uint64_t chunks_tried_ = 0;

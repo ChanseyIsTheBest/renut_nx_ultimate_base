@@ -10,6 +10,8 @@ stands behind AsksForRecords, whose bit only the direct mode sets.
 Port 1804 (renut_direct_ask_next): a texture's ask names as well the record of the texture two before it, by its entry; a mesh object found
 asks for the object that came behind it the last time, and for no other; both in the direct mode alone, and never beside the key whose
 links of MeshObject::next are another kind of number (renut_mesh_next_prefetch).
+Port 2129 (renut_mesh_parts_hint): the link says whether that object's last proof read its parts' ranges, and only then their line is asked for too.
+With renut_mesh_any_part a draw of the same object as the draw before asks for nothing and leaves the links as they are.
 
     python tools/tests/ask_ahead_test.py        (needs a host C++ compiler; skipped without)
 """
@@ -63,13 +65,16 @@ namespace renut::gpu {
 namespace d3d {
 struct IndexBuffer { u32 words[8]; };
 constexpr u32 kDeviceOffsetVertexShader = 0x3180, kDeviceOffsetVertexDeclaration = 0x3190, kDeviceOffsetStreamSources = 0x30A0,
-              kDeviceOffsetStreamStrides = 0x30F0, kFirstVertexFetchIndex = 64 + 14;
+              kDeviceOffsetStreamStrides = 0x30F0, kFirstVertexFetchIndex = 64 + 14, kDeviceOffsetIndexBuffer = 0x3090;
 constexpr u32 StreamFetchIndex(u32 stream) { return 17 - stream; }
 }
 enum class RecordKind : u32 { VertexShader, PixelShader, VertexDeclaration };
 struct HostVertexLayout { u32 used_mask = 0; u32 zero_slot = 0; char streams[512]; };
 struct VertexDeclarationRecord { char head[820]; u32 kind; u64 pad; uint64_t layout_hash, look_mark; char order[48]; HostVertexLayout layout; };
-struct ShaderRecord { char head[40]; uint64_t look_mark; std::shared_ptr<VertexDeclarationRecord> bound_declaration; char rest[700]; };
+struct ShaderRecord { char head[40]; uint64_t look_mark; std::shared_ptr<VertexDeclarationRecord> bound_declaration; bool fetch_declaration_built;
+                      u8 shared_declaration; char rest[698]; };
+struct { struct { const VertexDeclarationRecord *declaration; } of[2]; } g_shared_declarations;  // (shared_declarations_test.py)
+inline bool SharedDeclarationsOn() { return true; }
 constexpr size_t kDeclarationDrawLines = offsetof(VertexDeclarationRecord, layout_hash) & ~size_t(63);
 ShaderLookSpan g_shader_look;
 template <class R> R *LookAtRecord(u32 va, RecordKind kind) {
@@ -92,9 +97,11 @@ struct GuestDevice {
   u32 VertexFetchWord(u32 index, u32 word) const { return U32(0x400 + 0x80 + index * 8 + word * 4); }
 };
 constexpr u32 kMeshStreams = 3;
-constexpr uint64_t kMsQuick = 1u << 17;
+constexpr uint64_t kMsQuick = 1u << 17, kMsAnyPart = 1ull << 31;
 constexpr u32 kTriangleFan = 5, kQuadList = 13;
-struct alignas(64) MeshObject { char b[184]; u32 next = 0; char c[132]; };
+constexpr u32 kMeshAnyPart = 0x800u;
+struct alignas(64) MeshObject { char b[60]; u32 flags = 0; char d[120]; u32 next = 0; char c[132]; };
+struct { u32 mesh_same = 0; } g_seldom;
 static_assert(sizeof(MeshObject) == 320);
 MeshObject *g_mesh_objects;
 // tabletennis-nx (2026-12-29; tt_range_objects): the draws that take the ranges ('g_gated' stands for the rewritten buffers' gate).
@@ -155,7 +162,8 @@ int main() {
   auto *decl = new (block + 0x3000) VertexDeclarationRecord{};
   auto *bound = new (block + 0x4000) VertexDeclarationRecord{};
   vs->look_mark = ShaderLookMark(vs_va, 0), decl->look_mark = ShaderLookMark(decl_va, 2), bound->look_mark = ShaderLookMark(bound_va, 2);
-  vs->bound_declaration = std::shared_ptr<VertexDeclarationRecord>(bound, [](void *) {});
+  const auto bound_own = std::shared_ptr<VertexDeclarationRecord>(bound, [](void *) {});
+  g_shared_declarations.of[1].declaration = bound;
   std::vector<u8> device(0x4000);
   int asked = 0, too_many = 0, ranges = 0;
   g_range_draw.table = new RangeObject[1u << kRangeEntryBits];
@@ -164,6 +172,8 @@ int main() {
     device[d3d::kDeviceOffsetStreamStrides + rnd() % 16] = u8(rnd());
     Put(device.data(), d3d::kDeviceOffsetStreamSources + (rnd() % 16) * 4, rnd());
     const int which = rnd() % 8;
+    vs->shared_declaration = u8(i & 1);  // (its bound one by the number, or its own)
+    vs->bound_declaration = i & 1 ? nullptr : bound_own;
     Put(device.data(), d3d::kDeviceOffsetVertexShader, which == 0 ? ps_va : which == 1 ? 0 : vs_va);
     const bool own = rnd() & 1;
     Put(device.data(), d3d::kDeviceOffsetVertexDeclaration, which == 2 ? rnd() : own ? decl_va : 0);
@@ -174,8 +184,9 @@ int main() {
     c.start_vertex = c.indexed ? 0 : rnd() & 0xFFFF, c.tessellation = rnd() % 16 == 0;
     if (rnd() % 16 == 0) c.up_vertices = device.data();
     const bool quick = rnd() % 16 != 0;
-    const bool range_objects = rnd() & 1;
-    banjo::renut_gpu::g_draw_switches.w[0] = (quick ? kMsQuick | 1 : 1) | (range_objects ? kMsRangeObjects : 0);
+    const bool range_objects = rnd() & 1, any_part = rnd() & 1;  // (renut_mesh_any_part: the index buffer's address in the part's place)
+    Put(device.data(), d3d::kDeviceOffsetIndexBuffer, rnd());
+    banjo::renut_gpu::g_draw_switches.w[0] = (quick ? kMsQuick | 1 : 1) | (range_objects ? kMsRangeObjects : 0) | (any_part ? kMsAnyPart : 0);
     g_live = rnd() & 1, g_gated = rnd() & 1;
     g_asked.clear();
     AskMeshObject(device.data(), c);
@@ -183,7 +194,7 @@ int main() {
     const bool looks = quick && which > 2 && !c.tessellation && !c.up_vertices && c.primitive != kTriangleFan && c.primitive != kQuadList;
     if (!looks) { if (which > 2) Check(g_asked.empty(), "a draw without a mesh object asks for none"); continue; }
     u32 words[kMeshStreams][4], h = 0;
-    const u32 n = MeshKeyStreams(GuestDevice(device.data()), c, *vs, d->layout, c.indexed ? u32(c.base_vertex) : c.start_vertex, words, h);
+    const u32 n = MeshKeyStreams(GuestDevice(device.data()), c, *vs, d->layout, c.indexed ? u32(c.base_vertex) : c.start_vertex, words, h, any_part);
     if (n > kMeshStreams) { ++too_many; Check(std::popcount(d->layout.used_mask) > int(kMeshStreams) && g_asked.empty(), "too many streams"); continue; }
     Check(n == u32(std::popcount(d->layout.used_mask)), "every stream of the declaration");
     u32 k = 0;
@@ -195,7 +206,8 @@ int main() {
         ++k;
       }
     if (range_objects && g_live && g_gated) {
-      const char *r = reinterpret_cast<const char *>(g_range_draw.table + draw_hash::Slot(h, kRangeEntryBits));
+      const u32 part = any_part ? MeshPartStep(h, c, c.indexed ? u32(c.base_vertex) : c.start_vertex) : h;
+      const char *r = reinterpret_cast<const char *>(g_range_draw.table + draw_hash::Slot(part, kRangeEntryBits));
       Check(Only({r, r + 64, r + 128, r + 192}), "a draw from ranges: its range object, the lines of a hit, and no mesh object");
       ++ranges;
       continue;
@@ -237,25 +249,41 @@ int main() {
     ask_ahead::Asks &a = ask_ahead::g_asks;
     a.last_mesh = 0;
     std::vector<int> behind(16384, -1), frame;
+    std::vector<bool> parts(16384);  // (the link of each object: whether the one behind it proved itself by its parts' ranges)
+    int parts_asked = 0, bare = 0;
     for (int i = 0; i < 600; ++i) frame.push_back(i % 7 == 6 ? frame.back() : int(rnd() % 16384));
-    int last = 0, asks = 0, right = 0;
+    int last = 0, asks = 0, right = 0, same = 0;
     for (int n = 0; n < 60000; ++n) {
       int &place = frame[n % 600];
       if (rnd() % 50 == 0) place = int(rnd() % 400);
       const int m = place, next = behind[m];
-      right += behind[last] == m || (m == 0 && behind[last] == -1);
       g_asked.clear();
-      AskNextMesh(g_mesh_objects[m]);
+      const bool hint = n % 20000 < 16000;                                   // (now and then the off half of an A/B)
+      const u32 proof = rnd() % 3 ? 2u | u32(m % 5 == 0) : 0u;               // (a hit of an interval proved already says nothing)
+      const bool any_part = rnd() & 1;                                       // renut_mesh_any_part
+      g_mesh_objects[m].flags = any_part ? kMeshAnyPart : 0u;
+      if (m == last && any_part) {
+        const u32 link = g_mesh_objects[m].next, before = g_seldom.mesh_same;
+        AskNextMesh(g_mesh_objects[m], hint, proof);
+        Check(g_asked.empty() && g_mesh_objects[m].next == link && g_seldom.mesh_same == before + 1, "another part of the object of the draw before");
+        ++same;
+        continue;
+      }
+      const bool with_parts = next > 0 && hint && parts[m];
+      AskNextMesh(g_mesh_objects[m], hint, proof);
+      right += behind[last] == m || (m == 0 && behind[last] == -1);
+      parts[last] = hint && (proof ? proof & 1u : parts[last] && (behind[last] == m || (m == 0 && behind[last] == -1)));
       if (next <= 0 || next == m) {
         Check(g_asked.empty(), "no object behind this one: nothing asked for");
       } else {
         const char *e = reinterpret_cast<const char *>(g_mesh_objects + next);
-        Check(Only({e, e + 64, e + 128, e + 256}), "the object that came behind this one the last time, the lines of a hit");
-        ++asks;
+        Check(with_parts ? Only({e, e + 64, e + 128, e + 192, e + 256}) : Only({e, e + 64, e + 128, e + 256}), "the object that came behind this one the last time, the lines of a hit");
+        ++asks, ++(with_parts ? parts_asked : bare);
       }
       behind[last] = m, last = m;
     }
-    Check(asks > 40000 && a.next_meshes == u32(asks) && a.next_right == u32(right), "objects counted");
+    Check(parts_asked > 3000 && bare > 20000, "enough with their parts' line and without");
+    Check(asks > 40000 && same > 500 && a.next_meshes == u32(asks) && a.next_right == u32(right), "objects counted");
     std::printf("%d records, %d mesh objects by the one before, %d the same as the last time\n", int(a.records), asks, right);
   }
   std::printf("%d textures, %d mesh objects asked for, %d with too many streams: %s\n", int(textures), asked, too_many, g_bad ? "FAILED" : "all right");
@@ -286,7 +314,7 @@ def sources():
     if not re.search(r'ask_next = REXCVAR_GET\(renut_direct_ask_next\) && render_thread::DirectOn\(\);', d) or \
             'bit(kMsAskNext, ask_next && ab != 1221 && !REXCVAR_GET(renut_mesh_next_prefetch));' not in d or \
             'g_asks.record_line = ask_next && ab != 1222 ? ask_ahead::kRecordLine : 0;' not in d or d.count('kMsAskNext') != 3 or \
-            len(re.findall(r'if \(ms & kMsAskNext\)[^\n]*\n\s*AskNextMesh\(\*e\);', whole)) != 1:
+            len(re.findall(r'if \(ms & kMsAskNext\)[^\n]*\n\s*AskNextMesh\(\*e, \(ms & kMsPartsHint\) != 0, proof\);', whole)) != 1:
         bad.append('port 1804 is not the direct mode\'s alone')
     if 'MeshKeyStreams(' not in whole or 'MeshObject *e = g_mesh_objects + draw_hash::Slot(h, 14);' not in whole:
         bad.append('WholeGeometryLocked no longer makes its key by MeshKeyStreams')
@@ -308,7 +336,7 @@ def main():
     d = read('render/draw.cpp')
     ask = block(d, 'void AskMeshObject(')
     way0 = block(d, '[[gnu::always_inline]] inline TextureSlotMemo *TextureMemoWay0(')
-    key = block(d, '[[gnu::always_inline]] inline u32 MeshKeyStreams(')
+    key = block(d, '[[gnu::always_inline]] inline u32 MeshPartStep(') + block(d, '[[gnu::always_inline]] inline u32 MeshHashBegin(') + block(d, '[[gnu::always_inline]] inline u32 MeshKeyStreams(')
     main_text = MAIN.replace('std::aligned_alloc_or(64, kBytes)', '::operator new(kBytes, std::align_val_t(64))').replace('@SLOT@', 'draw_hash::Slot(h, 14)')
     with tempfile.TemporaryDirectory() as t:
         h = read('render/ask_ahead.h').replace('#include "renut_engine/gpu/guest/resources.h"', '').replace('#include "renut_engine/gpu/render/draw_hash.h"', '')

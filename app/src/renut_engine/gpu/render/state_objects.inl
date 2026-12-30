@@ -82,7 +82,15 @@ constexpr u32 kStateObjectAsked = 384;  // the lines a draw asks for ahead: all 
   ask(o->ps, offsetof(ShaderRecord, draw_summary));
 }
 
-constexpr u32 kStateSetBits = 7;  // 512 objects, 224 KB: a level's frame has ~130 such draws, of fewer states
+// pgr4-nx, host round 2, slice 4, 2026-12-30 (renut_state_more_places, A/B 4910): there were 512, for a level's frame of ~130 such draws. PGR4's race has
+// ~590 of them, of some 250 states: where five names meet in a set of four places they drive each other out in turn, at every frame. Console, driving:
+// ~4,000 objects in 10 s (14 a frame, 30 in the worst 10 s) made anew for names that had had one, each behind a draw the whole fast way. The rule
+// alone (tools/tests/state_places_test.py): 250 states a frame drive out some 25 of each other in 512 places, next to none in these 2,048 (896 KB).
+constexpr u32 kStateSetBits = 9, kStateSetBitsFew = 7;
+REXCVAR_DEFINE_BOOL(renut_state_more_places, true, "Renut",
+                    "Renut's renderer: 2,048 places for the states' objects (renut_state_objects) in place of 512, so that a frame of many states does not "
+                    "make objects anew that others drove out. The same draws, by the same objects. In-run A/B 4910. false: 512, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 using StatePlaces = state_object::Places<kStateSetBits>;
 struct StateObjectTable {
   StatePlaces places;
@@ -105,11 +113,13 @@ struct StateObjects {
   // What the kept objects were made with besides g_packet_epoch: another of these, and every name is another (StateName::world).
   uint64_t fw = 0, ft = 0;
   int ab = 0;
+  u32 set_bits = kStateSetBitsFew;     // how many of the table's sets are used (StateTableChoose)
   StateObjectTable *table = nullptr;
+  StateObjectTable *other = nullptr;   // the other half's of A/B 4910
   state_object::StateName want;  // the name StateHead::want is the mark of
   // The 10 s line's (with StateHead::pays' own).
   state_object::Pays::Counts counts;
-  u32 made = 0, made_kinds = 0, refused[kSrCount] = {}, special[kSpCount] = {}, unmade[kUmCount] = {};
+  u32 made = 0, made_kinds = 0, made_over = 0, refused[kSrCount] = {}, special[kSpCount] = {}, unmade[kUmCount] = {};
   StateSpecial said = kSpNone;                    // what StateAskLocked said last
   bool behind_pass = false;                       // port 1892: something else than a draw stands between the kept draw and the one that asks
   u32 passes[kSpCount] = {}, passed = 0;          // ... what did, and the draws drawn from an object in spite of it
@@ -196,7 +206,20 @@ TargetsNames g_targets_names;
   return f.targets_name = k.number[set][way] = ++k.count;
 }
 
-[[gnu::cold, gnu::noinline]] void StateObjectsMake() { g_state_objects.table = new StateObjectTable; }
+[[gnu::cold, gnu::noinline]] bool StateObjectsMake() { return (g_state_objects.table = new (std::nothrow) StateObjectTable) != nullptr; }
+// renut_state_more_places, once a frame: how many places there are, and with them which table. Each half of A/B 4910 keeps its own objects; the ones that
+// lie idle are named by the world they were made in, as every object is. No object of one table leads to one of the other.
+void StateTableChoose() {
+  static const bool more = REXCVAR_GET(renut_state_more_places);
+  StateObjects &k = g_state_objects;
+  const u32 bits = more && banjo::renut_gpu::g_ab_off_plain != 4910 ? kStateSetBits : kStateSetBitsFew;
+  if (k.set_bits == bits) [[likely]]
+    return;
+  k.set_bits = bits;
+  std::swap(k.table, k.other);
+  g_state_head.current = g_state_head.before = g_state_head.want_at = nullptr;
+  g_state_head.want = 0;
+}
 // What stands between the kept answers and a draw and is told by no field: asked once behind a draw of FastDrawLocked's. Whatever turns one
 // of them on later ends the kept state (SteadyOffLocked) or is another draw of FastDrawLocked's or DrawStateLocked's own; a switch that
 // moves clears the switches' table, which every draw asks. (SteadyMakeLocked asks the same of the state it makes; here the state before is
@@ -370,6 +393,7 @@ TargetsNames g_targets_names;
   const u32 mask = f.draw_texture_mask;
   const bool behind_pass = g_state_objects.behind_pass;  // port 1892
   if (!mask) {
+    f.named_slots = f.textures_valid ? f.named_slots : 0u;  // banjo-nx (2026-12-30, renut_named_textures)
     f.textures_valid = true;
     f.texture_mask = 0;
     KeepTextureBytes(f, 0);
@@ -672,10 +696,10 @@ bool SteadyRebindsOn() {
 [[gnu::noinline]] int StateRefuseFirst(const DrawCall &call, uint64_t ft, uint64_t fw, uint64_t ew) {
   StateObjects &k = g_state_objects;
   const uint64_t tail = ::banjo::renut_gpu::g_draw_switches.w[::banjo::renut_gpu::kDwFastDrawTail];
-  if (tail != ft || !fw || (ew & (kEwMade | kEwBeforeSteady)) != kEwMade) {
+  if (tail != ft || !fw || (ew & (kEwMade | kEwBeforeObject)) != kEwMade) {
     if (!k.refused[kSrSwitches]) {
       k.first_tail = tail ^ ft;
-      k.first_entry = (ew & (kEwMade | kEwBeforeSteady)) ^ kEwMade;
+      k.first_entry = (ew & (kEwMade | kEwBeforeObject)) ^ kEwMade;
     }
     return StateRefuse(kSrSwitches);
   }
@@ -689,8 +713,10 @@ bool SteadyRebindsOn() {
 [[gnu::noinline]] bool StateEntryStandsLocked(StateObject &o) {
   FastPipeline &e = *o.entry;
   if (e.pipeline != o.pipeline || e.rs_epoch != o.rs_epoch || e.misc != o.misc || e.vs != o.keep->vs_entry || e.ps != o.keep->ps_entry ||
-      e.layout_hash != o.declaration->layout_hash || e.provisional || e.generation != g_fast_pipeline_generation || e.spec_keep != o.keep ||
-      e.spec_gen != o.answers)
+      e.layout_hash != o.declaration->layout_hash || e.provisional || e.generation != g_fast_pipeline_generation)
+    return false;
+  // (banjo_renut_answers_by_content: made for the answers of another keep, the same ones)
+  if ((e.spec_keep != o.keep || e.spec_gen != o.answers) && !(AnswersNo(o.answers) && AnswersNo(e.spec_gen) == AnswersNo(o.answers)))
     return false;
   e.stamp = ++g_fast_pipeline_stamp;  // (used, for the choice of the way to make another in)
   o.pipelines_made = g_state_head.pipelines_made;
@@ -711,7 +737,7 @@ bool SteadyRebindsOn() {
   h.current = nullptr;
   h.want = 0;
   k.behind_pass = false;
-  if (g_draw_switches.w[::banjo::renut_gpu::kDwFastDrawTail] != ft || !fw || (ew & (kEwMade | kEwBeforeSteady)) != kEwMade ||
+  if (g_draw_switches.w[::banjo::renut_gpu::kDwFastDrawTail] != ft || !fw || (ew & (kEwMade | kEwBeforeObject)) != kEwMade ||
       (u32(call.tessellation) | call.own_declaration) != 0 || (call.up_vertices && !Ft(ft, kFtSteadyUp)) ||
       (!h.pays.Ask() && !h.pays.Round(k.counts))) [[unlikely]]
     return StateRefuseFirst(call, ft, fw, ew);
@@ -765,18 +791,19 @@ bool SteadyRebindsOn() {
   if (o && state_object::SameName(o->name, n)) [[likely]] {
     ++h.pays.by_next;
   } else {
-    if (!k.table) [[unlikely]]
-      StateObjectsMake();
+    if (!k.table && !StateObjectsMake()) [[unlikely]]  // (without memory: the fast draw)
+      return StateRefuse(kSrUnknown);
     const u32 mark = state_object::MarkOf(n);
     o = nullptr;
-    for (u32 at = k.table->places.Find(mark); at != StatePlaces::kNone;
-         at = k.table->places.Find(mark, at % StatePlaces::kWays + 1))
+    const u32 set_bits = k.set_bits;
+    for (u32 at = k.table->places.Find(mark, 0, set_bits); at != StatePlaces::kNone;
+         at = k.table->places.Find(mark, at % StatePlaces::kWays + 1, set_bits))
       if (state_object::SameName(k.table->objects[at].name, n)) {
         o = &k.table->objects[at];
         break;
       }
     if (!o) {
-      if (k.table->places.Again(mark)) {
+      if (k.table->places.Again(mark, set_bits)) {
         h.want = mark;
         h.want_at = nullptr;
         k.want = n;
@@ -906,7 +933,8 @@ bool SteadyRebindsOn() {
     return StateUnmadeFor(kUmViewport);  // (port 1893: a host packet's, or behind a draw of the full way with the switch off)
   if (!h.want_at) {
     const u32 keep_at = before ? u32(before - k.table->objects) : StatePlaces::kNone;
-    h.want_at = &k.table->objects[k.table->places.Take(mark, keep_at)];
+    h.want_at = &k.table->objects[k.table->places.Take(mark, keep_at, k.set_bits)];
+    k.made_over += h.want_at->keep && h.want_at->name.world == h.world;  // (another state's, that may still be drawn)
     h.want_at->next = nullptr;
   }
   e.spec_keep = keep;  // (FastDrawLocked found the key to agree with these answers: FastState::key_spec_keep)
@@ -964,8 +992,10 @@ std::string StateObjectsReport() {
   if (!k.counts.found && !refused)
     return {};
   std::string out = fmt::format(" by their state's object (renut_state_objects): {} ({} of them the one expected, {} with textures filled), "
-                                "{} objects made ({} with a clip plane or a volume texture); not:", k.counts.found, k.counts.by_next,
-                                std::exchange(g_restated_fills, 0u), k.made, std::exchange(k.made_kinds, 0u));
+                                "{} objects made ({} with a clip plane or a volume texture; {} in the place of another state's, of {} places: "
+                                "renut_state_more_places, A/B 4910); not:", k.counts.found, k.counts.by_next,
+                                std::exchange(g_restated_fills, 0u), k.made, std::exchange(k.made_kinds, 0u), std::exchange(k.made_over, 0u),
+                                StatePlaces::kWays << k.set_bits);
   if (Ft(g_fast_single.steady_ft, kFtStatePasses))  // port 1892
     out.insert(out.size() - 5, fmt::format(" {} of them behind something else than a draw (renut_state_passes), {} with a shader that copies, blurs "
                                            "or mixes textures (renut_state_pass_shaders, A/B 1294), {} composites (renut_state_before_hook, A/B 1294),", k.passed,

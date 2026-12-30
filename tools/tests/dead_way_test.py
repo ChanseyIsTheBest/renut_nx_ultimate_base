@@ -21,7 +21,7 @@ FOLDERS = ['app/src', 'sdk/src/audio', 'sdk/src/core', 'sdk/src/filesystem', 'sd
 FINE = {  # (file, the condition that shuts it): why
     ('nfsmw_nativo_ganchos.cpp', 'REXCVAR_GET(nfsmw_sombras_sin_vegetacion)'): 'the key of the feature itself',
     ('display_sync.cpp', 'REXCVAR_GET(pacman_renut_double_buffer)'): 'the drain belongs to the double buffer, off by default',
-    ('draw.cpp', '!pushed'): 'with the push constants on a point draw is pushed too: port 1421\'s fast way takes it, no ring',
+    ('draw.cpp', 'trace_alone'): 'the diagnosis trace: the looks it alone asks for (port 2170)',
 }
 LEAVES = re.compile(r'\s*(?:\[\[\w+\]\]\s*)?\{?\s*(?:return|goto|continue|break)\b')
 

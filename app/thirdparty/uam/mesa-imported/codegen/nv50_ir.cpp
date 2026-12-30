@@ -1186,7 +1186,7 @@ void Program::releaseValue(Value *value)
 } // namespace nv50_ir
 
 // renut-ultimate (2026-12-18): nv50_ir_peephole.cpp (C++ linkage, so declared outside the extern "C" block)
-namespace nv50_ir { int banjoFinalOutputsClobbered(Program *prog); }
+namespace nv50_ir { int banjoFinalOutputsClobbered(Program *prog); int banjoPressureOrder(Program *prog, unsigned how, unsigned *plans, int most, int limit); int banjoWarpClocks(Program *prog); }
 
 extern "C" {
 
@@ -1223,6 +1223,12 @@ extern "C" void nv50_ir_banjo_acted_reset();  // port 1941 (nv50_ir_peephole.cpp
 extern "C" unsigned nv50_ir_get_banjo_flags2();
 static thread_local int g_banjo_final_clobbered = 0;
 extern "C" int nv50_ir_banjo_last_final_clobbered() { return g_banjo_final_clobbered; }
+// Uam patch 44 (nv50_ir_peephole_order.inl), for DekoCompiler::TryOrder: the plan of the next run's order (0: the source's), or most > 0
+// and plans: the run looks for the plans and takes the best, those first that need no more than limit registers; count is how many it wrote. clocks: the last run's.
+static struct { unsigned how, *plans; int most, limit, count, clocks; } g_banjo_order;
+extern "C" void nv50_ir_set_banjo_order(unsigned how, unsigned *plans, int most, int limit) { g_banjo_order = { how, plans, most, limit, 0, 0 }; }
+extern "C" int nv50_ir_banjo_order_count() { return g_banjo_order.count; }
+extern "C" int nv50_ir_banjo_order_clocks() { return g_banjo_order.clocks; }
 
 int
 nv50_ir_generate_code(struct nv50_ir_prog_info *info)
@@ -1288,6 +1294,17 @@ nv50_ir_generate_code(struct nv50_ir_prog_info *info)
    prog->optimizeSSA(info->optLevel);
    prog->getTarget()->runLegalizePass(prog, nv50_ir::CG_STAGE_SSA);
 
+   {
+      unsigned how = g_banjo_order.how, *plans = g_banjo_order.plans, seen[1];
+      static const char *test = uam_test_env("UAM_ORDER");  // the PC tool: this plan in every run, or 0x10000: the best
+      if (test) {
+         how = unsigned(strtoul(test, NULL, 0));
+         plans = how == 65536u ? seen : NULL;
+      }
+      if (how || plans)
+         g_banjo_order.count = nv50_ir::banjoPressureOrder(prog, how, plans, test ? 1 : g_banjo_order.most, test ? 255 : g_banjo_order.limit);
+   }
+
    // banjo-nx (2026-10-19): bit 0 tested directly (NV50_IR_DEBUG_BASIC is 0 without DEBUG): UAM_IR_DEBUG tooling.
 #ifndef __SWITCH__  // Renut patch 29: UAM_IR_DEBUG is the PC tool's
    if (prog->dbgFlags & 1)
@@ -1317,6 +1334,8 @@ nv50_ir_generate_code(struct nv50_ir_prog_info *info)
       ret = -5;
       goto out;
    }
+   if (!(nv50_ir_get_banjo_flags2() & 16777216u))  // uam patch 44
+      g_banjo_order.clocks = nv50_ir::banjoWarpClocks(prog);
 
 out:
    INFO_DBG(prog->dbgFlags, VERBOSE, "nv50_ir_generate_code: ret = %i\n", ret);

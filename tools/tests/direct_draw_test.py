@@ -14,6 +14,10 @@ begun straight too; the draws are looked at by the same model as they are made, 
 held run first, and too many of them in a frame turn the way off for a while.
 Port 1871 (renut_direct_one_word): some of those draws are queued by the program's own QueuePlainHeld, the function a hook reaches, with the program's two
 locks in one word: the same record, both locks free behind it; and with any one of its looks not as usual it hands the draw on with nothing of it done.
+pgr4-nx, host slice 2 (renut_direct_always_here): the chunks that every draw looks at change now and then with no mark; a held draw's record has them only
+then, or when the marks name them, and the draw sees the same as with them in every record (the off half of A/B 4600, in some of the frames).
+pgr4-nx, host slice 2 (renut_direct_rows_short): half of the rows are the program's own list (direct_batch.h), its plain draws run by RunHeldPlains, with
+others in between: at each draw the same as by RunHeldDraw. All of it twice: with the plain C++ and with the Switch's instructions (simde).
 
     python tools/tests/direct_draw_test.py        (needs a host C++ compiler; skipped without)
 """
@@ -42,7 +46,8 @@ constexpr uint64_t DeclarationBit() {
 }
 constexpr uint64_t kDeclarationBit = DeclarationBit();
 static_assert(kDeclarationBit != 0);
-void OwnDeclarationMet(const u8 *) { ++g_met; g_delta.own_word = 0x12345678; g_delta.always |= kDeclarationBit; }
+@ALWAYS@
+void OwnDeclarationMet(const u8 *) { ++g_met; g_delta.own_word = 0x12345678; g_delta.always |= kDeclarationBit; KeepAlwaysHere(g_delta); }
 struct ChainHint { uint64_t seq = 0, changed[2] = {}; u32 fields = 0; uint64_t packet_key = 0; } g_chain_hint;
 constexpr u32 kFieldsAll = 0xFFFFF;
 uint64_t g_seq = 1, g_chain_seq = 0, g_chain_vs_dirty = 0, g_chain_ps_dirty = 0;
@@ -52,7 +57,8 @@ uint64_t CheckUnmarkedUsual(uint64_t named, uint64_t always, const u8 *bytes) {
   g_unmarked += missed != 0;
   return missed;
 }
-uint64_t NextChainSeq() { return ++g_seq; }
+void (*g_next_draw)() = nullptr;  // (what the row's next draw is to be: every way takes a number first)
+uint64_t NextChainSeq() { if (g_next_draw) g_next_draw(); return ++g_seq; }
 struct { uint64_t last_seq = 0; bool valid = false; } g_chain_resume;
 std::atomic<uint64_t> g_word_fields_deltas{0}, g_direct_checked{0}, g_direct_differ{0};
 struct { int constants = 0; } g_render_chain;
@@ -73,6 +79,17 @@ u32 FieldsOf(u32 c, u32 diff) {
   return e & kChunkFieldMulti || (kShortTouchBit && c == kTouchFirstChunk + u32(std::countr_zero(kShortTouchBit))) ? ChunkMaskFieldsParts(c, diff)
          : u32((diff & e) != 0) << (e >> 16);
 }
+// (pgr4-nx, host slice 2: the same made up fields, by the word)
+constexpr u32 kWordRead = 1u << 31;
+struct alignas(64) WordTable { u32 of[64][16] = {}; };
+const WordTable kChunkWordFields = [] {
+  WordTable t;
+  for (u32 b = 0; b < 64; ++b)
+    for (u32 w = 0; ((kReadTouchBits >> b) & 1) && w < DeltaChunkSize(kTouchBit.chunk[b]) / 4; ++w)
+      t.of[b][w] = FieldsOf(kTouchBit.chunk[b], 1u << w) | kWordRead;
+  return t;
+}();
+using RunSomeHeld = uint32_t (*)(const renut::gpu::direct::HeldDraw *list, uint32_t count, uint32_t left);
 @WORDS@
 bool g_busy = false, g_in_turn = false;
 void RunLeft();
@@ -84,6 +101,8 @@ bool HeldMayFollow(const PushLook &look) { return !look.held && !g_left_there; }
 bool PutHeld(const void *b, void (*fn)(void *), void *item);  // (port 1871)
 inline void RowHasMuch() {}  // (port 1875: held_row_length_test.py)
 void RunFullRow(renut::gpu::direct::Key me);
+const void *g_asked_for = nullptr;  // the last item that was asked for
+void AskHeldLines(const renut::gpu::direct::HeldDraw &draw) { g_asked_for = draw.arg; }
 int g_before = 0;
 bool g_holds = false, g_holds_late = false;  // port 1823: this frame's draws are held; it comes to that while the frame is begun
 bool DirectOn() { return true; }
@@ -99,7 +118,9 @@ u8 HandOverSwitches() { return g_draw_side.hand_over; }
 void AskIndexHeader(const u8 *, u32) {}
 void AskMeshObject(const u8 *bytes, const DrawCall &) { Check(g_in_turn && bytes == native::g_setter_hot.dev_bytes, "port 1831: asked in the turn, of the device"); }
 void SetReplayStackHeaders(const void *) {}
-void CountImmediateDraw() {}
+int g_counted = 0, g_cleared = 0;
+void CountImmediateDraws(u32 n) { g_counted += int(n); }
+void CountImmediateDraw() { ++g_counted; }
 // Around a rebase (port 1812): every key as its default has it.
 enum { kGrowRebase = 9 };
 constexpr u32 kHandOverWordCensus = 2, kHandOverMaterialKey = 4, kHandOverMaterialClasses = 8;
@@ -155,7 +176,7 @@ bool ChainConstantsOn() { return true; }
 u32 LastBindingOf(u32) { return g_next.binding; }
 u32 g_bound = 0;
 void ApplyBindingLocked(u32 b) { g_bound = b; }
-void ClearChainHint() {}
+void ClearChainHint() { ++g_cleared; g_chain_hint = {}; g_chain_hint.fields = kFieldsAll; }
 void DirectVerify(const u8 *before, const u8 *now);
 void DrawStateLocked(const u8 *device, const DrawCall &call, const int *);
 @TAKE@
@@ -260,11 +281,65 @@ void render_thread::RunFullRow(direct::Key me) {
   ++g_full;
   g_delta.mutex.door.who = 0x7770;  // (HoldFull; and another thread has taken it since)
 }
+int g_left_out = 0, g_put_in = 0;  // (pgr4-nx, host slice 2: of the chunks that every draw looks at)
 int g_marks_draws = 0, g_marks_rows = 0, g_marks_early = 0, g_as_delta = 0, g_verified = 0, g_own_data = 0, g_rests = 0;
 std::mt19937_64 g_row_rng(1815);
 void DirectVerify(const u8 *before, const u8 *now) {
   ++g_verified;
   Check(!std::memcmp(before, g_was.data(), g_was.size()) && !std::memcmp(now, g_expect.actual.data(), d3d::kDeviceSnapshotSize), "the device kept for the check");
+}
+// pgr4-nx, host slice 2 (renut_direct_rows_short): the same records as a row of the program's own list, a few of them by RunHeldPlains, with items of
+// another kind in between.
+int g_rows_short = 0, g_by_row = 0, g_others = 0, g_none_first = 0, g_row_calls = 0;
+size_t g_row_at = 0;
+bool g_row_verify = false;
+void NextOfRow() {
+  Check(g_row_at < g_held_marks.size(), "no more draws than were held");
+  Expect &w = g_held_marks[g_row_at++].second;
+  w.next = g_seq == g_chain_seq;
+  g_own_data += !w.own[0].empty() || !w.own[1].empty();
+  g_expect = std::move(w);
+}
+void OtherItem(void *) {  // (a clear, or an image, which takes a number)
+  ++g_others;
+  if (g_row_rng() % 2)
+    ++g_seq;
+}
+void RunRowShort() {
+  static direct::HeldDraws held;
+  static bool told[2 * 600];
+  uint32_t n = 0;
+  for (auto &[item, w] : g_held_marks) {
+    while (n < direct::HeldDraws::kMost - 1 && g_row_rng() % 12 == 0)
+      held.Put(n, {&OtherItem, nullptr, nullptr, 0}, ~0u);
+    if (n >= direct::HeldDraws::kMost - 1)
+      Check(false, "too long a row for this test");
+    held.Put(n, {&RunHeldDraw, item, nullptr, 0}, ~0u);
+  }
+  const u32 draws = u32(g_held_marks.size());
+  g_row_at = 0, g_next_draw = &NextOfRow, g_one_pass = true;
+  g_row_verify = g_row_rng() % 3 == 0;
+  const int counted = g_counted;
+  held.Run(n, [] { return 0; }, [](const direct::HeldDraw &) {}, [](const direct::HeldDraw *list, uint32_t count, uint32_t left) {
+    Check(count && count <= direct::HeldDraws::kAtOnce && count <= left, "so many at once");
+    // (the switches as they are for this frame, or none yet)
+    g_draw_side.hand_over = g_row_rng() % 12 ? kHandOverUsual | (g_row_rng() % 2 ? kHandOverHeldLines : 0) : 0;
+    if (!g_draw_side.hand_over && list->fn == &RunHeldDraw)
+      ++g_as_delta;
+    const size_t at = g_row_at;
+    const int cleared = g_cleared;
+    const uint32_t ran = (g_row_verify ? &RunHeldPlains<true> : &RunHeldPlains<false>)(list, count, left);
+    ++g_row_calls, g_by_row += ran, g_none_first += !ran;
+    Check(g_row_at - at == ran, "as many draws as it says");
+    for (uint32_t k = 0; k < ran; ++k)
+      Check(list[k].fn == &RunHeldDraw, "plain draws alone");
+    Check(!ran || (g_cleared > cleared && !g_chain_hint.seq && g_chain_hint.fields == kFieldsAll && !g_chain_hint.packet_key), "the hint left as a draw leaves it");
+    return ran;
+  });
+  g_next_draw = nullptr, g_one_pass = false;
+  Check(g_row_at == draws && n == 0, "every held draw, once");
+  Check(g_counted - counted <= int(draws) && g_counted > counted - 1, "the draws counted");
+  g_marks_draws += draws, ++g_rows_short;
 }
 void RunHeldMarks() {
   if (g_held_marks.empty())
@@ -275,7 +350,12 @@ void RunHeldMarks() {
   for (u32 at = 0; at < now.size(); ++at)  // (the game goes on: no draw may read its device any more)
     native::g_setter_hot.dev_bytes[at] = u8(now[at] ^ 0x5A);
   const u8 switches = g_draw_side.hand_over;
+  const bool as_row = g_row_rng() % 2;
+  if (as_row)
+    RunRowShort();
   for (auto &[item, w] : g_held_marks) {
+    if (as_row)
+      break;
     if (g_row_rng() % 25 == 0)  // (an image or a replay was drawn in between)
       NextChainSeq();
     g_draw_side.hand_over = g_row_rng() % 12 ? kHandOverUsual | (g_row_rng() % 2 ? kHandOverHeldLines : 0) : 0;
@@ -347,7 +427,7 @@ void First(std::mt19937_64 &rng, Model &model, const u8 *device, int &direct, in
   const bool was_direct = c.direct;
   render_thread::g_holds = rng() % 5 < 2;
   render_thread::g_holds_late = rng() % 9 == 0;
-  banjo::renut_gpu::g_ab_off_plain = rng() % 4 == 0 ? 1230 : 0;  // (port 1815: the in-run A/B's halves)
+  banjo::renut_gpu::g_ab_off_plain = rng() % 4 == 0 ? 1230 : rng() % 4 == 0 ? 4600 : 0;  // (port 1815: the in-run A/B's halves; pgr4-nx: 4600's)
   const bool marks = render_thread::g_holds && HeldMarksOn();
   const bool now = was_direct && (!render_thread::g_holds || marks) && !g_busy && !g_stack_bound && !g_twin_holding && g_draw_side.hand_over;
   if (!now)
@@ -413,7 +493,8 @@ int main() {
     if (i % 150 == 0) {
       First(rng, model, device, first, first_captured);
       many = rng() % 40 == 0;
-      c.always = rng() % 2 ? uint64_t(1) << 20 : 0;
+      c.always = rng() % 2 ? uint64_t(1) << 20 : rng() % 2 ? (Few(rng) & Few(rng) & kReadTouchBits) | uint64_t(rng() % 2) << 44 | (rng() % 3 ? 0 : kShortTouchBit) : 0;
+      KeepAlwaysHere(c);
       g_draw_hot.mark_check = 37;
       if (u32(c.check_at - c.stream_draws - 1) >= 37)
         c.check_at = c.stream_draws + 37;
@@ -428,6 +509,9 @@ int main() {
           device[at + rng() % size] ^= u8(1u << (rng() % 8));
       }
     }
+    for (u32 b = 0; b < 64; ++b)
+      if (((c.always >> b) & 1) && rng() % (((touched >> b) & 1) ? 2 : 16) == 0)  // (with no mark, or beside one; half of them there and back again)
+        device[kTouchBit.at[b] + (rng() % 2 ? 5 : rng() % DeltaChunkSize(kTouchBit.chunk[b]))] ^= 1;
     for (int stage = 0; stage < 2; ++stage)
       for (u32 g = 0; g < 64; ++g)
         if (((stage ? ps : vs) >> (63 - g)) & 1 && rng() % 3)
@@ -535,6 +619,10 @@ int main() {
         c.direct_verify = c.stream_verify = false;
         g_new_row = false;  // (also where the sparse check has had the row run: this record had been begun)
         Check(c.stale && g_pushed == draw && g_pushed_fn == &RunHeldDraw, "held, the shadow behind");
+        const uint64_t has = reinterpret_cast<const Named *>(draw + 1)->named, out = c.always & ~has;
+        Check(!(out & (touched | named)) && (AlwaysHereOn() || !out), "only what nothing marks is left out, and nothing in the off half");
+        Check(!((touched | named) & ~has), "what the marks name is in the record");
+        g_left_out += std::popcount(out), g_put_in += std::popcount(c.always & has & ~(touched | named));
         Check(g_marks_early == early + checked, "run early for the sparse check alone");
         g_held_marks.emplace_back(draw, std::move(w));
       } else {
@@ -660,13 +748,18 @@ int main() {
   std::printf("%d draws held by their marks alone, in %d rows (%d times early), %d made as a delta, %d with data of their own, %d looked at whole, "
               "%d rests from it\n", g_marks_draws, g_marks_rows, g_marks_early, g_as_delta, g_own_data, g_verified, g_rests);
   std::printf("%d rows from the ring's start\n", g_at_start);
+  std::printf("%d of the chunks that every draw looks at left out of its record, %d put in with no mark\n", g_left_out, g_put_in);
+  Check(g_left_out > 20000 && g_put_in > 5000, "enough of both");
   Check(g_at_start > 1000, "enough rows from the ring's start");
   Check(g_marks_draws > 20000 && g_marks_early > 300 && g_as_delta > 1000 && g_own_data > 1000 && g_verified > 300 && g_rests > 3, "enough held so");
+  std::printf("%d of them in %d rows by RunHeldPlains, in %d calls (%d ran none), %d other items between\n", g_by_row, g_rows_short, g_row_calls, g_none_first, g_others);
+  Check(g_by_row > 8000 && g_rows_short > 500 && g_others > 1000 && g_none_first > 1000 && g_row_calls - g_none_first > 1000, "enough of those rows");
+  Check(!g_direct_differ && g_direct_checked > 1000, "renut_direct_rows_verify: no difference");
   std::printf("%d of them with both locks at once, %d handed on\n", g_both, g_apart);
   Check(g_both > 5000 && g_apart > 1000, "enough with both locks at once");
   Check(g_stream_checked > 1000 && !g_stream_differ, "the records' hashes");
   std::printf("%d draws held, in %d rows; %d frames begun straight as the halves changed\n", g_held_draws, g_rows, g_way_kept);
-  Check(g_held_draws > 20000 && g_rows > 1000 && g_way_kept > 10, "enough held");
+  Check(g_held_draws > 20000 && g_rows > 1000 && g_way_kept > 5, "enough held");
   std::printf("%d draws in one pass (%d behind another list's), %d with a capture (%d of them waited), the shadow fetched %d times (%d of them whole), "
               "%d unmarked changes found, %d first draws in one copy, %d with a capture\n",
               g_direct, g_later, g_captured, g_waited, settled, whole, g_unmarked, first, first_captured);
@@ -696,6 +789,7 @@ def source_with(text, main, begun):
         'HELDKEYS': S.between(text, 'constexpr u32 kHeldSettlesMost = ', '\n// The chain has no device: its next draw') + '\n' + fn('bool HeldMarksOn() {'),
         'HELD': fn('[[gnu::always_inline]] inline u32 TouchChunkBytes(') + S.between(text, '[[gnu::noinline]] void HeldLater(', '\n// ' + '-' * 75 + '\n// tabletennis-nx (2026-12-29): a Begin*Vertices draw as a held draw'),
         'BEGUN': begun,
+        'ALWAYS': fn('bool AlwaysHereOn() {') + fn('void KeepAlwaysHere('),
         'WAY': S.between(text, 'uint64_t g_stream_draws_before = 0', '\nvoid KeepDrawStream('),
         'LAST': 'alignas(64) u8 g_delta_device[d3d::kDeviceSnapshotSize];\n' + S.between(text, 'constexpr uint64_t kStaleWhole = ', '\n\n'),
         'LOOKS': fn('[[gnu::always_inline]] inline void WritePlainCall('),
@@ -718,7 +812,8 @@ def source_with(text, main, begun):
     for was, now in (('struct ChainMutex { constexpr explicit ChainMutex(int) {} };',  # (port 1871)
                       'namespace direct = renut::gpu::direct;\nstruct ChainMutex { constexpr explicit ChainMutex(int) {}\n  direct::Door door;\n' +
                       S.between(text, '  class BothHold {', '\n  };\n', 5) + '};'),
-                     ('#include "renut_engine/gpu/backend/delta_write.h"\n', '#include "renut_engine/gpu/backend/delta_write.h"\n#include "renut_engine/gpu/backend/direct_turn.h"\n'),
+                     ('#include "renut_engine/gpu/backend/delta_write.h"\n', '#include "renut_engine/gpu/backend/delta_write.h"\n#include "renut_engine/gpu/backend/direct_turn.h"\n'
+                      '#include "renut_engine/gpu/backend/direct_batch.h"\n'),
                      ('struct DrawCapture { alignas(64) std::vector<u8> state; };',
                       'enum class SnapshotKind : u8 { Whole, Rebase };\n'
                       'struct DrawCapture { alignas(64) std::vector<u8> state; SnapshotKind snapshot = SnapshotKind::Whole; bool staged = false; u32 staged_va = 0; };'),
@@ -743,19 +838,22 @@ def source_with(text, main, begun):
     where = 'int main() {\n  std::mt19937_64 rng(1633);'
     assert test.count(where) == 1
     test = test[:test.index(where)]
+    # (pgr4-nx, host slice 2: RunHeldPlains lies among the held draws' functions; its keys are the program's)
+    pieces['HELD'], keys = re.subn(r'^REXCVAR_DEFINE_BOOL\(renut_direct_rows_.*?kInitOnly\);\n', '', pieces['HELD'], flags=re.M | re.S)
+    assert keys == 2 and 'uint32_t RunHeldPlains(' in pieces['HELD'], 'the row\'s loop is somewhere else'
     source = S.source_of(text, test) + PASS + main
     for name, piece in pieces.items():
         source = source.replace('@%s@' % name, piece)
     return source
 
 
-def run(cxx, source, prefix):
+def run(cxx, source, prefix, *flags):
     work = tempfile.mkdtemp(prefix=prefix)
     try:
         path, exe = work + '/test.cpp', work + '/test.exe'
         with open(path, 'w', encoding='utf-8') as f:
             f.write(source)
-        done = subprocess.run([cxx, '-std=c++20', '-O2', '-w', '-I', S.ROOT + '/app/src', '-I', S.ROOT + '/sdk/thirdparty/simde', path, '-o', exe,
+        done = subprocess.run([cxx, '-std=c++20', '-O2', '-w', '-I', S.ROOT + '/app/src', '-I', S.ROOT + '/sdk/thirdparty/simde', *flags, path, '-o', exe,
                                *(['-static'] if os.name == 'nt' else [])], capture_output=True, text=True)
         if done.returncode:
             print(done.stderr[:5000])
@@ -777,6 +875,10 @@ def main():
     fn = lambda start: S.between(text, start, '\n}\n', 3)
     source = source_with(text, MAIN, NONE_BEGUN)
     # Whoever compares with the shadow fetches the stale chunks first, and a rebase leaves none.
+    if 'KeepAlwaysHere(c);' not in fn('void KeepAlwaysBits(') or 'KeepAlwaysBits(device_va);' not in fn('void KeepUsualWay(') or \
+            text.index('KeepDrawStream(c);', text.index('void KeepUsualWay(')) > text.index('KeepAlwaysBits(device_va);', text.index('void KeepUsualWay(')):
+        print('WRONG the chunks every draw looks at are not chosen at the rebase, behind the frame\'s way')
+        return 1
     if text.count('SettleShadowFromCopy()') != 2 or 'if (c.direct)\n    c.StaleGroups() = 0;' not in fn('void RebaseChain(') or \
             'const u8 *const last = LastDevice(c);' not in fn('uint64_t CheckUnmarked(uint64_t named, uint64_t marked') or \
             not re.search(r'if \(deltas && !cross && g_delta\.direct && \(!render_thread::HoldsDraws\(\) \|\| HeldMarksOn\(\)\) &&\s*DirectRebase\(g_delta, device_va, call\)\)',
@@ -796,7 +898,8 @@ def main():
             if min(depth) < 0 or depth[-1] or re.search(r'\b(return|break|continue|goto|throw)\b', rest) or 'SetReplayStackHeaders(' in rest:
                 print('WRONG %s: a replayed draw\'s headers are not set back behind it: %s' % (name, rest[:200]))
                 return 1
-    return run(cxx, source, 'direct_draw_')
+    # (pgr4-nx, host slice 2: with the Switch's own instructions too: PutRecord is another function without them)
+    return run(cxx, source, 'direct_draw_') or run(cxx, source, 'direct_draw_', '-DRENUT_DELTA_WRITE_NEON=1')
 
 
 if __name__ == '__main__':

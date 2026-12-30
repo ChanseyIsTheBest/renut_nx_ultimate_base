@@ -88,12 +88,13 @@ REXCVAR_DEFINE_BOOL(xam_relaunch_ordered_exit, true, "Kernel",
 
 // Port 1018 (sims3-nx, Zumoly, 2026-12-26): the relaunch asks the system for the program again instead of the homebrew
 // loader (why: switch_restart.cpp), and XamLoaderLaunchTitle without a name (out to the dashboard) ends the program, where
-// TerminateTitle leaves its window and host threads behind. Off: neither the peer nor this base has seen it on a console.
-REXCVAR_DEFINE_BOOL(xam_relaunch_by_system, false, "Kernel",
+// TerminateTitle leaves its window and host threads behind. Port 2188 (2026-12-30): on, at the owner's word. On the console the
+// loader's way crashed in two games (pgr4-nx and pgr3-nx: Geometry Wars back to the main game) and this one came back in both.
+REXCVAR_DEFINE_BOOL(xam_relaunch_by_system, true, "Kernel",
                     "Switch: a title relaunch (xam_relaunch_self) ends the process and has the system start the program "
                     "again (its forwarder, or the launcher), for forwarders whose loader cannot take the NRO back (0xD401); "
                     "an exit to the dashboard ends the program. With nobody to ask for, or a refused start, the homebrew "
-                    "loader's way as before. Off: not yet confirmed on a console (try it with xam_relaunch_test)");
+                    "loader's way as before. false: always the loader's way, which crashed on the console in pgr4-nx and pgr3-nx");
 REXCVAR_DEFINE_INT32(xam_relaunch_test, 0, "Kernel",
                      "Test (Switch, with xam_relaunch_by_system): this many seconds after the title first asks for its "
                      "launch data the program is started again through the system. 0: off")

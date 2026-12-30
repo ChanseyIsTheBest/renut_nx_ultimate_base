@@ -92,15 +92,27 @@ def instructions(raw):
     return out
 
 
+def code_folder(folder):
+    """Port 2209 (sasrt-nx): the folder that holds the program's own code. A port whose code lies in generated/default beside its modules'
+    folders was given as generated, and other_module() below then took all of it for another module's: every tool found nothing."""
+    default = os.path.join(folder, 'default') if folder else ''
+    if folder and not glob.glob(os.path.join(folder, '*_recomp.*.cpp')) and glob.glob(os.path.join(default, '*_recomp.*.cpp')):
+        print('%s holds no code of its own: %s is taken' % (folder, default), file=sys.stderr)
+        return default
+    return folder
+
+
 def other_module(path, gen):
     """Port 1043 (Street12-NX F7): is this source of the census another module's of the game (generated/<module>/..., or the main tree's when
     gen is a module's folder)? Its lines are not the lines of gen's file of the same name."""
     folder, here = os.path.basename(os.path.dirname(path.replace('\\', '/'))), os.path.basename(os.path.abspath(gen))
     return bool(folder) and folder != here and (os.path.isdir(os.path.join(gen, folder)) or
-                                                folder == os.path.basename(os.path.dirname(os.path.abspath(gen))))
+                                                folder == os.path.basename(os.path.dirname(os.path.abspath(gen))) or
+                                                here == 'default' and os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(gen)), folder)))
 
 
 def sites(path, gen, raw, earlier=''):
+    gen, raw = code_folder(gen), code_folder(raw)
     by = collections.defaultdict(list)
     for (f, line), v in (minus(read(path), read(earlier)) if earlier else read(path)).items():
         if v[0]:

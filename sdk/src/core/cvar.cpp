@@ -63,9 +63,12 @@ std::recursive_mutex& GetRegistryMutex() {
 #if REX_CVAR_TABLE
 // Port 1490: filled from the records of the program (rex/cvar.h) when it is first asked for. The linker keeps every record,
 // because the section's bounds are named here.
+// Port 2181 (naughty-bear-nx, 2026-12-20): their names are said outright. This is an unnamed namespace, and GCC 15 (devkitA64 15.2) gives an
+// extern "C" variable declared in one a C++ name of its own: the linker makes no such symbol, weak makes it null, and the program had no key
+// at all, silently: every default of the toml, the menu and the hooks gone. ("nm app.elf | grep __start_rex" has to show an address.)
 extern "C" {
-extern const char __start_rex_cvars[] __attribute__((weak, visibility("hidden")));
-extern const char __stop_rex_cvars[] __attribute__((weak, visibility("hidden")));
+extern const char __start_rex_cvars[] __asm__("__start_rex_cvars") __attribute__((weak, visibility("hidden")));
+extern const char __stop_rex_cvars[] __asm__("__stop_rex_cvars") __attribute__((weak, visibility("hidden")));
 }
 
 struct Registry {
@@ -83,6 +86,8 @@ struct Registry {
       const uint32_t file = files.try_emplace(d->unit, uint32_t(files.size())).first->second;
       records.emplace_back(uint64_t(file) << 32 | d->order, d);
     }
+    if (records.empty())  // port 2181: never so in a program that was linked right (clock.cpp beside this has keys); no log exists yet
+      std::fputs("cvar: the program has no table of keys (section rex_cvars): every key is at nothing. The link lost it.\n", stderr);
     rex::ColdSort(records.begin(), records.end());
     // (The room a vector grown one by one had: a key registered later, a key binding, moved no entry before and moves none now.)
     storage.reserve(std::bit_ceil(records.size() + 1));
@@ -203,6 +208,12 @@ std::vector<std::pair<std::string, std::string>>& GetBuiltInStorage() {
 }
 [[gnu::cold, gnu::noinline]] void NoteBuiltIn(const std::string& key, const std::string& value) { GetBuiltInStorage().emplace_back(key, value); }
 
+// Port 2164: the keys of a table no setting has under the table's name ("[input_p2]" and "foo": input_p2_foo), each with its table.
+std::vector<std::pair<std::string, std::string>>& GetTableKeysStorage() {
+  static std::vector<std::pair<std::string, std::string>> keys;
+  return keys;
+}
+
 // Recursively apply TOML values
 void ApplyTomlTable(const toml::table& table, const std::string& prefix, bool built_in = false) {
   for (const auto& [key, value] : table) {
@@ -229,6 +240,7 @@ void ApplyTomlTable(const toml::table& table, const std::string& prefix, bool bu
       if (GetFlagInfo(full_key) == nullptr) {
         std::lock_guard lock(GetRegistryMutex());
         GetPendingValuesStorage()[full_key].config = value_str;
+        if (!prefix.empty()) GetTableKeysStorage().emplace_back(prefix, std::string(key));
         REXLOG_DEBUG("Config: '{}' deferred (cvar not yet registered)", full_key);
         continue;
       }
@@ -859,6 +871,30 @@ const std::string& LastConfigError() {
   return g_config_error;
 }
 
+// Port 2164 (2026-12-30): the settings file's keys nothing reads, for the log's start (rex_app.cpp). A key added at the end of a file with
+// tables lands in the last one: banjo-nx's checks of two new pieces stood behind [input_p2], and two emulator runs said "verify: 0 draws, 0
+// differ". 'misplaced': those whose name is a setting's without the table's. Otherwise the rest: no setting of this build has the name (yet: a
+// plug-in's come when it is loaded). In the order of the names; empty when there are none.
+[[gnu::cold]] std::string UnreadConfigKeys(bool misplaced) {
+  std::set<std::string> said;
+  std::lock_guard lock(GetRegistryMutex());
+  std::set<std::string> behind;
+  for (const auto& [table, key] : GetTableKeysStorage()) {
+    const std::string full = table + "_" + key;
+    if (GetFlagInfo(full) != nullptr || GetFlagInfo(key) == nullptr) continue;
+    behind.insert(full);
+    if (misplaced) said.insert(key + " (behind [" + table + "])");
+  }
+  if (!misplaced) {
+    for (const auto& [name, values] : GetPendingValuesStorage())
+      if (values.config && GetFlagInfo(name) == nullptr && !behind.contains(name) && !name.starts_with("log_levels_"))  // (logging.cpp reads those)
+        said.insert(name);
+  }
+  std::string text;
+  for (const std::string& s : said) text += (text.empty() ? "" : ", ") + s;
+  return text;
+}
+
 void ApplyEnvironment() {
   int count = 0;
   for (auto& entry : GetRegistryStorage()) {
@@ -963,6 +999,7 @@ void ResetAllForTesting() {
   ResetAllToDefaults();
   ClearPendingRestartFlags();
   GetPendingValuesStorage().clear();
+  GetTableKeysStorage().clear();
   g_init_done = false;
   g_finalized = false;
 }

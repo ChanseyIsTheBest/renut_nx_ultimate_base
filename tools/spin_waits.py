@@ -19,6 +19,17 @@ its own cost where the wait is short. List a loop's first address in app/spin_wa
 thread showed as busy in a profile. --census prints the loops of the shape in the generated code. A listed loop of another
 shape is left alone and named. Idempotent; an empty list changes nothing. RENUT_SPIN_WAITS=0: nothing.
 
+Port 2115 (banjo-nx, 2026-12-29): a second form, for a loop without a condition whose word is read by a function it calls ("call the job function
+of my row, if there is one, for ever"; Banjo's workers spin so until the game has loaded). The list names the word and the value
+that means nothing to do:
+
+    823ADDCC  r31 * 4 + 82E1856C == 0
+
+    goto loc_823ADDCC;   ->   { RexWaitWhileSame(REX_RAW_ADDR(r31.u32 * 4u + 0x82E1856Cu), 0u, 4); goto loc_823ADDCC; }
+
+The loop goes on calling, as before; it sleeps only where the word still has that value. Taken when the loop has one way back, without a
+condition, and does not write the register itself; what the word means is the list's word (read the called function first).
+
   python tools/spin_waits.py --gen app/generated [--list app/spin_waits.txt] [--restore] [--census]
 """
 import argparse
@@ -34,7 +45,8 @@ SKIP = re.compile(r'^(?:s\.Hit\(\d+\);|REX_LOOP_BARRIER(?:_W)?\(\);|//.*|)$')
 LOAD = re.compile(r'^(%s)\.u64 = REX_LOAD(_D)?_U(32|16|8)\((.+)\);$' % R)
 CMP = re.compile(r'^((?:ctx\.)?cr\d)\.compare<u?int32_t>\((%s)\.[us]32, (-?\d+|%s\.[us]32), (?:ctx\.)?xer\);$' % (R, R))
 BACK = re.compile(r'^(\s*)if \((!?)((?:ctx\.)?cr\d)\.(lt|gt|eq)\) goto loc_([0-9A-F]{8});\s*$')
-DONE = re.compile(r'\{ RexWaitWhileSame\(REX_RAW_ADDR\(.*\), %s\.u32, [124]\); (goto loc_[0-9A-F]{8};) \}' % R)
+DONE = re.compile(r'\{ RexWaitWhileSame\(REX_RAW_ADDR\(.*\), (?:%s\.u32|\d+u), [124]\); (goto loc_[0-9A-F]{8};) \}' % R)
+CALLED = re.compile(r'^([0-9A-F]{8})\s+R(\d+)\s*\*\s*(\d+)\s*\+\s*([0-9A-F]{8})\s*==\s*(\d+)$')  # the list's second form, in capitals
 STORE = re.compile(r'^(\s*)REX_STORE(_D)?_U32(?:_C)?\((.+), (%s)\.u32\);\s*$' % R)
 WAKE = re.compile(r'^\s*RexWakeWaiters\(.*\);\s*$')
 APPLIED = 'spin_waits.applied'
@@ -73,13 +85,33 @@ def loop_at(lines, i):
     return body[2][0], address(ld.group(2), ld.group(4)), ld.group(1), int(ld.group(3)) // 8
 
 
+def called_at(lines, i, word):
+    """The line of the way back of a loop without a condition whose label is lines[i], or None: one such way, no store to the word's register."""
+    head, reg = LABEL.match(lines[i]).group(1), word[0]
+    if not 14 <= reg <= 31:
+        return None  # (port 2115: the function the loop calls may leave anything in r0-r12; r13 is the thread's block)
+    back = re.compile(r'^\s*goto loc_%s;\s*$' % head)
+    ways = []
+    for k in range(i + 1, len(lines)):
+        if lines[k] and not lines[k][0].isspace() and not LABEL.match(lines[k]):
+            break  # the function's end
+        if back.match(DONE.sub(r'\1', lines[k])):
+            ways.append(k)
+    if len(ways) != 1 or ways[0] - i > 40:
+        return None
+    writes = re.compile(r'(?<![\w.])(?:ctx\.|l_)?r%d\.\w+ = |REX_L(?:EAF_STORE|OOP_OUT)\(\w+, (?:ctx\.)?r%d\)' % (reg, reg))
+    if any(writes.search(l) for l in lines[i:ways[0]]):
+        return None
+    return ways[0]
+
+
 def restore(text):
     if 'RexWa' not in text:
         return text
     return '\n'.join(DONE.sub(r'\1', l) for l in text.split('\n') if not WAKE.match(l))
 
 
-def apply(text, heads, found, refused):
+def apply(text, heads, found, refused, called=None):
     lines = text.split('\n')
     edits, waits, func, wakes = {}, {}, -1, 0
     funcs = []
@@ -89,6 +121,18 @@ def apply(text, heads, found, refused):
         funcs.append(func)
         m = LABEL.match(l)
         if not m or m.group(1) not in heads or 'o_sub_' in lines[func]:  # (the guard's reference bodies stay)
+            continue
+        word = (called or {}).get(m.group(1))
+        if word:
+            at = called_at(lines, i, word)
+            if at is None:
+                refused.add(m.group(1))
+                continue
+            pre = 'l_' if re.search(r'(?<![\w.])l_r%d\.' % word[0], '\n'.join(lines[i:at])) else ''
+            pre = pre or ('ctx.' if re.search(r'ctx\.r%d\.' % word[0], '\n'.join(lines[i:at])) else '')
+            edits[at] = '%s{ RexWaitWhileSame(REX_RAW_ADDR(%sr%d.u32 * %du + 0x%08Xu), %du, 4); goto loc_%s; }' % (
+                re.match(r'\s*', lines[at]).group(0), pre, word[0], word[1], word[2], word[3], m.group(1))
+            found.add(m.group(1))
             continue
         hit = loop_at(lines, i)
         if not hit:
@@ -128,14 +172,18 @@ def write(p, text):
 
 
 def heads_of(path):
-    heads = set()
+    """{loop: None, or (register, step, table, idle value) for the second form}"""
+    heads = {}
     if os.path.isfile(path):
         for line in open(path, encoding='utf-8'):
             line = line.split('#')[0].strip().upper()
             if line.startswith('0X'):
                 line = line[2:]
-            if re.fullmatch(r'[0-9A-F]{8}', line):
-                heads.add(line)
+            m = CALLED.match(line)
+            if m:
+                heads[m.group(1)] = (int(m.group(2)), int(m.group(3)), int(m.group(4), 16), int(m.group(5)))
+            elif re.fullmatch(r'[0-9A-F]{8}', line):
+                heads[line] = None
             elif line:
                 print('spin_waits: not an address, left out: %s' % line)
     return heads
@@ -179,7 +227,8 @@ def main():
         print('spin_waits: %d polling loops of one word' % n)
         return 0
     lst = a.list or os.path.join(os.path.dirname(os.path.abspath(a.gen)), 'spin_waits.txt')
-    heads = set() if a.restore or os.environ.get('RENUT_SPIN_WAITS', '1') == '0' else heads_of(lst)
+    called = {} if a.restore or os.environ.get('RENUT_SPIN_WAITS', '1') == '0' else heads_of(lst)
+    heads = set(called)
     note = os.path.join(a.gen, APPLIED)
     if not heads:
         if os.path.isfile(note):  # what an earlier run did, taken back (nothing to look for otherwise)
@@ -198,7 +247,7 @@ def main():
         old = read(p)
         new = restore(old)
         if any('loc_%s:' % h in new for h in heads):
-            new, n = apply(new, heads, found, refused)
+            new, n = apply(new, heads, found, refused, called)
             wakes += n
         if new != old:
             write(p, new)

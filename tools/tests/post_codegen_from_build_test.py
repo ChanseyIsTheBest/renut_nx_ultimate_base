@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import types
+os.environ['RENUT_NO_XEX'] = '1'  # port 2121: these trees are never run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('post_codegen', os.path.join(HERE, '..', 'post_codegen.py'))
@@ -73,5 +74,24 @@ with tempfile.TemporaryDirectory() as d:
     check(steps(FRESH, now, '--from-build') == (True, False), 'the build, a fresh tree beside an old stamp: the steps, and stopped half-way no stamp is left')
     check(steps(DONE, None, '--from-build') == (True, False), 'the build, a tree a run left half-way: the steps')
     check(steps(DONE, 'other', '--from-build') == (True, False), "the build, another version's tree: the steps")
+
+    # Port 2121 (banjo-nx, 2026-12-29): without the game's executable no step runs and the tree stays as it is, stamp and all; a finished tree still builds.
+    def refused(*w):
+        try:
+            return steps(*w), ''
+        except SystemExit as e:
+            return (bool(calls), os.path.isfile(stamp)), str(e.code)
+    there, not_there = os.path.join(d, 'there.xex'), os.path.join(d, 'none.xex')
+    open(there, 'wb').close(); os.utime(there, (1, 1))
+    del os.environ['RENUT_NO_XEX']
+    for what, w in (('a fresh tree', (FRESH, None)), ('by hand over a finished tree', (DONE, now)), ('a second program whose file is not there', (FRESH, None, '--image', pc.IMAGE, '--xex', not_there))):
+        did, said = refused(*w)
+        check(did == (False, w[1] is not None) and not_there in said and 'RENUT_NO_XEX' in said, 'no executable, %s: refused before the first step' % what)
+    check(refused(DONE, now, '--from-build') == ((False, True), ''), 'no executable, the build, a finished tree: nothing to do, not refused')
+    pc.game_xex = lambda: there
+    check(refused(FRESH, None) == ((True, False), ''), 'with the executable: the steps')
+    pc.game_xex = lambda: not_there
+    os.environ['RENUT_NO_XEX'] = '1'
+    check(refused(FRESH, None) == ((True, False), ''), 'RENUT_NO_XEX=1: the steps')
 print('%d failed' % bad if bad else 'all ok')
 sys.exit(bad != 0)

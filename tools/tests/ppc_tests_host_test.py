@@ -10,6 +10,7 @@
 
   python tools/tests/ppc_tests_host_test.py [--no-build]
 """
+import glob
 import os
 import random
 import re
@@ -18,6 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, 'tools', 'ppc_tests', 'build_ppc_tests.py')
@@ -73,6 +75,15 @@ def references():
             bad.append('reference %d: %x, not %x' % (i, got, want))
 
 
+def older_than_its_sources(exe, root=ROOT):
+    """'' or a line that says so (port 2119, rr6-nx: an old rexglue.exe was taken without a word, and what it got wrong looked like the port's)"""
+    new = max(glob.glob(os.path.join(root, 'sdk', 'src', 'codegen', '**', '*.*'), recursive=True), key=os.path.getmtime, default=None)
+    if not new or os.path.getmtime(exe) >= os.path.getmtime(new):
+        return ''
+    day = lambda p: time.strftime('%d %B %Y, %H:%M', time.localtime(os.path.getmtime(p)))
+    return '%s (%s) is older than %s (%s): build the code generator again, or name another in REXGLUE' % (exe, day(exe), os.path.relpath(new, root), day(new))
+
+
 def run():
     exe = os.environ.get('REXGLUE') or os.path.join(ROOT, 'sdk', 'out', 'win-amd64',
                                                    'rexglue' + ('.exe' if os.name == 'nt' else ''))
@@ -82,6 +93,8 @@ def run():
     if not os.path.isfile(exe) or not shutil.which('clang++'):
         print('no code generator or no clang++: the generated code was not run')
         return
+    old = older_than_its_sources(exe)
+    print(old or 'the code generator: ' + exe)
     out = tempfile.mkdtemp(prefix='ppc_tests_')
     try:
         for more, log in (([], 'renut_ppc_tests.txt'), (['--neon'], 'renut_ppc_tests_neon.txt')):
@@ -96,6 +109,8 @@ def run():
             new = sorted(f for f in failed if not any(re.match(a, f) for a in ACCEPTED))
             print('%s: %s; %d accepted differences' % (log, m.group(0), len(failed) - len(new)))
             bad.extend('%s: %s' % (log, f) for f in new[:20])
+            if new and old:
+                bad.append(old)
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

@@ -120,7 +120,9 @@ static std::atomic<uint64_t> g_deko3dWaitEpoch{1};
 static uint32_t g_deko3dAblate = 0; static uint64_t g_marksUse = 0;
 struct Deko3DCondDraws { static void read(uint32_t &) {} };
 struct Deko3DGraphicsPipeline { bool stencilEnabled = true, valid = true; };
+struct Deko3DPrePassStats { enum { kClear }; };  // (port 2173: tools/tests/pre_pass_list_test.py)
 struct Deko3DCommandList : RenderCommandList {
+  uint8_t restDraw = 0; void endPrePass(uint32_t) {}
   enum { kDrawNews = 1 }; int drawNews = 0; uint8_t clearKindsNow() const { return @WHICH@; }
   enum { kNextPlain, kNextCounts }; int nextDraw = 0; uint32_t sampleMaskSet = ~0u; void dropCovered(const Deko3DTexture *);
   const Deko3DGraphicsPipeline *graphicsPipeline = nullptr; bool sunkStencil = false;

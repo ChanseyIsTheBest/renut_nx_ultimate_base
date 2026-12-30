@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import types
+os.environ['RENUT_NO_XEX'] = '1'  # port 2121: these trees are never run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('post_codegen', os.path.join(HERE, '..', 'post_codegen.py'))

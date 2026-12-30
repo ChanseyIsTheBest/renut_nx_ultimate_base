@@ -644,7 +644,7 @@ void CodegenChecksReport(int seconds) {
     std::lock_guard<std::mutex> lock(stripe.mutex);
     for (const auto& [key, site] : stripe.sites) rows.push_back({key, site});
   }
-  rex::ColdSort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+  rex::ColdSortWhole(rows.begin(), rows.end(), [](const Row& a, const Row& b) {  // (port 2181: a Row is past ColdSort's 256 bytes)
     return a.site.total != b.site.total ? a.site.total > b.site.total : a.key < b.key;
   });
   uint64_t calls = 0, single = 0, single_calls = 0, top_calls = 0;

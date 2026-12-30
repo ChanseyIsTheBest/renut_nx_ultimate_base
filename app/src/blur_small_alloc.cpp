@@ -61,6 +61,11 @@ REXCVAR_DEFINE_BOOL(renut_code_blocks_reuse, true, "Renut",
 // of 1 to 250 ms, and log each failure ("nv failure" in the deko3d lines). 0: no second call (the abort, as before).
 // 10 s: a game held still for seconds is better than one closed (the refusal's length is not known yet: in 19 boots of
 // 2026-11-23 it came once, and neither 13,463 pins under load nor 94 screenshots in a boot brought it on).
+// sasrt-nx (2026-12-19, the race crash): see SbrkRecord below.
+REXCVAR_DEFINE_BOOL(sasrt_diag_sbrk_trace, false, "SASRT/Diagnostics",
+                    "Switch: each move of the heap's break up (a malloc no free piece could hold) records its size and "
+                    "the caller's frame chain; the memory report prints them ([sbrk] lines, image offsets)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(switch_nv_map_retry_ms, 10000, "Blur/Enhancements",
                      "Switch: how long a refused nvMapCreate or GPU mapping is tried again before deko3d's abort (ms)")
     .range(0, 60000)
@@ -139,6 +144,70 @@ char* g_break = nullptr;
 // (app/thirdparty/plume/plume_deko3d.cpp; weak, so a build without plume's region links and simply fails as before).
 extern "C" __attribute__((weak)) uint64_t plume_region_give_back_for_sbrk(void);
 
+// sasrt-nx (2026-12-19, the race crash: the heap 2,219 MB taken with 758 MB of it free in 46,000 pieces): with
+// sasrt_diag_sbrk_trace, each move of the break up records its size and the caller's frame chain (x29, as the crash log
+// walks it) in a ring, under malloc's lock and with no allocation; the memory report prints the new ones
+// (RexSbrkTraceDrain): who asked for a block none of the free pieces could hold.
+extern "C" char _start;
+namespace {
+constexpr uint32_t kSbrkFrames = 14;
+constexpr uint32_t kSbrkRing = 512;
+struct SbrkMove {
+  uint64_t bytes;
+  uint64_t ms;
+  uint64_t ret[kSbrkFrames];
+};
+SbrkMove g_sbrk_ring[kSbrkRing];
+std::atomic<uint64_t> g_sbrk_written{0};
+uint64_t g_sbrk_read = 0;  // the memory report's thread only
+bool g_sbrk_trace = false;  // set by blur::small_alloc::Enable from sasrt_diag_sbrk_trace
+
+void SbrkRecord(uint64_t bytes) {
+  const uint64_t n = g_sbrk_written.load(std::memory_order_relaxed);
+  SbrkMove& m = g_sbrk_ring[n % kSbrkRing];
+  m.bytes = bytes;
+  m.ms = armTicksToNs(armGetSystemTick()) / 1000000u;
+  const uint64_t base = reinterpret_cast<uint64_t>(&_start);
+  uint64_t frame = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+  uint32_t i = 0;
+  for (; i < kSbrkFrames && frame && (frame & 7) == 0; ++i) {
+    const uint64_t next = reinterpret_cast<const uint64_t*>(frame)[0];
+    const uint64_t ret = reinterpret_cast<const uint64_t*>(frame)[1];
+    m.ret[i] = ret >= base ? ret - base : 0;
+    if (next <= frame || next - frame > (1u << 20)) {
+      ++i;
+      break;
+    }
+    frame = next;
+  }
+  for (; i < kSbrkFrames; ++i) m.ret[i] = 0;
+  g_sbrk_written.store(n + 1, std::memory_order_release);
+}
+}  // namespace
+
+// The moves recorded since the last call, one line each ("+KB at ms: image+0x... ..."), into out; the count of lines,
+// and in *dropped how many the ring overwrote before they were read.
+extern "C" int RexSbrkTraceDrain(char* out, size_t cap, uint64_t* dropped) {
+  const uint64_t w = g_sbrk_written.load(std::memory_order_acquire);
+  *dropped = 0;
+  if (w - g_sbrk_read > kSbrkRing) {
+    *dropped = w - g_sbrk_read - kSbrkRing;
+    g_sbrk_read = w - kSbrkRing;
+  }
+  int lines = 0;
+  size_t len = 0;
+  if (cap) out[0] = 0;
+  for (; g_sbrk_read < w && len + 400 < cap; ++g_sbrk_read, ++lines) {
+    const SbrkMove& m = g_sbrk_ring[g_sbrk_read % kSbrkRing];
+    len += size_t(snprintf(out + len, cap - len, "+%llu KB at %llu ms:", (unsigned long long)(m.bytes >> 10),
+                           (unsigned long long)m.ms));
+    for (uint32_t i = 0; i < kSbrkFrames && m.ret[i]; ++i)
+      len += size_t(snprintf(out + len, cap - len, " %llx", (unsigned long long)m.ret[i]));
+    len += size_t(snprintf(out + len, cap - len, "\n"));
+  }
+  return lines;
+}
+
 // libsysbase's _sbrk_r with malloc's lock around it. The same moves: the break starts at libnx's fake_heap_start
 // (libsysbase falls back to the image's end, which libnx never leaves it to: __libnx_initheap sets the bounds before any
 // malloc), the end is fake_heap_end (plume's GPU region lowers it under the same lock) or, with none set, the caller's
@@ -161,6 +230,8 @@ extern "C" __attribute__((used)) void* _sbrk_r(struct _reent* r, ptrdiff_t incr)
   } else {
     g_break = prev + incr;
     result = prev;
+    if (g_sbrk_trace && incr > 0) [[unlikely]]
+      SbrkRecord(uint64_t(incr));
   }
   __malloc_unlock(r);
   return result;
@@ -348,6 +419,7 @@ extern "C" void* RexCodeBlocksTakeOldCopy(std::size_t bytes, std::size_t align);
 namespace blur::small_alloc {
 
 void Enable() {
+  g_sbrk_trace = REXCVAR_GET(sasrt_diag_sbrk_trace);  // sasrt-nx (2026-12-19)
   // blur-nx (2026-11-23, port 284): blur_nv_stress_s, first (the arena below returns early when off).
   static bool nv_stressed = false;
   if (REXCVAR_GET(blur_nv_stress_s) > 0 && !nv_stressed) {

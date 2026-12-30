@@ -123,7 +123,7 @@ size_t g_bytes = 0;
  * (Beat), hence atomic.
  */
 std::atomic<BlockFps*> g_fps{nullptr};
-uint64_t g_tick_previous = 0;   // ring thread only
+uint64_t g_tick_previous = 0;   // Beat only (one at a time: port 2180)
 unsigned g_tick_pos = 0;      // same
 uint64_t g_frames = 0;    // same
 PresentWindow g_window;   // port 1243: Beat writes, Slide reads
@@ -924,6 +924,13 @@ void Update(double fps_second, double fps_average, uint32_t width, uint32_t heig
  * presents.
  */
 void Beat(uint32_t width, uint32_t height) {
+  // Port 2180: the frame generator's thread too, and where it starts or stops a present of the game's at the same moment. The second one goes
+  // without: what follows is one thread's.
+  static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  if (busy.test_and_set(std::memory_order_acquire)) return;
+  struct Leave {
+    ~Leave() { busy.clear(std::memory_order_release); }
+  } leave;
   BlockFps* block = g_fps.load(std::memory_order_acquire);
   // If the magic is gone, the pointer is not valid. It is dropped and the profiler thread's one-second
   // tick recovers it: this runs on the ring thread on every frame, so no IPC and no searching here.

@@ -55,7 +55,10 @@ Console: <CONSOLE>.
    a. Code generation. If the range changed the generator, tools/post_codegen.py, tools/codegen_batch*.py,
       tools/localize_native.py, tools/prefetch_ahead.py or the hot lists' tools: make the game's generated tree again from
       its raw code generation output (never post-process a tree that was post-processed already: a second run is wrong).
-      Then python tools/copy_writeback_check.py must say 0 (port 1240), and python tools/tests/duplicate_hooks_test.py must
+      The game's executable must be where app/renut_manifest.toml names it, also in a side folder or on a build server: port 2121 stops
+      without it. For a tree made before: grep "no --xex" in its post_codegen log; if the line is there, run post_codegen again.
+      Then python tools/copy_writeback_check.py must say 0 (port 1240), python tools/tests/hidden_args_test.py must say 0 (port
+      2117: a tree made with ports up to 2116 may have wrong values there; a wrong picture with clean logs: tools/find_wrong_copy.py, port 2120), and python tools/tests/duplicate_hooks_test.py must
       find no function hooked twice (port 1244: the Switch's link drops one of the two without a word). And
       app/generated/card_reach.h must be there and card_holes.txt must not (port 2096): with one store left open in that list the
       whole game goes without the reset guard and the short looks. post_codegen's last line says so; teach tools/card_pages.py the
@@ -64,10 +67,17 @@ Console: <CONSOLE>.
       (a short way that a key's default shuts for good, port 1580), tools/tests/windows_names_test.py (names the PC's headers take,
       1579), tools/tests/setting_scope_test.py (a setting read from another file than the one that hides it) and
       tools/cold_callers.py (a thread's loop compiled as cold code because its set-up is marked cold, 1566).
+      Offsets the range brought in, which a port at another XDK moves with the rest: `kDeviceOffsetScissorTestEnable` (d3d.h, port
+      2178; a static_assert compares it with the setter's) and `off::SegmentWrite` (d3d_native.h, port 2179; post_codegen's "WARNING
+      unhooked_d3d_check" says this game's). Built with a devkitA64 older than 16: tools/tests/section_tables_test.py says ALL OK, and
+      "nm app.elf | grep __start_rex" shows an address on each line, or the program has no keys at all (port 2181). After the sync
+      press the buttons that open the menu once: naughty-bear-nx's no longer did, and no log says so.
    b. Shaders. If the shader translator (app/thirdparty/reblue-XenosRecomp, shader_common.h) changed: make the shader
       package again (tools/switch_shaders.ps1) and then the DKSH cache (tools/deko3d_variant_cache.py, building.md
       section 3). If uam (app/thirdparty/uam) changed: build the uam tool again (target uam_tool) first, so the host shaders
-      and the cache are made with it. (Of the ports 988-1281, both changed: the shader package, uam and the cache once each.) A console log with "blocking (prebuild waits)" lines had cache misses: no GPU
+      and the cache are made with it. (Of the ports 988-1281, both changed: the shader package, uam and the cache once each.) An installer that writes deko3d_glsl.bin must
+      raise that package's tag with a changed translator: the new program would read the old package on the card beside a new
+      cache. A pipeline list from before version 9: tools/pipeline_list_upgrade.py first (port 1993). A console log with "blocking (prebuild waits)" lines had cache misses: no GPU
       numbers from it.
    c. Keys. A port the range brought in that is ON by default and changes pictures: look at this game's pictures with it.
       A new key that is OFF in the base and fixes this kind of fault: A/B it in this game, and turn it on in this game's
@@ -103,13 +113,27 @@ Console: <CONSOLE>.
 5. Build and check. The Switch build (and the PC build if the port has one). The tests the range added or changed
    (tools/tests: python ones directly, *.cmake with cmake -P, *.cpp with clang++ as their header says). In the emulator:
    boot, the game's usual route, pictures against the last ones before the sync, no errors in the log; the verify keys a
-   new port names (for example banjo_renut_snapshot_deltas_verify) where it touches what they check. Anything broken:
+   new port names (for example banjo_renut_snapshot_deltas_verify) where it touches what they check. Read both numbers of a check's line: "0 draws,
+   0 differ" checked nothing. A key added at the end of a toml lands in its last table ([input_p2]) and is not read: put it above the first [...]
+   line; since port 2164 the log's start says "NOT READ" and names such keys (banjo-nx lost two runs to it, 30 December 2026). The emulator has no fourth core, so
+   the command stage and the warm helper do not run there, and nothing said so (banjo-nx, 29 December 2026): put
+   banjo_deko3d_command_stage_any_core = true and banjo_deko3d_command_stage_verify = true into the emulator's test toml, never into the
+   game's own. Anything broken:
    find which commit (bisect the range by building halves), fix it or take that commit out for now, and say which.
    If the range has port 1800's new default (28 December 2026: renut_direct on, no render thread): run once with
    renut_direct_verify = true (0 differences), and on the console the heaviest scene with renut_direct true and false; where
-   the drawing thread sets the frame rate and false is faster, write renut_direct = false into the game's toml. Reported by
-   MasaGratoR: no render thread may be slower in a game with few draws (below 1,000 a frame) made by a very busy thread
-   (over 70 % of its core): do not leave the comparison out there.
+   the drawing thread sets the frame rate and false is faster, write renut_direct = false into the game's toml. A wait of the
+   port's own for the render thread (a hook that waits until a scene is drawn) has nobody to wait for then: it runs into its time
+   limit every frame. Sonic Transformed lost a quarter of its frames to one (13.7 fps, 17.8-19.1 without the wait). Let it ask
+   render_thread::DirectOn() and stand down.
+   MasaGratoR reported that no render thread may be slower in a game with few draws (below 1,000 a frame) made by a very
+   busy thread (over 70 % of its core). None of our games has shown that (30 December 2026). Few draws alone are no
+   reason for a render thread: Beautiful Katamari, well below 1,000 a frame, costs the same without one in its hub
+   (10.94 ms a frame against 10.97) and 2.4 % less in its levels, with 22 ms of input lag instead of 41. It cost 9.8 %
+   more at first; the work behind that could be taken out, which is easier with one thread. The games that lost frames
+   at first draw more (Sonic Transformed 1,370 to 4,300 a frame, Project Gotham Racing 3 and 4 and Nuts & Bolts 3,400 to
+   5,200). Not tried: few draws and a thread that busy at once (Katamari's is a quarter busy in the hub). For a game
+   like that do not leave the comparison out.
    If the range has ports 2083-2094 (29 December 2026: cheaper drawing without a render thread, from Table Tennis): run the
    code generator again (the short looks of port 2092 wait for app/generated/card_reach.h), then two runs of the heaviest
    scenes: one with tt_texture_page_hashes_verify, tt_fetch_words_kept_verify, tt_range_objects_verify,
@@ -117,6 +141,12 @@ Console: <CONSOLE>.
    objects off, so it needs a run of its own). No line of the log may say DIFFERENCE, "differs" or "changed under clean
    cards". A game that makes its own Direct3D objects: natives/tabletennis/setters/README.md. Then compare renut_direct
    true and false again: the balance has moved.
+   Without a render thread, look at the start too: guest threads at 50-100 % while the game loads and seconds without a picture are
+   workers that spin (port 2115: app/spin_waits.txt). And search the game's own files for waits on the render thread (a timeout, a
+   semaphore, "same frame"): without one the waiting thread is the game's own, and what it waits for comes only after it goes on.
+   Sonic & All-Stars Racing Transformed waited its whole 50 ms at every such place: 13.7 fps on the title instead of 51, and no error
+   in the log (30 December 2026). Ask render_thread::DirectOn() there. If the way without the wait shows something a frame late, count that
+   frame in the input lag comparison. A port with a BeginTiling of its own names that hook in app/config/frame_code.txt.
 
 6. The console, only if <CONSOLE> allows it. Arrange the Switch with the other port sessions first (the shared claim
    file); never take it mid-run. On the SD card touch only <SD_FOLDER> and delete nothing (renames only, put the player's

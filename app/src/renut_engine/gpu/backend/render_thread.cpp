@@ -27,6 +27,7 @@
 
 #include "renut_engine/perf/frame_stats.h"
 #include "renut_engine/gpu/guest/guest_memory.h"
+#include "renut_engine/gpu/guest/guest_records.h"  // port 2169: SetOursFastPlain
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/backend/direct_batch.h"  // port 1823 (tested: tools/tests/direct_batch_test.py)
 #include "renut_engine/gpu/backend/late_slack.h"  // tabletennis-nx (tested: tools/tests/late_slack_test.cpp)
@@ -1283,13 +1284,18 @@ uint32_t HeldMost() {  // this frame's (0: the key has no draw held, nor does a 
   for (uint32_t k = 0; k < 6; ++k)
     __builtin_prefetch(b + 64 * k);
 }
+}  // namespace
+[[gnu::noinline]] void AskHeldLines(const direct::HeldDraw &draw) { AskHeld(draw); }
+namespace {
 [[gnu::noinline, gnu::hot]] void RunHeld() {
   const uint32_t n = g_turn.spent.held;
+  const RunSomeHeld some = HeldRowWay();  // pgr4-nx, host slice 2, 2026-12-30: the plain draws among them by one loop of queued.cpp's (RunHeldPlains)
   g_turn.spent.Count(n);
   HeldCounts::Add(g_held_counts.runs, 1);
   HeldCounts::Add(g_held_counts.draws, n);
   g_turn.spent.most = g_push_look.hold;  // port 1875: the next row's
-  g_held.Run(g_turn.spent.held, [] { return std::unique_lock(State().mutex); }, AskHeld);
+  g_held.Run(g_turn.spent.held, [] { return std::unique_lock(State().mutex); }, AskHeld,
+             [some](const direct::HeldDraw *list, uint32_t count, uint32_t left) { return some ? some(list, count, left) : 0u; });
   HeldRowDone();  // port 1817
 }
 // The turn's holder, before anything of its own: the held draws, then what was left behind them.
@@ -2771,6 +2777,7 @@ void RefreshPushHot() {  // pgr4-nx (2026-12-11, A/B 611): once a frame (queued.
   static const bool word_key = REXCVAR_GET(renut_direct_one_word);
   look.hold_both.store(look.direct.load(std::memory_order_relaxed) && look.hold && look.hold_release && word_key && banjo::renut_gpu::g_ab_off_plain != 1281,
                        std::memory_order_seq_cst);  // port 1871
+  records::SetOursFastPlain(banjo::renut_gpu::g_ab_off_plain);  // port 2169 (guest_records.cpp OursFast)
   if (g_push_look_changes.load(std::memory_order_seq_cst) != changes) [[unlikely]] {  // (see DropUsualPush)
     look.usual.store(false, std::memory_order_seq_cst);
     look.direct.store(false, std::memory_order_seq_cst);

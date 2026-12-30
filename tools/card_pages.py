@@ -441,7 +441,10 @@ def step(ev, at, st, P, F, member, out, gives=False):
             f, A = e[1], e[2]; q = member.get(f)
             if out.calls is not None: out.calls.append((f, [get(st, x)[0] == SP[0] for x in A]))
             H = [w for w in P if hold('rex_card_run') in w[0]] if q and 'rex_card_run' in A else []
-            for w in [w for w in H if len([z for z in w[0] if z[0][:1] and z[0][0][0] == 'hold']) > 1]: change(w, w[0] - {hold('rex_card_run')}); H.remove(w)   # (kept in another local, too: looked at here)
+            for w in [w for w in H if len([z for z in w[0] if z[0][:1] and z[0][0][0] == 'hold']) > 1]:   # (kept in another local, too: looked at here, unless the member looks at it on every way; pgr4-nx, 2026-12-29)
+                H.remove(w)
+                if q[4:] == (True,): P.pop(w); out.entered.add(f)
+                else: change(w, w[0] - {hold('rex_card_run')})
             # what waits in rex_card_run alone is that member's to look at, from its first line on: walk's `first`
             if H: out.entered.add(f)
             H = [(w, P.pop(w)) for w in H]
@@ -589,13 +592,13 @@ def scan(path, hot, text=None):
         at = {f: k for k in G for f in k[:1]}
         for f in order:
             if f not in at or 'rex_card_run' not in info[f][0]: continue
-            try: c = walk(G[at[f]], member, True, True)[1]; member[f] = member[f][:2] + (c.hands, c.through)
+            try: Q, c = walk(G[at[f]], member, True, True); member[f] = member[f][:2] + (c.hands, c.through, not c.through and all(src for _, src in Q) and all(member.get(g, ())[4:] == (True,) for g in c.entered))
             except Odd: member[f] = member[f][:2] + (True, True)
     todo = sorted(G, key=lambda k: rank.get(k[0], 0)); res = {}
     while todo:
         k = todo.pop(0); f, a = k; again = k in res; known = again or want.get(f, set()) <= done; done.add(f)
         C = stack[f] if known else []; start = {x: SP for i, x in enumerate(info[f][0]) if C and all(i < len(c) and c[i] for c in C)} if hot else {}
-        try: F, c = walk(G[k], member, f in entered, any(member.get(f, ())[2:]), start)
+        try: F, c = walk(G[k], member, f in entered, any(member.get(f, ())[2:4]), start)
         except Odd as x: res[k] = [('unknown', f, a, a, 'not walked: %s' % x, None, '')], Count(); continue
         res[k] = [(kind, f, src, at, why, far, TL[src - 1].strip()[:150] if src else 'what the caller handed over') for (kind, src), (at, why, far) in F.items()], c
         for g, w in () if again else c.calls: stack[g].append(w)

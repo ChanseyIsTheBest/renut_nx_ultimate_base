@@ -138,6 +138,8 @@ A port whose renderer lacks these constants gets no copies (nothing to change). 
 2. **Predict.**
    `python tools/deko3d_variant_predict.py --sample LIST [--sample LIST2] --table out/deko3d_shaders/shader_cache_deko3d.cpp --glsl out/deko3d_shaders/glsl_opt --out predicted.txt`
    (options: `--min-score`, `--vs-pairings 24`, `--neighbours 10`, `--no-extra-for-seen`).
+   Its line "booleans the game turns freely" names switches, such as lights, that it combines by itself (port 2106; `--no-free-bools`: without).
+   Shaders still compiled in play are in deko3d.log ("uam: background run-time variant"): `tools/deko3d_variant_cache.py --runtime-log` adds them.
 3. **Calibrate the score cuts for the game.** ssasr-nx's are 95 %: 0.0908 and 99 %: 0.0063, read off its Ocean Ruin
    curve; they are not universal. Record two samples (a short one and a wider one, or the full list cut into its
    sessions), then `tools/predict_curve.py --sample SHORT --truth WIDE [--truth ...]` prints the variants and MB needed

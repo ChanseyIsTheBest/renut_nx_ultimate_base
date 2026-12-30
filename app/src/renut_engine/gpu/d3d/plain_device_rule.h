@@ -31,6 +31,13 @@ constexpr uint64_t PlainDeviceWord(const Hot &h, bool usual, uint32_t recording_
   return plain ? uint64_t(MarkOffset(h.dev_slot)) << 32 | h.dev_va : kNoPlainDevice;
 }
 
+// banjo-nx (2026-12-29, banjo_renut_recorders_plain, A/B 4258): the same word for a device that records a command buffer, from its entry in
+// the setters' map (its address above its slot; g_touch_map). None for the drawing device (a sink's slot) and for one without an entry.
+constexpr uint64_t RecordingDeviceWord(uint64_t map_entry, uint32_t va, uint32_t recording_slots) {
+  const uint32_t slot = uint32_t(map_entry);
+  return uint32_t(map_entry >> 32) == va && slot - 1 < recording_slots - 1 ? uint64_t(MarkOffset(slot)) << 32 | va : kNoPlainDevice;
+}
+
 // Bit 'slot': the setters of a device with that slot keep the tags of m_Pending words 2-4 out of it (Device::Dirty):
 // with tags_apart, slots 1 to recording_slots - 1 (the recording devices') and the delta chain's.
 constexpr uint32_t ApartSlots(bool tags_apart, uint32_t chain_slot, uint32_t recording_slots) {

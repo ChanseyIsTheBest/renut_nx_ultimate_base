@@ -39,6 +39,7 @@
 #else
 #include <rex/input/sdl/sdl_input_driver.h>
 #endif
+#include <rex/input/script_when.h>  // port 2172
 #include <rex/input/state_merge.h>
 #include <rex/input/xinput/xinput_input_driver.h>
 #include <rex/logging.h>
@@ -69,7 +70,10 @@ REXCVAR_DEFINE_BOOL(input_keystroke_repeat_held, true, "Input",
 REXCVAR_DEFINE_STRING(input_script, "", "Input",
                       "Test automation: button presses for user 0 as 'seconds:button,...' counted from the first input "
                       "poll (buttons A B X Y START BACK UP DOWN LEFT RIGHT LB RB, LS RS the sticks pressed in), each held 0.2 s, or as long as "
-                      "'@seconds' after the name says; the sticks pushed all the way with LSUP LSDOWN LSLEFT LSRIGHT "
+                      "'@seconds' after the name says; 'f' behind the time counts the game's frames, not seconds "
+                      "('900f:A', held 8 frames), and 'from-to/every' presses again and again ('20-60/2:A', "
+                      "'900-3000f/60:A'); 'SECONDS:W4000' stops the script's clock there until the game's frames have "
+                      "had 4000 draws or more for 3 s (a slow load); 'LS0.5/-1@2' tilts a stick half right and all the way down; the sticks pushed all the way with LSUP LSDOWN LSLEFT LSRIGHT "
                       "and RSUP RSDOWN RSLEFT RSRIGHT (e.g. '30:LSUP@2.5'), the triggers pulled all the way with LT RT "
                       "(e.g. '90:RT@300'). A button with '@Nr' is held for N of the game's controller reads from "
                       "the first at or after its time (at most 2 s): never missed, never carried into the next "
@@ -190,6 +194,11 @@ REXCVAR_DEFINE_INT32(input_rumble_hold_ms, 1000, "Input",
                      "vibration, ms (a stall or a pause that stops the game's pad updates). 0 = hold until "
                      "changed, as XInput does");
 namespace rex::input {
+
+namespace {
+std::atomic<uint32_t> g_script_frame_draws{0};
+}
+void NoteScriptFrameDraws(uint32_t draws) noexcept { g_script_frame_draws.store(draws, std::memory_order_relaxed); }  // port 2174
 
 // Port 543: the input_rumble_* keys as a tuning, every value clamped to its range (the shaper clamps again).
 RumbleTuning RumbleTuningFromCvars() {
@@ -383,9 +392,9 @@ InputDriver* InputSystem::DriverForDevice(DeviceId id) const {
 namespace {
 // input_script: (seconds, buttons) presses, parsed once.
 struct ScriptedPress {
-  double at;
+  ScriptWhen when;  // port 2172 (rex/input/script_when.h)
   uint16_t buttons;
-  double hold = 0.2;
+  double hold = kScriptHoldSeconds;  // (in what 'when' counts: seconds, or the game's frames)
   // katamari-nx (2026-11-01): a stick pushed all the way (axis 0-3: left x, left y, right x, right y).
   int axis = -1;
   int16_t value = 0;
@@ -395,6 +404,9 @@ struct ScriptedPress {
   // emulated GPU's runs). 0: held for 'hold' seconds, as before. 'seen': the reads that have seen it.
   int reads = 0;
   mutable int seen = 0;
+  mutable bool said = false;  // in the log
+  mutable double started = -1.0;  // the first look at or behind its time (ScriptHeld)
+  uint32_t wait_draws = 0;  // port 2174 (banjo-nx): not a press: the clock waits here for frames of so many draws (ScriptClock)
 };
 std::vector<ScriptedPress> ParseInputScript(const std::string& text);
 const std::vector<ScriptedPress>& InputScript() {
@@ -424,9 +436,10 @@ double ScriptSeconds();
 bool ScriptOtherConnected(uint32_t user_index) {
   const auto& script = InputScriptOther(user_index);
   if (script.empty()) return false;
-  double first = script.front().at;
-  for (const auto& press : script) first = std::min(first, press.at);
-  return ScriptSeconds() >= first - 2.0;
+  const double seconds = ScriptSeconds(), frames = double(rex::latency::SwapCount());
+  for (const auto& press : script)
+    if (press.when.frames ? frames >= press.when.at - 120.0 : seconds >= press.when.at - 2.0) return true;
+  return false;
 }
 std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
   {
@@ -441,19 +454,30 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
       at = end + 1;
       const size_t colon = item.find(':');
       if (colon == std::string::npos) continue;
-      const double seconds = std::atof(item.substr(0, colon).c_str());
+      const ScriptWhen when = ParseScriptWhen(item.substr(0, colon));
       std::string name = item.substr(colon + 1);
-      double hold = 0.2;
+      double hold = when.frames ? kScriptHoldFrames : kScriptHoldSeconds;
       int reads = 0;
       if (const size_t hold_at = name.find('@'); hold_at != std::string::npos) {
         const std::string spec = name.substr(hold_at + 1);
         if (!spec.empty() && (spec.back() == 'r' || spec.back() == 'R')) {  // pgr3-nx: '@Nr', N controller reads
-          reads = std::max(1, std::atoi(spec.c_str()));
-          hold = 2.0;
+          reads = when.period > 0.0 ? 0 : std::max(1, std::atoi(spec.c_str()));  // (a repeated press counts no reads)
+          if (reads) hold = when.frames ? 120.0 : 2.0;
         } else {
           hold = std::atof(spec.c_str());
         }
         name.resize(hold_at);
+      }
+      if (name.size() > 1 && name[0] == 'W' && name[1] >= '0' && name[1] <= '9') {
+        ScriptedPress wait{when, 0, 0.0};
+        wait.wait_draws = uint32_t(std::strtoul(name.c_str() + 1, nullptr, 10));
+        if (!when.frames && wait.wait_draws) out.push_back(wait);
+        continue;
+      }
+      if (ScriptTilt tilt; ParseScriptTilt(name, hold, tilt)) {
+        out.push_back({when, 0, tilt.hold, tilt.axis, tilt.x});
+        out.push_back({when, 0, tilt.hold, tilt.axis + 1, tilt.y});
+        continue;
       }
       static const std::pair<const char*, uint16_t> kButtons[] = {
           {"UP", 0x0001},    {"DOWN", 0x0002}, {"LEFT", 0x0004}, {"RIGHT", 0x0008}, {"START", 0x0010},
@@ -462,7 +486,7 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
           {"LS", 0x0040},    {"RS", 0x0080}};  // port 1024 (smwos-nx, 2026-12-26): the sticks pressed in
       for (const auto& [button, bits] : kButtons)
         if (name == button) {
-          ScriptedPress press{seconds, bits, hold};
+          ScriptedPress press{when, bits, hold};
           press.reads = reads;
           out.push_back(press);
         }
@@ -476,7 +500,7 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
                      // drives through a race).
                      {"LT", 4, 255},        {"RT", 5, 255}};
       for (const auto& stick : kSticks)
-        if (name == stick.name) out.push_back({seconds, 0, hold, stick.axis, stick.value});
+        if (name == stick.name) out.push_back({when, 0, hold, stick.axis, stick.value});
     }
     if (!out.empty()) REXLOG_INFO("input_script: {} presses scripted", out.size());
     return out;
@@ -485,7 +509,22 @@ std::vector<ScriptedPress> ParseInputScript(const std::string& text) {
 // Seconds since the first input poll (the script's clock).
 double ScriptSeconds() {
   static const auto start = std::chrono::steady_clock::now();
-  return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const double raw = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  // Port 2174 (banjo-nx): its wait items, 'SECONDS:W<draws>', hold it (user 0's script; the clock is one for all).
+  static ScriptClock clock = [] {
+    ScriptClock c;
+    for (const ScriptedPress& p : InputScript())
+      if (p.wait_draws) c.AddWait(p.when.at, p.wait_draws);
+    return c;
+  }();
+  if (!clock.Waits()) return raw;
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  int held = 0;
+  const uint32_t draws = g_script_frame_draws.load(std::memory_order_relaxed);
+  const double t = clock.Seconds(raw, draws, &held);
+  if (held) REXLOG_INFO("input_script: the clock {} at {:.1f} s, frames of {} draws; held {:.1f} s in all", held == 1 ? "waits" : "goes on", t, draws, clock.Shift());
+  return t;
 }
 // banjo-nx (2026-10-23, input_script_sticks): the sticks' random wander: segment k of 1.5 s eases from target k to
 // target k + 1, each target four values in [-28000, 28000] from a hash of k.
@@ -550,22 +589,20 @@ LivePad LiveInput() {
 // Buttons the script holds now for user 0 (the clock starts at the first poll); culdcept-nx: or user 1's script.
 // pgr3-nx (2026-12-01): 'read' is true for the game's controller read (GetState), which counts towards an '@Nr' press.
 uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript(), bool read = false) {
-  const double now = ScriptSeconds();
+  const double now = ScriptSeconds(), frames = double(rex::latency::SwapCount());
   uint16_t buttons = 0;
 #if !defined(__SWITCH__)
   if (&script == &InputScript()) buttons = uint16_t(LiveInput().buttons);
 #endif
   for (const ScriptedPress& press : script) {
-    if (press.axis < 0 && now >= press.at && now < press.at + press.hold &&
+    if (press.axis < 0 && !press.wait_draws && ScriptHeld(press.when, press.hold, now, frames, press.started) &&
         (press.reads == 0 || press.seen < press.reads)) {
       buttons |= press.buttons;
       if (read && press.reads > 0 && ++press.seen == press.reads)
-        REXLOG_INFO("input_script: {:04X} released after {} reads, {:.0f} ms after its time", press.buttons,
-                    press.reads, (now - press.at) * 1000.0);
-      static double logged = -1.0;
-      if (logged != press.at) {
-        logged = press.at;
-        REXLOG_INFO("input_script: pressing {:04X} at {:.1f} s", press.buttons, now);
+        REXLOG_INFO("input_script: {:04X} released after {} reads, at {:.2f} s", press.buttons, press.reads, now);
+      if (!press.said) {
+        press.said = true;
+        REXLOG_INFO("input_script: pressing {:04X} at {:.1f} s, frame {:.0f}", press.buttons, now, frames);
       }
     }
   }
@@ -573,7 +610,7 @@ uint16_t ScriptedButtons(const std::vector<ScriptedPress>& script = InputScript(
 }
 // The scripted stick pushes held now (katamari-nx, 2026-11-01); true when one is.
 bool ScriptedStickPushes(X_INPUT_GAMEPAD& pad, const std::vector<ScriptedPress>& script = InputScript()) {
-  const double now = ScriptSeconds();
+  const double now = ScriptSeconds(), frames = double(rex::latency::SwapCount());
   bool any = false;
 #if !defined(__SWITCH__)
   if (&script == &InputScript()) {
@@ -590,7 +627,7 @@ bool ScriptedStickPushes(X_INPUT_GAMEPAD& pad, const std::vector<ScriptedPress>&
   }
 #endif
   for (const ScriptedPress& press : script) {
-    if (press.axis < 0 || now < press.at || now >= press.at + press.hold) continue;
+    if (press.axis < 0 || !ScriptHeld(press.when, press.hold, now, frames, press.started)) continue;
     switch (press.axis) {
       case 0: pad.thumb_lx = press.value; break;
       case 1: pad.thumb_ly = press.value; break;

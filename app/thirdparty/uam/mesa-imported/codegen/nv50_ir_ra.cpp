@@ -2137,8 +2137,11 @@ RegAlloc::InsertConstraintsPass::condenseSrcs(Instruction *insn,
    // Port 2009, uam patch 41 (splatterhouse-nx, 2026-12-26): an export of the same words as an export before it in the block
    // reads that one's registers. A translated vertex shader writes zeros to each interpolator the game leaves alone, about 17
    // of them, and each had four registers of its own set to zero first. Off: flags2 bit 1048576.
-   if (insn->op == OP_EXPORT && !insn->getPredicate() && !insn->src(0).isIndirect(0) && !insn->src(0).isIndirect(1) &&
-       !(nv50_ir_get_banjo_flags2() & 1048576u)) {
+   // unleashed-deko3d (2026-12-30), uam patch 46: so does a texture read whose coordinates are the same words as those of a read
+   // before it in the block: a material's textures share theirs, and each read had a copy of its own. Off: flags2 bit 67108864.
+   const bool exports = insn->op == OP_EXPORT && !(nv50_ir_get_banjo_flags2() & 1048576u);
+   const bool coordinates = isTextureOp(insn->op) && a == 0 && !(nv50_ir_get_banjo_flags2() & 67108864u);
+   if ((exports || coordinates) && !insn->getPredicate() && !insn->src(0).isIndirect(0) && !insn->src(0).isIndirect(1)) {
       for (Instruction *m : constrList) {
          if (m->op != OP_MERGE || m->bb != insn->bb || m->getDef(0)->reg.size != size || !m->srcExists(b - a) ||
              m->srcExists(b - a + 1))
@@ -2397,7 +2400,9 @@ RegAlloc::InsertConstraintsPass::texConstraintGM107(TexInstruction *tex)
          // level that the first arg is, not necessarily to 4. This
          // requirement has not been rigorously verified, as it has been on
          // Kepler.
-         if (n > 0 && n < 3) {
+         // unleashed-deko3d (2026-12-30), uam patch 46: it is not: NAK, Mesa's newer compiler, gives one word any register and
+         // two an even one on Maxwell. Here a read's handle alone needed four free ones. Off: flags2 bit 134217728.
+         if (n > 0 && n < 3 && (nv50_ir_get_banjo_flags2() & 134217728u)) {
             if (tex->srcExists(n + s)) // move potential predicate out of the way
                tex->moveSources(n + s, 3 - n);
             while (n < 3)

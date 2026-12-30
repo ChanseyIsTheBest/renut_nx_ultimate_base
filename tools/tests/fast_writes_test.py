@@ -24,7 +24,7 @@ using u32 = uint32_t; using u8 = uint8_t;
 using namespace renut::gpu;
 namespace d3d { constexpr u32 kMaxRenderTargets = 4; }
 namespace plume { struct RenderRect { int left, top, right, bottom; }; enum class RenderFormat { OTHER, D32_FLOAT, D24 }; }
-struct PipelineKey { u32 point_sprite = 0, color_count = 0, color_mask = 0, depth_control = 0, stencil_ref_mask = 0; };
+struct PipelineKey { u32 point_sprite = 0, color_count = 0, color_mask = 0, depth_control = 0, stencil_ref_mask = 0; u32 sasrt_words[36] = {}; };
 enum Fwb { kFwVerify, kFwViewSync, kFwShadowDirtyRect, kFwAliasedColour };
 enum Ftb { kFtNotesQuick, kFtEdramStencil, kFtRrCovered, kFtDepthDiags };
 static bool Fw(uint64_t w, Fwb b) { return (w >> b) & 1; }

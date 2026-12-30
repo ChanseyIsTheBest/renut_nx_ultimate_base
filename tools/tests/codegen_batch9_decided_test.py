@@ -2,12 +2,15 @@
 """i1225_test_already_answered (tools/batch9/rn.py, decided()): a jump may only go where every way to it has answered its test (28 December 2026).
 Four faults: what one branch knew of `r3 >> 5` was taken for true wherever `r3 >> 5` is made again; the registers that `if (c) { r3 = ..; goto L; }` writes were not seen as written;
 an arm in braces that goes on behind itself was read as one that leaves; a loop with a second way in kept what only the first way knew.
+Port 2100: a value made of others was named by its whole history, which doubles with each step of `r5 = r5 | (r5 << 1)`: 22 steps took minutes, PGR3's code 72 minutes and 7.5 GB, and the rule was
+taken back. Now by a number: 300 steps have to be there at once.
 Bodies written out, then random ones: a small interpreter runs each, and every test that decided() calls answered has to come out as it says.
   python tools/tests/codegen_batch9_decided_test.py [FIRST COUNT]"""
 import collections
 import os
 import random
 import sys
+import time
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -189,6 +192,10 @@ def main():
     for name, (body, want) in GO.items():
         got = answers(body + END)
         check('goes: ' + name, got == want, got)
+    for name, step in (('or', 'r5.u64 | (r5.u32 << 1)'), ('xor', 'r5.u64 ^ (r5.u32 >> 1)'), ('rlwimi', '(__builtin_rotateleft32(r5.u32, 3) & 0xFF) | (r5.u64 & 0xFFFFFF00)')):
+        t = time.time()
+        got = answers(['\tr5.u64 = %s;' % step] * 300 + [CMP3 % ('r5', 0), '\tif (cr6.eq) goto loc_82000020;'] * 2 + END)
+        check('300 steps of %s, each made of the one before twice: answered at once' % name, got == [(303, False)] and time.time() - t < 20, (got, time.time() - t))
     first, count = (int(x) for x in sys.argv[1:3]) if len(sys.argv) > 2 else (0, 1200)
     n, ran, wrong = collections.Counter(), set(), []
     for seed in range(first, first + count):

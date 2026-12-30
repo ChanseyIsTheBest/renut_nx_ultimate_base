@@ -68,6 +68,7 @@ extern "C" unsigned RexSwitchProcessCoreMask(void);
 extern "C" unsigned RexSwitchSystemCoreThread(void);  // port 758
 extern "C" void RexSwitchForgetSystemCoreThread(unsigned handle);
 extern "C" bool RexSwitchCoreIdleSample(int core, unsigned long long* idle_ticks, unsigned long long* at_ticks);
+#include "rex/ui/overlay_frames.h"  // port 2180
 #include "rex/ui/stream_core_rule.h"  // port 1249
 #include "rex/ui/thread_blocks_rule.h"  // port 1261
 #include "rex/ui/switch_saltynx.h"
@@ -1371,6 +1372,7 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
  * block if it is missing, so the overlay can be opened at any time.
  */
 void StreamCoreStep();  // port 1249, below
+rex::ui::OverlayFrames g_overlay_frames;  // port 2180: what the overlay counts (counter 0 stays the game's own presents)
 
 struct TicOverlay {
   u64 tic = 0;
@@ -1380,7 +1382,7 @@ struct TicOverlay {
 
   void Boot(u64 now) {
     tic = now;
-    presented = CounterRead(0);
+    presented = g_overlay_frames.Count();
     // Publish what is known right away: the resolution is valid from the first instant (g_resolution
     // starts at 1280x720 and the game corrects it when choosing the video mode), so the overlay's RES
     // row can show up even before the first frame.
@@ -1396,7 +1398,7 @@ struct TicOverlay {
       return;
     }
     const double seconds = double(now - tic) / double(freq);
-    const u64 presented_now = CounterRead(0);
+    const u64 presented_now = g_overlay_frames.Count();
     const double fps = seconds > 0.0 ? double(presented_now - presented) / seconds : 0.0;
     media[pos] = fps;
     pos = (pos + 1) % 10;
@@ -1616,6 +1618,7 @@ void ProfilerMain(void*) {
   }
   // Port 758: the overlay's own thread, when the title asks for it; without one this loop goes on as it did.
   rex::ui::switch_saltynx::SetSliding(OverlayKey("switch_overlay_sliding_fps", 1) != 0);  // port 1243 (the toml is read by now)
+  g_overlay_frames.Enable(OverlayKey("switch_overlay_shown_frames", 1) != 0);  // port 2180
   if (OverlayKey("switch_overlay_own_thread", 0) &&
       R_SUCCEEDED(__real_threadCreate(&g_overlay_thread, OverlayMain, nullptr, nullptr, 0x10000, 0x2A, -2))) {
     g_overlay_own.store(true, std::memory_order_release);
@@ -2452,11 +2455,19 @@ void RexSwitchPerfIntervalSwap(unsigned vblanks) {
   g_interval_swap.store(vblanks, std::memory_order_relaxed);
 }
 
+// Port 2180 (naughty-bear-nx 4680d612): the frame generator's thread put an image on the display, a generated or a real one.
+void RexSwitchPerfShownFrame() {
+  if (g_overlay_frames.Shown(armGetSystemTick())) {
+    const uint32_t res = g_resolution.load(std::memory_order_relaxed);
+    rex::ui::switch_saltynx::Beat(res >> 16, res & 0xFFFF);
+  }
+}
+
 void RexSwitchPerfCount(unsigned id) {
   if (id < kCounterCount) {
     CounterOf(id).fetch_add(1, std::memory_order_relaxed);
   }
-  if (id == 0) {
+  if (id == 0 && g_overlay_frames.Presented(armGetSystemTick(), armGetSystemTickFreq())) {
     // Counter 0 is presents. The console overlay clears the "alive" mark and the resolution mark and
     // only waits 100 ms, so it has to be answered on every frame, not once per second. It is writing a
     // few bytes to shared memory.

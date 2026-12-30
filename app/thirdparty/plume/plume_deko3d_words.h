@@ -160,8 +160,8 @@ namespace plume::words {
         return to + count;
 #endif
     }
-    [[gnu::always_inline]] inline uint32_t *PushSwapped(uint32_t *w, uint64_t address, uint32_t uboSize, uint32_t offset, const void *data,
-                                                        uint32_t count, bool flush) {
+    // PushConstants' 7 words: 'count' words of data follow (banjo-nx, 2026-12-29: apart, for data in pieces).
+    [[gnu::always_inline]] inline uint32_t *PushHead(uint32_t *w, uint64_t address, uint32_t uboSize, uint32_t offset, uint32_t count) {
         w[0] = Each(0x8E0, 4);
         w[1] = (uboSize + 0xFFu) & ~0xFFu;
         w[2] = uint32_t(address >> 32);
@@ -169,7 +169,11 @@ namespace plume::words {
         w[4] = offset;
         w[5] = Value(0x68B, 0);
         w[6] = Same(0x8E4, 0) | (count & 0x1FFFu) << 16;
-        return Swap(w + 7, data, count, flush);
+        return w + 7;
+    }
+    [[gnu::always_inline]] inline uint32_t *PushSwapped(uint32_t *w, uint64_t address, uint32_t uboSize, uint32_t offset, const void *data,
+                                                        uint32_t count, bool flush) {
+        return Swap(PushHead(w, address, uboSize, offset, count), data, count, flush);
     }
 
     // dkCmdBufBindTextures, a graphics stage: 3 words and the handles.

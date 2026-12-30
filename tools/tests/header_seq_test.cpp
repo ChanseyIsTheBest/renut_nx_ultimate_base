@@ -5,6 +5,8 @@
 // Port 1643 (speed round, 2026-12-27): on frames that change by a few meshes the place that stays (a call the last frame did not
 // have is passed by) keeps the guess where the one that moved on lost it.
 // Port 1725: a jump that no call follows is taken back (the setters' list).
+// pgr4-nx, host slice 5 (2026-12-30): the place found again by two neighbours (HeaderPairs), on frames with another pass each time, halves
+// that take turns and things that change places; still frames and small changes do without it.
 // Port 1726: the reference counts' list keeps its place when it knows an AddRef from a Release, by mesh and by slot.
 // Build: clang++ -std=c++20 -O2 -pthread -I app/src tools/tests/header_seq_test.cpp && ./a.out (exit 0: all pass)
 #include "renut_engine/gpu/d3d/header_seq.h"
@@ -17,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+using renut::gpu::native::HeaderPairs;
 using renut::gpu::native::HeaderSeq;
 using renut::gpu::native::HeaderWords;
 
@@ -30,12 +33,16 @@ struct Guarded {
   uint32_t before[16];
   HeaderWords words;
   uint32_t after[16];
-  HeaderSeq seq{words};
+  HeaderPairs pairs;
+  uint32_t behind[16];
+  HeaderSeq seq{words, &pairs};
 };
-std::unique_ptr<Guarded> Make(int stay = 2) {
+std::unique_ptr<Guarded> Make(int stay = 2, bool pairs = false) {
   auto g = std::make_unique<Guarded>();
   for (uint32_t &w : g->before) w = 0xA5A5A5A5;
   for (uint32_t &w : g->after) w = 0xA5A5A5A5;
+  for (uint32_t &w : g->behind) w = 0xA5A5A5A5;
+  g->seq.is.pairs = pairs;
   g->seq.is.prefetch = 1;
   g->seq.is.two = 1;
   g->seq.is.stay = int8_t(stay);
@@ -49,6 +56,7 @@ bool Inside(const List &s, const uint32_t *p) {
 void Bounds(const Guarded &g) {
   for (const uint32_t w : g.before) Check(w == 0xA5A5A5A5, "the word before");
   for (const uint32_t w : g.after) Check(w == 0xA5A5A5A5, "the word after");
+  for (const uint32_t w : g.behind) Check(w == 0xA5A5A5A5, "the word behind the pairs");
   Check(Inside(g.seq, g.seq.read) && Inside(g.seq, g.seq.write), "the places");
   Check((g.seq.write >= g.seq.words + HeaderSeq::kList) == (g.seq.cur != g.seq.words), "the list that is written");
   Check((g.seq.read >= g.seq.words + HeaderSeq::kList) != (g.seq.cur != g.seq.words), "the list that is read");
@@ -119,6 +127,60 @@ Share Level(int stay, double change, uint32_t seed, int counts = 0, bool which =
       const uint32_t first = rng() % 380;
       for (uint32_t m = first; m < first + 20; ++m) (f % 20 == 9) ? (void)sight.erase(m) : (void)sight.insert(m);
     }
+  }
+  return {double(asked) / calls, double(searched) / calls};
+}
+// Host slice 5: a racing game's frames: a shadow pass, one of 'faces' passes by turns (0: none), the main pass and a mirror; 'change' of each
+// pass's meshes come or go from frame to frame, 'places' of them change places with one near by.
+Share Race(bool pairs, double change, double places, uint32_t faces, uint32_t seed, uint32_t *learned) {
+  std::mt19937 rng(seed);
+  std::vector<std::vector<uint32_t>> mesh(1500);
+  for (uint32_t i = 0; i < mesh.size(); ++i)
+    for (uint32_t j = 0, k = 3 + rng() % 6; j < k; ++j) mesh[i].push_back(rng() % 10 < 3 ? 0x800000 + rng() % 80 * 64 : 0x1000 + (i * 16 + j) * 64);
+  using Pass = std::vector<uint32_t>;
+  const auto some = [&](uint32_t n) {
+    std::set<uint32_t> s;
+    while (s.size() < n) s.insert(rng() % mesh.size());
+    return Pass(s.begin(), s.end());
+  };
+  Pass shadow = some(200), main_pass = some(420), mirror = some(80);
+  std::vector<Pass> face(faces);
+  for (Pass &p : face) p = some(120);
+  auto g = Make(2, pairs);
+  uint64_t calls = 0, asked = 0, searched = 0;
+  for (uint32_t f = 0; f < 140; ++f) {
+    std::vector<uint32_t> frame;
+    for (const Pass *p : {&shadow, faces ? &face[f % faces] : nullptr, &main_pass, &mirror})
+      if (p)
+        for (const uint32_t m : *p) frame.insert(frame.end(), mesh[m].begin(), mesh[m].end());
+    std::set<uint32_t> near[3];  // what the last calls asked for
+    for (size_t k = 0; k < frame.size(); ++k) {
+      std::set<uint32_t> &now = near[k % 3];
+      if (f > 2) ++calls, asked += near[0].count(frame[k]) || near[1].count(frame[k]) || near[2].count(frame[k]);
+      now.clear();
+      const bool step = Call(g->seq, frame[k], &now);
+      if (f > 2) searched += !step;
+    }
+    Bounds(*g);
+    g->seq.Frame();
+    Bounds(*g);
+    *learned += g->seq.learned;
+    const auto edit = [&](Pass &p) {
+      for (uint32_t e = 0; e < uint32_t(p.size() * change); ++e) {
+        if (rng() & 1) {
+          p.erase(p.begin() + rng() % p.size());
+        } else {
+          const uint32_t m = rng() % mesh.size();
+          p.insert(std::lower_bound(p.begin(), p.end(), m), m);
+        }
+      }
+      for (uint32_t e = 0; e < uint32_t(p.size() * places); ++e) {
+        const size_t a = rng() % p.size();
+        std::swap(p[a], p[std::min(p.size() - 1, a + 1 + rng() % 6)]);
+      }
+    };
+    for (Pass *p : {&shadow, &main_pass, &mirror}) edit(*p);
+    for (Pass &p : face) edit(p);
   }
   return {double(asked) / calls, double(searched) / calls};
 }
@@ -241,6 +303,44 @@ int main() {
       Check(now.searched < then.searched * (counts ? 0.75 : 1.0), "it searches less");
       Check(now.asked >= then.asked - (counts == 1 ? 0.02 : 0.0), "and asks for as many in time (by mesh: nearly)");
     }
+  }
+  struct {  // host slice 5
+    const char *what;
+    double change, places;
+    uint32_t faces;
+    double searched, asked;  // at most, at least
+  } const races[] = {{"the same frame", 0, 0, 0, 0.0, 0.99},         {"2 % come or go", .02, 0, 0, 0.03, 0.97},
+                     {"15 % change places", .02, .15, 0, 0.26, 0.74}, {"another cube face each frame", .02, 0, 6, 0.16, 0.84},
+                     {"two halves by turns", .02, 0, 2, 0.16, 0.84}};
+  for (const auto &race : races) {
+    Share now, then;
+    uint32_t learned = 0, never = 0;
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
+      const Share a = Race(true, race.change, race.places, race.faces, seed, &learned), b = Race(false, race.change, race.places, race.faces, seed, &never);
+      now.asked += a.asked / 3, now.searched += a.searched / 3, then.asked += b.asked / 3, then.searched += b.searched / 3;
+    }
+    std::printf("by pairs, %s: asked for in time %.1f %% (without %.1f %%), not at its place %.1f %% (%.1f %%), %u of 420 frames written down\n", race.what,
+                now.asked * 100, then.asked * 100, now.searched * 100, then.searched * 100, learned);
+    Check(!never, "switched off: no pairs");
+    Check(now.searched <= race.searched && now.asked >= race.asked, "the place is found again");
+    // (every call of the first frame is lost: 64 frames with pairs, one without, and again if that one loses many)
+    Check(learned == 3 * (race.places || race.faces ? 138 : 64), "small changes do without");
+  }
+  for (const uint32_t calls : {0u, 1u, 63u, 64u, 5000u, HeaderSeq::kMax, HeaderSeq::kMax + 500}) {  // any calls: the places stay inside
+    auto g = Make(2, true);
+    std::set<uint32_t> unused;
+    uint32_t learned = 0;
+    for (int f = 0; f < 12; ++f) {
+      for (uint32_t i = 0; i < calls; ++i) {
+        Call(g->seq, 64 * (1 + (f & 1 ? rng() % 9000 : (i * 7 + f) % 6000)), &unused);
+        if (i % 512 == 0) Bounds(*g);
+      }
+      Bounds(*g);
+      g->seq.Frame();
+      Bounds(*g);
+      learned += g->seq.learned;
+    }
+    Check((learned > 5) == (calls > 0), "written down when most are lost");
   }
   {  // one new call whose header stands five calls on: the place comes back
     auto g = Make();

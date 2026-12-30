@@ -20,6 +20,14 @@ enum class Verdict {
   kKept,   // a triangle in range after one past it: drawn whole, as before
 };
 
+// pgr4-nx, host slice 1, 2026-12-30: CutTriangles' question of one triangle, whether any of its three vertices lies past the range, from its least
+// and its greatest index and without the division: vertex >= size / stride is (vertex + 1) * stride > size. 'size' and 'stride' in bytes (stride
+// not 0, below 2^20).
+constexpr bool TrianglePast(uint32_t a, uint32_t b, uint32_t c, int64_t base, uint32_t size, uint32_t stride) {
+  const uint32_t low = a < b ? (a < c ? a : c) : (b < c ? b : c), high = a > b ? (a > c ? a : c) : (b > c ? b : c);
+  return base + int64_t(low) < 0 || (base + int64_t(high) + 1) * int64_t(stride) > int64_t(size);
+}
+
 // 'index(i)': the list's i-th index (byte-swapped already); 'base': the draw's base vertex; 'limit': stream 0's vertex
 // count by its fetch constant. Returns the triangles to draw.
 template <class IndexFn>

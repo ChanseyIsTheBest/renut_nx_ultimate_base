@@ -94,7 +94,7 @@ state = body(DRAW, 'void StoreFastStateLocked(')
 # Port 1605: such a draw may be a fast one: then the fast draw calls the hook. Both kept states know the shader for one.
 case = body(DRAW, 'uint8_t ShaderFastCase(')
 want(re.search(r'g\.composite \|\| g\.composite_earlier \|\| g\.ui_follow \? kCaseHooked', case), 'a shader the hook looks for is not one of its cases')
-want(re.search(r'f\.shaders_fast = ShadersMissWhy\(\*vs, device_ps,[^;]*\bcases\) == kFastWhyCount;\s*f\.hooked = \(cases & kCaseHooked\) != 0;', state),
+want(re.search(r'f\.shaders_fast = ShadersMissWhy\(\*vs, device_ps,[^;]*\bcases(?:, true)?\) == kFastWhyCount;\s*f\.hooked = \(cases & kCaseHooked\) != 0;', state),
      'a composite after itself may be a fast draw: no hook')
 fast = body(DRAW, 'int FastDrawLocked(')
 # Port 1603: the draw before's own two shaders are not asked again; only behind a draw of which they were found to be no composite's.
@@ -102,9 +102,9 @@ want(re.search(r'const bool shaders_stand = [^;]*vs == f\.vs && device_ps == f\.
      re.search(r'const bool same_shaders = [^;]*\bshaders_stand\b', fast), 'a composite again after itself is asked nothing')
 why = body(DRAW, 'u32 ShadersMissWhy(')
 want(re.search(r'cases = DrawSummaryOf\(vs\)\.fast_case \| \(device_ps \? DrawSummaryOf\(\*device_ps\)\.fast_case : 0u\);', why) and
-     re.search(r'if \(shaders_changed && !pk && !same_shaders\) \{(?:(?!\n  \}).)*ShadersMissWhy\([^;]*\bcases\);\s*hooked = \(cases & kCaseHooked\) != 0;'
+     re.search(r'if \(shaders_changed && !pk && !same_shaders\) \{(?:(?!\n  \}).)*ShadersMissWhy\([^;]*\bcases(?:, true)?\);\s*hooked = \(cases & kCaseHooked\) != 0;'
                r'(?:(?!\n  \}).)*return FastMiss\(why\);', fast, re.S), 'a composite may be a fast draw: no hook')
-want(re.search(r'bool hooked = f\.hooked && !\(shaders_changed && pk\);', fast) and re.search(r'if \(!current && !hooked\)\s*HostPacketKeep\(', fast),
+want(re.search(r'bool hooked = f\.hooked && !\(shaders_changed && pk\);', fast) and re.search(r'if \(!current && !hooked(?: && !skins)?\)[^\n]*\s*HostPacketKeep\(', fast),
      'a host packet brings a composite, and the fast draw does not know it')
 want(len(re.findall(r'\bhooked = ', fast)) == 3 and 'f.hooked = hooked;' in fast, 'the kept state does not say that its shader is a composite')
 want(len(re.findall(r'\breturn 1;', fast)) == 1 and re.search(r'if \(hooked && ps\)[^;]*HookedDrawnLocked\(\*ps, f\.targets\);\s*return 1;\s*$', fast),

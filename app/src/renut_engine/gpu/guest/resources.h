@@ -12,11 +12,14 @@
 #include <memory>
 #include <mutex>
 
+#include <string>
+
 #include <plume_render_interface.h>
 
 #include "renut_engine/gpu/d3d/d3d.h"
 #include "renut_engine/gpu/d3d/state_census.h"  // port 1640
 #include "renut_engine/gpu/guest/guest_records.h"
+#include "renut_engine/gpu/guest/recorded_shaders_rule.h"  // banjo-nx (2026-12-30)
 #include "renut_engine/gpu/guest/shader_look_rule.h"  // port 1640
 #include "renut_engine/gpu/render/fetch_filters.h"  // port 145
 #include "renut_engine/gpu/render/vertex_format.h"
@@ -25,6 +28,9 @@
 namespace renut::gpu {
 
 struct PositionProgram;  // port 1175: render/draw_cover_rule.h
+namespace position_program {
+struct Program;  // port 2166: render/position_program.h
+}
 struct PixelProgram;  // port 1538: render/unseen_rule.h
 struct StraightShader;  // port 1547: render/alpha_rule.h
 
@@ -111,6 +117,9 @@ struct ShaderRecord {
   // Port 1572 (tabletennis-nx): its destroy is on its way to the render thread (D3DResource_Destroy_hook, any thread: only by
   // __atomic_exchange_n). In the padding after the two flags above.
   uint8_t destroy_queued = 0;
+  // banjo-nx (2026-12-29, renut_shared_declarations): where g_shared_declarations has the declaration and strides of a vertex shader drawn
+  // without a declaration set (its bound ones, else its fetches'), in the last of this line's padding. 0: ask the record's own.
+  uint8_t shared_declaration = 0;
   // banjo-nx (2026-10-23, render-thread round): what every draw used to look up in memos keyed by the cache entry
   // (render/draw.cpp DrawSummaryOf): the float constant groups the shader reads (GroupSummary), whether it exports
   // (GatherMemExportStreams), whether an input is fetched by another index (DescribeBoundFetches). Made at the shader's
@@ -192,6 +201,9 @@ struct ShaderRecord {
   // Port 1175 (mf2_nx): a vertex shader's position as instructions the CPU can run for a full-screen pass's vertices
   // (render/draw_cover_rule.h), read from the microcode when made; null for a pixel shader or what that file does not run.
   std::shared_ptr<const PositionProgram> position;
+  // Port 2166 (renut_view_cull): what a vertex shader does to its position, for a box (position_program.h); null: not asked for, or it does more.
+  // ViewProgramOf's, which are kept.
+  const position_program::Program *view_program = nullptr;
   // Port 1181 (mf2_nx; renut_restore_exchange): its TEXCOORD0 the same way, and the texture a pixel shader does nothing but copy (its
   // fetch constant; -1: another shader, or the key off): 'copies_fetch', on the record's second line.
   std::shared_ptr<const PositionProgram> texcoord0;
@@ -221,6 +233,7 @@ static_assert(offsetof(ShaderRecord, last_binding) < 64 && offsetof(ShaderRecord
 [[gnu::visibility("hidden")]]  // (reached without the GOT)
 #endif
 extern ShaderLookSpan g_shader_look;
+void SyncSharedShaderRecords();  // banjo-nx (2026-12-29): the in-run A/B 4101's half taken over (AbApply)
 void SyncShaderLook();  // the key and the in-run A/B's half taken over (banjo_renut_tuning.cpp AbApply)
 // Port 1640: the renderer's own live shader record of 'kind' at 'shader_va', asked of the record itself; null: none, or one of the
 // game's own in place, or the look is off (then the ways below say). Any thread, no lock: the answer is what the registry would say.
@@ -283,6 +296,31 @@ ShaderRecord *FindShaderElsewhereLocked(u32 shader_va, RecordKind kind);
   }
   return shader_va ? FindShaderElsewhereLocked(shader_va, kind) : nullptr;
 }
+// banjo-nx (2026-12-30, banjo_renut_shaders_in_ops, A/B 4310): the records of the shaders set up in place, by number (guest/recorded_shaders_rule.h):
+// a recording thread writes them into its ops, a replayed draw takes them from there. Written by the render thread (ForgetShader and beside it).
+#if defined(__SWITCH__)
+[[gnu::visibility("hidden")]]  // (reached without the GOT)
+#endif
+extern recorded_shaders::Table g_recorded_shaders;
+void MakeRecordedShaderPlaces();
+// The records of a replayed draw's shaders, where its op says them ('numbers': the pixel shader's, the vertex shader's; 'generation': the
+// recording's). False: they are to be looked up. Render thread.
+struct ShaderPair {
+  ShaderRecord *vs = nullptr, *ps = nullptr;
+};
+[[gnu::always_inline]] inline bool RecordedShadersOf(const u32 *numbers, u32 generation, ShaderPair &shaders) {
+  if (generation != g_recorded_shaders.Now() || numbers[1] <= recorded_shaders::kNoShader || numbers[0] == recorded_shaders::kUnknown) [[unlikely]]
+    return false;
+  shaders.vs = g_recorded_shaders.RecordOf<ShaderRecord>(numbers[1]);
+  shaders.ps = numbers[0] == recorded_shaders::kNoShader ? nullptr : g_recorded_shaders.RecordOf<ShaderRecord>(numbers[0]);
+  return true;
+}
+// banjo_renut_shaders_in_ops_verify: what FindShaderLocked says of the same draw, and a line in the log when that is another.
+extern bool g_recorded_shaders_verify;
+extern uint64_t g_recorded_shaders_verified, g_recorded_shaders_differ, g_recorded_shaders_asked;
+ShaderPair VerifyRecordedShaders(u32 vs_va, u32 ps_va, ShaderPair named);
+// banjo-nx (2026-12-29): how the list of a frame's shaders did since the last call (the 10 s line's; empty: no frame).
+std::string ShaderOrderReport();
 // banjo-nx (2026-10-23): prefetches what FindShaderLocked will read for this shader (no other effect).
 void PrefetchShaderLocked(u32 shader_va, RecordKind kind);
 // banjo-nx (2026-10-27): the record's first lines when the memo holds the shader already (prefetches only).
@@ -323,6 +361,19 @@ const VertexDeclarationRecord *GuestDeclaration(u32 declaration_va);
 extern std::atomic<bool> g_own_declarations_seen;
 u32 OwnDeclarationNow(u32 device_va);
 const VertexDeclarationRecord *OwnDeclaration(u32 number, u32 declaration_va);
+
+// banjo-nx (2026-12-29, renut_shared_declarations): the declarations and strides that shaders bring themselves, one for all shaders with the
+// same (elements and strides compared whole). They are never changed and never freed. State().mutex.
+struct SharedDeclaration {
+  const VertexDeclarationRecord *declaration;
+  const u32 *strides;
+};
+struct SharedDeclarations {
+  SharedDeclaration of[256];
+  u32 count = 1;  // (0: none)
+  u32 records = 0, left_out = 0;  // shader records given one, and those behind a full list
+};
+extern SharedDeclarations g_shared_declarations;
 
 // The vertex shader's fetch declaration (see ShaderRecord::fetch_declaration).
 // Requires State().mutex.

@@ -217,6 +217,7 @@ static_assert(kDeviceOffsetSideBuffer == native::off::SideBuffer);
 constexpr u32 kE_OUTOFMEMORY = 0x8007000Eu;
 
 u32 g_ring_sink = 0;
+void RewindSegments(native::Device d);  // port 2179, above KickOff
 u32 g_ring_data = 0;
 std::atomic<u32> g_ring_data_offset{0};
 // Port 1406 (host code round, 2026-12-27): the three words RewindRing gives a device, as the device holds them (guest order), worked
@@ -585,6 +586,7 @@ u32 Direct3D_CreateDevice_hook(u32 /*adapter*/, u32 device_type, u32 /*unused*/,
   bytes[kDeviceOffsetFlags] |= kDeviceFlagNoHardware;
   bytes[kDeviceOffsetFlags2] |= kDeviceFlagImmediateFences;
   native::RewindRing(d);
+  RewindSegments(d);  // port 2179
 
   XenonGpuInitialize(d);
   if (title_device && !InitializeTitleDevice(d, present_parameters)) {
@@ -653,6 +655,36 @@ native::Device KickDevice(d3d::Device *device, u32 device_va) {
   return d;
 }
 
+// Port 2179 (naughty-bear-nx 4680d612, 2026-12-20): while a frame is tiled D3D puts its packets into segments of 4 KB that hang on the device
+// (native::off::SegmentWrite: where the next word goes, and its limit). BeginTiling and EndTiling are hooked, so none is ever made; but a function
+// of D3D's that no hook replaces (BeginZPass and EndZPass, ports 2008 and 2179, in a game that calls them) still writes there. With both words 0
+// its room check fails and it asks for a segment, which this device was never set up to give: in Naughty Bear the pointer was left at 8 and the
+// limit at 0xFFFFFFFC, so it wrote upward from guest address 0 and never asked again. The PC let it; the console has 2 MB mapped there, and the
+// first level ended at 0x00200000. The two words point into the ring sink now, as the ring's do, from the device's making on and again at each
+// KickOff. Nothing reads what is written.
+REXCVAR_DEFINE_BOOL(renut_segment_sink, true, "Renut",
+                    "The packets that D3D code without a hook writes while a frame is tiled go to memory of their own, like the ring's; "
+                    "without it they went to guest address 0 and up, which ends the game on the console after 2 MB. false: as before. "
+                    "Nothing changes in a game that writes none")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+void RewindSegments(native::Device d) {
+  if constexpr (native::off::SegmentWrite != 0) {
+    static const bool on = REXCVAR_GET(renut_segment_sink);
+    if (!on || !d || !g_ring_sink)
+      return;
+    const u32 begin = g_ring_sink, end = begin + RingSinkSize() - kRingSinkGuaranteeMargin;
+    const u32 write = d.W(native::off::SegmentWrite), limit = d.W(native::off::SegmentWrite + 4);
+    if (write == begin && limit == end) [[likely]]
+      return;
+    static std::atomic<bool> said{false};
+    if (limit == end && !said.exchange(true, std::memory_order_relaxed))
+      RGPU_INFO("[renut] D3D code of the game's without a hook wrote {} bytes of a tiled frame's packets (renut_segment_sink): look for BeginZPass "
+                "and EndZPass, or another function that stores at device +{:#x}", write - begin, native::off::SegmentWrite);
+    d.SetW(native::off::SegmentWrite, begin);
+    d.SetW(native::off::SegmentWrite + 4, end);
+  }
+}
+
 // PRING CDevice::KickOff() [0x821DFFF0]: hand the ring to the GPU. Nothing
 // consumes it here, so rewind it and return the new write pointer. A device
 // recording a command buffer (N&B records on worker threads with no-hardware
@@ -662,6 +694,7 @@ u32 KickOff_hook(u32 device_va) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
     return 0;
+  RewindSegments(native::DeviceOf(device_va));  // port 2179
   if (IsRecordingCommandBuffer(device_va)) {
     native::RewindRing(native::DeviceOf(device_va));
   } else {
@@ -676,6 +709,7 @@ void KickOffSegment_hook(u32 device_va) {
   auto *device = GuestPtr<d3d::Device>(device_va);
   if (!device)
     return;
+  RewindSegments(native::DeviceOf(device_va));  // port 2179
   native::RewindRing(IsRecordingCommandBuffer(device_va) ? native::DeviceOf(device_va) : KickDevice(device, device_va));
 }
 

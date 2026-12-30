@@ -68,6 +68,9 @@ PGO + LTO and copies in place for every game, and rewritten natives for the hot 
    70` sends every copy's hook to the original in alternate 4 s halves) removes scene noise for hooked copies.
    A port's own A/B targets: take numbers from 100000 up. (Port 188 kept 256-511 for ports; the base has since used
    numbers there and past 1000 itself. The key goes to 999999 since port 1553.)
+   Compare only halves of one picture: where the camera cuts between them the difference is the pictures' (a race on
+   2026-12-29: 2.6 ms "saved", 0.65 among the pairs with equal draws). `python tools/renut_ab_pairs.py LOG.. --from S --to S`
+   does that and says how many pairs are left (port 2128); measure where the picture stands still, and read such a run with `--fit` (port 2144).
    `python tools/ab_halves.py LOG` sums the halves per target (GPU, CPU, per draw); `--pairs` keeps only the lines
    whose halves are within 15 % of each other in draws a frame. Pick the half length and the number of targets so the A/B
    cycle does not match a loop of the game's own (banjo-nx, port 235: N&B's title loop repeats every ~180 s, as
@@ -441,6 +444,10 @@ llvm-mca -mtriple=aarch64 -mcpu=cortex-a57 -iterations=60 -instruction-info=0 -r
 (objdump is in `C:/devkitPro/devkitA64/bin`, llvm-mca in `C:/devkitPro/msys2/clang64/bin`.) "Total Cycles" / 60 is one pass. `-timeline
 -timeline-max-iterations=1 -timeline-max-cycles=0` shows who waits for whom: long rows of `=` are a chain of results to break up.
 
+**Count what the build really makes.** Assembly from a compiler call of your own needs the build target's options too, not only the
+source file's: without `-ffp-contract=off` the compiler joins multiplies and additions the real build keeps apart. pgr3-nx's loop counted
+50.1 cycles that way instead of 72.5. Taking the code from a linked Switch build, as above, avoids it.
+
 **Compare per item, weighted by the real call sizes**: cycles a pass / items a pass, plus what is done once a call. A loop that is
 twice as fast after a slow set-up loses on short calls.
 
@@ -468,6 +475,14 @@ What the operations cost in that model (LLVM 22.1.8; vectors of four floats; "ea
 Switch program's own instructions, copy and native, callees included, and prices what was executed. For natives that have no file of their
 own (the library's), two whole programs: `--programs COPIES.elf NATIVES.elf`, the first generated and built with their lines out of `hand.txt`. The
 README beside it says what its lines mean.
+
+**Counted against the copy behind it, a native looks better than it is** (pgr4-nx, 2026-12-29). That copy is declared `noinline` and `cold`
+(`native_copy_form()` in tools/localize_native.py): the compiler makes it small, not fast, and it is a call. Without the native the same function is an
+ordinary one, compiled for speed and often put into its callers. So for a small function (copies of 5 to 50 cycles) a native near 80 % is no gain; `--programs`,
+with a program that was built without the native, counts the two as they really run.
+
+**Look at the share first.** In PGR4 about half of the natives cost over 80 % of their copy, but on the console's race profile all those together are 4.6 % of the busy
+samples, 4.2 % of it in one function. Take the small ones out at the next generation (`# out` costs nothing) and spend the work on the one that shows.
 
 ### 3.6 The bench
 
@@ -521,6 +536,10 @@ guest's stack. Without that test the game went from 55.2 to 59.9 fps.
 - **Time it on the console, in one run**: native or copy by chance at each call, or all natives off and on every few seconds
   (`banjo_renut_ab_target`; Table Tennis' number is 900). Two runs of a game differ by more than one native gives. For what a player gets, run
   once with everything on.
+- **Test decisions at their edge.** A native that decides (inside or outside, in front or behind) and is wrong by one unit in the last place
+  passes any number of random scenes: pgr3-nx's faulty copy gave 0 differences until inputs lay within a few units of the decision.
+- **Dismissing items in groups pays only when most go.** Bounds over a group cost about 8.8 cycles an item on this core (byte order, four
+  minimum/maximum steps) when the data has to be read anyway: worth it from about half the items dismissed (pgr3-nx, 30 December 2026).
 - **A native that does not win on the console comes out**, whatever llvm-mca said.
 - **Its on/off key must be a constant of the Switch build** (port 2079): a game's own natives go into `app/src/cpu/hot/own_natives.h` by address, with the
   keys `<game>_hand_natives` and `<game>_hand_off`. The start of the log says "the hand natives' keys are fixed in this build: 0 of N off", and N has to be

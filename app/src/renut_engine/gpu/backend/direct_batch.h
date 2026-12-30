@@ -39,8 +39,10 @@ public:
   }
   // All of them, in order. 'lock' gives what is held around a few of them, 'ask' asks for a draw's lines. What a draw pushes itself is
   // left behind them all (the turn is taken), as behind a run of the render thread's.
-  template <typename Lock, typename Ask>
-  void Run(uint32_t &held, Lock &&lock, Ask &&ask) {
+  // pgr4-nx, host slice 2, 2026-12-30: 'some(list, count, left)' may run the first of 'list' itself, 'count' at most, and says how many it has run ('left'
+  // are held behind the list's start in all: the lines of the one behind its last are its to ask for). 0: the first goes by its own function.
+  template <typename Lock, typename Ask, typename Some>
+  void Run(uint32_t &held, Lock &&lock, Ask &&ask, Some &&some) {
     const uint32_t n = std::exchange(held, 0);
     if (n)
       ask(draws_[0]);
@@ -48,6 +50,10 @@ public:
       const uint32_t end = std::min(n, at + kAtOnce);
       [[maybe_unused]] const auto hold = lock();
       do {
+        if (const uint32_t ran = some(static_cast<const HeldDraw *>(draws_ + at), end - at, n - at)) {
+          at += ran;
+          continue;
+        }
         const HeldDraw &draw = draws_[at];
         if (++at < n) {
           ask(draws_[at]);
@@ -56,6 +62,10 @@ public:
         draw.fn(draw.arg);
       } while (at < end);
     }
+  }
+  template <typename Lock, typename Ask>
+  void Run(uint32_t &held, Lock &&lock, Ask &&ask) {
+    Run(held, lock, ask, [](const HeldDraw *, uint32_t, uint32_t) { return 0u; });
   }
 
 private:

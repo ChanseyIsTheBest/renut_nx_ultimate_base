@@ -14,7 +14,7 @@ its switch. A new port starts from here instead of from one game's copy.
 > functions) is katamari-nx's. The renderer, the shader translator, plume, the SDK and the tools are the shared part. You
 > need your own copy of a game to build anything; this repository holds no game files and no code generated from a game.
 
-## What's new for players (29 December 2026)
+## What's new for players (30 December 2026)
 
 Since the update of 21 December. Ports built on this base get these with their next sync.
 
@@ -27,15 +27,17 @@ Since the update of 21 December. Ports built on this base get these with their n
 - New: dynamic frame generation, which aims for 60 fps even when the game runs below 30, thanks to youlaX
 - LSFG frame generation at about half the GPU cost, thanks to KazekiKitten; works at 360p/480p, can build its shaders on the Switch, memory leak fixed
 - Much lower CPU use (about 40% less in our Katamari test scene) from better generated code and removing the render thread (idea by masagrator)
+- Games that draw a lot need several milliseconds less a frame on their busiest thread (measured on the Switch in Banjo-Kazooie: Nuts & Bolts and Project Gotham Racing 4)
+- Shaders wait less for their textures, so the graphics chip has less to do (Katamari 1.5%, Sonic Unleashed about 20%); needs a shader file made with this version
 - About a third less input lag: in Katamari, our test example, 39 ms instead of 57 ms from reading the controller to the finished picture
 - .nro files over a third smaller, less memory used
 - New: rumble strength, dead zone and response per stick, Switch Frame Tap support
 - New: mods folder
 - Fixed: crash when docking/undocking on firmware 23.0.1, rare freezes at start, a crash after long play, a GPU hang, settings resetting, achievements damaged by a full SD card
-- Fixed in some games: objects or menus going black, flickering, wrong small pictures, slow motion, sound breaking up
+- Fixed in some games: objects or menus going black, flickering, wrong small pictures, slow motion, sound breaking up, a crash on leaving a second game on the same disc (Geometry Wars in Project Gotham Racing 3 and 4)
 - A game no longer closes because a folder on the SD card can't be read
 - Fixes and optimisations from 20+ other ports
-- Note: games with few draws (under 1,000 a frame) and one very busy thread (over 70% of a core) may run slower without the render thread, as reported by masagrator. To bring it back, set renut_direct = false in the game's .toml
+- Note: masagrator reported that games with few draws (under 1,000 a frame) and one very busy thread (over 70% of a core) may run slower without the render thread. None of our games has shown that so far, Katamari included. To try a game with it, set renut_direct = false in its .toml
 
 ## What's in it
 
@@ -52,7 +54,7 @@ Every fix, with its source port and commit, the evidence for it, how it was test
 | Shader translator and passes | each fetch's own filters and LOD bias, the cube op, tessellation, indexed literals, raw vertex fetch; the fetch spec, plain fetches, the shader rounds (GPU items with in-run A/B targets), early alpha kill, the vertex fetch types | vivapinata-nx, kameo-nx, sasrt-nx, banjo-nx, feedingfrenzy-nx, dishonored-nx |
 | Renderer speed | small captures, the stream cache, NEON delta masks, the texture memo, specialised pipelines, resolves skipped or copied, the render queue as a lock-free ring, dynamic resolution, SMAA | bangaio-nx, kameo-nx, sasrt-nx, vivapinata-nx, sa2-nx, dishonored-nx |
 | Generated code and machine copies | the post-codegen passes (flush-mode flow, single floats, vector forms, dcbz as DC ZVA, stack forwarding); machine copies of hot functions in place, with whole-program register liveness and a guard that compares them with the original; the [memory predictor](docs/memory-predictor.md), which fetches a game's data before it asks | banjo-nx, sa2-nx, sasrt-nx, blur-nx, katamari-nx |
-| Hand-written natives | [natives/](natives/README.md): every port's, 1901 from 43 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
+| Hand-written natives | [natives/](natives/README.md): every port's, 1985 from 44 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
 | Memory, threads, audio, SDK | a memory governor, guest thread stacks pooled (8 MB each), the SDK in the Switch's LTO and PGO, event waits on an address, lock-free XMA kicks (off), the XMA frame cache, rumble, guest sign-in for players 2-4, the time asleep not reaching the game, multi-disc games, LZ4-packed game files | sasrt-nx, blur-nx, feedingfrenzy2-nx, mk9-nx, ds3-nx, LostOdysseyRecomp |
 
 </div>

@@ -24,6 +24,7 @@ CPP = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <random>
 #include <thread>
 using namespace renut::gpu::direct;
 struct Item { std::function<void()> work; };
@@ -34,7 +35,7 @@ std::mutex state;                     // State().mutex
 std::atomic<uint32_t> most{32};       // PushLook::hold
 bool first = true;                    // (false: broken on purpose)
 std::atomic<int> inside{0}, faults{0};
-std::atomic<uint64_t> rows{0}, full{0}, in_rows{0};
+std::atomic<uint64_t> rows{0}, full{0}, in_rows{0}, by_some{0};
 int in_lock = 0;                      // draws in this hold of the lock (the holder's)
 const void *asked[2] = {};            // the last two draws whose lines were asked for: this one's, and the next one's already
 std::mutex said_lock; std::vector<const char *> said;
@@ -83,7 +84,19 @@ void RunHeld() {
   ++rows, in_rows += n;
   asked[0] = asked[1] = nullptr;
   in_row = true;
-  held.Run(turn.spent.held, [] { in_lock = 0; return std::unique_lock(state); }, [](const HeldDraw &d) { asked[0] = std::exchange(asked[1], d.arg); });
+  const auto ask = [](const HeldDraw &d) { asked[0] = std::exchange(asked[1], d.arg); };
+  // (pgr4-nx, host slice 2: some at a time by the caller's own loop, as queued.cpp RunHeldPlains: as many as it likes of those it is given)
+  held.Run(turn.spent.held, [] { in_lock = 0; return std::unique_lock(state); }, ask, [&](const HeldDraw *list, uint32_t count, uint32_t left) {
+    static std::minstd_rand rng(4601);  // (the turn's holder's)
+    const uint32_t some = rng() % 3 ? rng() % (count + 1) : 0;
+    if (!count || count > HeldDraws::kAtOnce || count > left) Fault("so many are not left");
+    for (uint32_t k = 0; k < some; ++k) {
+      if (k + 1 < left) ask(list[k + 1]);
+      list[k].fn(list[k].arg);
+    }
+    by_some += some;
+    return some;
+  });
   in_row = false;
 }
 void RunWaiting() {
@@ -282,6 +295,7 @@ int main(int argc, char **argv) {
   if (turn.Left() || turn.spent.held) Fault("something is left");
   if (door.flag || door.who || chain_draws != asked_for + undone) Fault("the drawing side's lock");
   if (one_word < 2 && (at_once < 100000 || within < 2000)) Fault("too few with one exchange");
+  if (first && in_rows > 10000 && by_some < in_rows / 10) Fault("too few by the caller's own loop");
   std::printf("%d faults; %llu draws and items, %llu of them in %llu rows (%llu full), %llu pushed by draws\n", faults.load(), (unsigned long long)draws,
               (unsigned long long)in_rows.load(), (unsigned long long)rows.load(), (unsigned long long)full.load(), (unsigned long long)done);
   std::fflush(stdout);

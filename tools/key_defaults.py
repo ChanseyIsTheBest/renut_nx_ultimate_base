@@ -25,7 +25,7 @@ class Unknown:
 UNKNOWN = Unknown()
 VA, BYTES, SLOT = 0x40123400, 0x140123400, 21
 # What is no key: its value in a run nobody measures or checks, on the Switch, for the drawing device.
-KNOWN = {'Deko3D': 'Deko3D', 'true': True, 'false': False, 'g_banjo_store_cards': True, 'nullptr': 0, 'g_ab_off_plain': 0, 'g_ab_off': 0, 'ab': 0}
+KNOWN = {'Deko3D': 'Deko3D', 'true': True, 'false': False, 'g_banjo_store_cards': True, 'g_banjo_card_groups': True, 'nullptr': 0, 'g_ab_off_plain': 0, 'g_ab_off': 0, 'ab': 0}
 DRAWING = {'g_marks_failed': False, 'g_layout_mismatch': False, 'g_tags_narrow': False, 'c.guard_ready': True, 'device_va': VA, 'h.dev_va': VA,
            'sh.dev_va': VA, 'bytes': BYTES, 'sh.dev_bytes': BYTES, 'slot': SLOT, 'h.dev_slot': SLOT}
 CASTS = ('bool', 'int', 'u8', 'u16', 'u32', 'u64', 'int8_t', 'uint8_t', 'uint32_t', 'uint64_t', 'i32', 'float', 'size_t')
@@ -36,6 +36,8 @@ DO = {'|': lambda a, b: int(a) | int(b), '^': lambda a, b: int(a) ^ int(b), '&':
       '!=': lambda a, b: a != b, '<': lambda a, b: a < b, '>': lambda a, b: a > b, '<=': lambda a, b: a <= b, '>=': lambda a, b: a >= b,
       '<<': lambda a, b: a << b, '>>': lambda a, b: a >> b, '+': lambda a, b: a + b, '-': lambda a, b: a - b, '*': lambda a, b: a * b,
       '/': lambda a, b: a // b, '%': lambda a, b: a % b}
+# a variable a function declares: a type, then its name, then its value or its end
+OWN = re.compile(r'(?<![\w.>])(?!(?:return|else|case|goto|new|delete|throw|static|typename|using|namespace)\b)(?:[\w:]+(?:<[^<>;{}]*>)?)[\s*&]+(\w+)\s*(?:=(?!=)|[;{])')
 NOT_NAMES = ('if', 'for', 'while', 'switch', 'catch', 'return', 'sizeof', 'alignas', 'decltype')
 
 
@@ -101,9 +103,14 @@ class Sources:
                 n = os.path.relpath(p, ROOT).replace('\\', '/')
                 t = self.text.get(n) or open(p, encoding='utf-8', errors='replace').read()
                 if 'REXCVAR_DEFINE_' in t:
-                    self.keys.update((m[1], m[2].strip()) for m in re.finditer(r'REXCVAR_DEFINE_\w+\(\s*(\w+),\s*("[^"]*"|[^,]+),', t))
+                    # (port 2115, banjo-nx: BANJO_SWITCH_DEFAULT(on the Switch, elsewhere) is the Switch's value here, not the text "BANJO_SWITCH_DEFAULT(true")
+                    self.keys.update((m[1], re.sub(r'^BANJO_SWITCH_DEFAULT\(\s*', '', m[2]).strip())
+                                     for m in re.finditer(r'REXCVAR_DEFINE_\w+\(\s*(\w+),\s*("[^"]*"|[^,]+),', t))
         # (tabletennis-nx, 2026-12-28: a port's own file by its own name, <game>_switch_defaults.toml)
-        toml = open(sorted(glob.glob(ROOT + '/app/*_switch_defaults.toml'))[0], encoding='utf-8').read()
+        files = sorted(glob.glob(ROOT + '/app/*_switch_defaults.toml'))
+        if not files:  # (port 2119, banjo-nx: it had none, and every test that asks here stopped with an IndexError)
+            print("key_defaults: no app/<game>_switch_defaults.toml: the keys' own defaults alone")
+        toml = open(files[0], encoding='utf-8').read() if files else ''
         for m in re.finditer(r'^(\w+)\s*=\s*("[^"]*"|[^\s#]+)', toml, re.M):
             if m[1] in self.keys:
                 self.keys[m[1]] = m[2]
@@ -251,6 +258,14 @@ class Value:
             if self.take() != ')':
                 raise ValueError('no bracket: ' + self.e[:60])
             return v
+        m = re.match(r'[^\[\]]*\]\s*(?:\(\s*\)\s*)?(?:->\s*[\w:]+\s*)?(?=\{)', self.e[self.i:]) if t == '[' else None
+        if m:  # (port 2108, a value made in place: [] {..; return x;}())
+            start = self.i + m.end()
+            end = closing(self.e, start)
+            called = re.match(r'\s*\(\s*\)', self.e[end:])
+            if called:
+                self.i = end + called.end()
+                return self.returned(self.e[start + 1:end - 1], 'a value made in place', self.where)
         if t[0] == '"':
             return t.strip('"')
         if t[0].isdigit():
@@ -401,7 +416,7 @@ class Value:
             return self.lost(n)  # (port 1814: made in several steps, its first value is not what it is at the end)
         for m in re.finditer(f, self.where):
             e = upto(self.where, m.end())
-            if not re.search(r'\b%s\b' % re.escape(n), e):
+            if not re.search(r'\b%s\b' % re.escape(n), re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', e)):  # (a word of a line it logs is not the variable)
                 return self.again(e)
         return self.set_elsewhere(n, '.' in n, space)
 
@@ -435,6 +450,8 @@ class Value:
             where = s.around(start)
             if not where:
                 continue  # (at file level: its first value)
+            if not part and not n.startswith('g_') and n in OWN.findall(where):
+                continue  # (port 2108: that function's own variable, whatever another one calls the same: RR6's 'on')
             try:
                 v = Value(s, e, where, self.depth + 1).v
             except (ValueError, IndexError, TypeError, KeyError):

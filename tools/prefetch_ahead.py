@@ -86,8 +86,8 @@ RULES = os.path.join(ROOT, 'app', 'src', 'cpu', 'hot', 'prefetch_ahead.txt')
 FUNC = re.compile(r'^DEFINE_REX_FUNC\w*\(sub_([0-9A-F]{8})\) \{')
 NOTE = re.compile(r'^\t// [a-z][\w.]*(?: |$)')
 LOAD = re.compile(r'^\t((?:ctx\.|l_|ll_)?r\d+)\.u64 = REX_LOAD(?P<d>_D)?_U32\((?P<args>.+)\);\s*$')
-# Any plain load, for the rules that need its address only.
-FROM = re.compile(r'^\t[^/]*\bREX_LOAD(?P<d>_D)?_[UF](?:8|16|32|64)(?:_R)?\((?P<args>[^()]+(?:\([^()]*\)[^()]*)*)\)')
+# Any plain load, for the rules that need its address only (rr6-nx, 2026-12-30: F64ANY too, tools/float_loads.py's lfs: three rules had no load).
+FROM = re.compile(r'^\t[^/]*\bREX_LOAD(?P<d>_D)?_[UF](?:8|16|32|64(?:ANY)?)(?:_R)?\((?P<args>[^()]+(?:\([^()]*\)[^()]*)*)\)')
 # A vector's load (lvx, lvlx, lvrx, ...): the statement in front of it that works out its address.
 VECTOR = re.compile(r'^\t// lv\w+ ')
 ATOMIC = re.compile(r'^\t// l[wd]arx ')     # port 1856

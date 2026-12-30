@@ -19,6 +19,7 @@ namespace plume {
         if (!p->valid || b.uboCount > std::size(b.uboAddress) || b.ssboCount > std::size(b.ssboAddress) ||
             b.textureCount > std::size(b.textures) || b.imageCount > std::size(b.images))
             return false;
+        cl->endPrePass(Deko3DPrePassStats::kBuffers);  // port 2173
         cl->setPipeline(computePipeline);
         Deko3DFlushDescriptorInvalidate(*cl);
         if (b.uboCount) {
@@ -49,6 +50,7 @@ namespace plume {
 
     void Deko3DAliasBarrier(RenderCommandList *commandList) {
         auto *cl = static_cast<Deko3DCommandList *>(commandList);
+        cl->endPrePass(Deko3DPrePassStats::kUsed);  // port 2173
         cl->flushBarriers();
         cl->emitBarrier(DkBarrier_Full, DkInvalidateFlags_Image);
     }

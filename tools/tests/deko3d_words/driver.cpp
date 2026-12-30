@@ -160,6 +160,14 @@ static void giveNumbers(auto &p) { if constexpr (requires { p.groupNumber; }) De
 // Port 1666: constants as the guest has them. (The tree before it: turned round first, as the command stage did.)
 static void pushSwapped(RenderCommandList *cl, uint64_t address, uint32_t ubo, uint32_t offset, const uint32_t *v, uint32_t size, bool flush) {
 #if __has_include("plume_deko3d_words.h")
+    // banjo-nx (2026-12-29): every other one of whole 64 bytes from pieces that lie apart (Deko3DPushUniformGathered): the same number.
+    static uint32_t calls = 0;
+    if (size % 64 == 0 && calls++ % 2) {
+        static uint8_t apart[64][80];
+        const uint8_t *from[64];
+        for (uint32_t k = 0; k < size / 64; k++) { from[k] = apart[(k * 37 + calls) % 64] + (k % 2) * 16; memcpy(const_cast<uint8_t *>(from[k]), v + k * 16, 64); }
+        return Deko3DPushUniformGathered(cl, address, ubo, offset, from, size / 64, flush);
+    }
     Deko3DPushUniformSwapped(cl, address, ubo, offset, v, size, flush);
 #else
     uint32_t turned[256];

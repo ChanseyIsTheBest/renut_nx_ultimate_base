@@ -14,6 +14,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import ult_port_sync as u  # noqa: E402
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 SUBJECTS = ['Port 900: a', 'Ports 908 and 909: b', 'Port 906 fix: c', 'Ports 945-947: d', 'Prompts: e', "Port 907's figures"]
 
 
@@ -49,6 +51,33 @@ class TestRange(unittest.TestCase):
     def test_skip_only_the_named(self):
         got = u.ports_in_range(self.repo, '%s..HEAD' % self.start, {908, 945})
         self.assertEqual([n for n, _ in got], [900, 906, 0, 907])  # an unnumbered commit is never skipped
+
+    def test_a_commit_by_either_git(self):
+        """port 2114 (sa2-nx): devkitPro's git loses the braces of `rev^{commit}` when a Windows program starts it: "is no commit" for every one"""
+        gits = ['git'] + [p for p in ('C:/devkitPro/msys2/usr/bin/git.exe', 'C:/Program Files/Git/cmd/git.exe') if os.path.isfile(p)]
+        real = subprocess.run
+        for exe in gits:
+            seen = []
+
+            def run(cmd, **kw):
+                seen.append(cmd)
+                return real([exe] + cmd[1:], **kw)
+            u.subprocess.run = run
+            try:
+                self.assertTrue(u.is_commit(self.repo.replace(os.sep, '/'), self.start), exe)
+                self.assertTrue(u.is_commit(self.repo.replace(os.sep, '/'), self.start[:9]), exe)
+                self.assertFalse(u.is_commit(self.repo.replace(os.sep, '/'), 'nosuch'), exe)
+                self.assertFalse(u.is_commit(self.repo.replace(os.sep, '/'), 'HEAD:f.txt'), exe)
+            finally:
+                u.subprocess.run = real
+            self.assertFalse([c for c in seen if any(ch in ''.join(c[3:]) for ch in '{}*?')], 'nothing such a git takes for a pattern')
+
+    def test_katamaris_own_files_stay_behind(self):
+        """port 2114 (sa2-nx): files that hook the game at Katamari's addresses; the shared code behind Katamari's name is taken"""
+        own = [os.path.join('app/src/cpu', f).replace(os.sep, '/') for f in os.listdir(os.path.join(ROOT, 'app', 'src', 'cpu')) if f.startswith('katamari_')]
+        for f in own + ['app/src/cpu/katamari_wmv_ffmpeg.cpp']:
+            self.assertTrue(f.startswith(u.SKIP_PREFIX) and f not in u.TAKEN, f)
+        self.assertTrue('app/src/katamari_keys.cpp' in u.TAKEN)
 
 
 if __name__ == '__main__':

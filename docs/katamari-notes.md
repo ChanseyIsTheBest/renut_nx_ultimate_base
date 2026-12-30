@@ -113,7 +113,9 @@ and image dump, never the base game.
   hand: EndIndexedVertices is `sub_824D9CE8` (`Ring = VerticesRingEnd`, then a kick unless Flags has 0x80): on
   Renut's devices, which carry the no-hardware flag 0x80, the game's code does exactly what Renut's hook does, so it
   stays unhooked; BeginIndexedVertices `sub_824D97B8` (0.85 against N&B's `sub_8263EDA0`, called once from
-  `0x8271F7C8`) is not hooked in banjo-nx either.
+  `0x8271F7C8`) is hooked since port 2179, and DrawTessellatedVertices `sub_824DA548` (called once, from
+  `0x8271F5CC`) with it, and BeginZPass `sub_824F0610` and EndZPass `sub_824F0958` (called by `sub_8271F8F8` and
+  `sub_8271F948`, two methods of an object of the game's). No run has shown a call of the four.
 - **Tiling: XDK 2.0.5632 keeps the full public forms** (N&B's update dropped the unused arguments).
   BeginTiling is **`sub_824EFBC8`** (it stores the count at TileCount and the targets at TilingSurfaces, where the
   zones below put N&B's fields; the game calls it at `0x8271E62C`): BeginTiling(Flags r4, Count r5, pTileRects r6,

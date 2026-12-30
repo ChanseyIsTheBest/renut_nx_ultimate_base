@@ -46,7 +46,11 @@
 #include "renut_engine/gpu/render/textures.h"  // port 618: NoteResolvedTextureVa
 #include "renut_engine/gpu/backend/video.h"
 #include "profiler/profiler.h"  // katamari-nx: the frame boundary at Present
+#include "profiler/switch_stall_watch.h"  // port 2182
+#include "renut_engine/gpu/d3d/menu_pause.h"  // port 2182
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <rex/cvar.h>
 
 // deadpool-nx (2026-11-17, its checkpoint 8c90b5ca): D3DDevice_DrawIndexedVerticesUP below.
@@ -63,6 +67,17 @@ REXCVAR_DEFINE_BOOL(deadpool_up_min_vertex, true, "Banjo/Enhancements",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 using namespace renut::gpu;
+
+// Port 2182 (naughty-bear-nx, 2026-12-20): see menu_pause.h and D3DDevice_Present_hook. Off: a row of the menu shows its effect in the running
+// game (menu_apply_at_once), which this would hold back until the menu closes, and a game online cannot wait.
+REXCVAR_DEFINE_BOOL(renut_menu_pauses_game, false, "Renut",
+                    "The game waits between two frames while the port's menu is open (the last picture stays, the menu "
+                    "over it; the game's sounds go on, and what a row changes shows when the menu closes). A game whose "
+                    "own clock runs on takes one long step after it, as after a load. false: the game runs on behind it")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace blur {
+extern std::atomic<bool> g_renut_game_menu_open;  // game_menu.cpp
+}
 
 // A float argument also takes the GPR (or stack) slot of its position, which
 // the marshaling does not skip: the u32 after each double in the hooks'
@@ -245,6 +260,25 @@ void D3DDevice_DrawIndexedTessellatedVertices_hook(u32 device, u32 primitive, u3
   call.base_vertex = i32(base_vertex);
   call.start_index = start_index;
   call.count = index_count;
+  TakeOwnDeclaration(device, call);
+  if (IsRecordingCommandBuffer(device))
+    RecordDraw(device, call, 0, 0);
+  else
+    QueueDraw(device, call, 0, 0);
+}
+
+// void D3DDevice_DrawTessellatedVertices(D3DDevice*, D3DTESSPRIMITIVETYPE, UINT StartVertex, UINT VertexCount)
+// Port 2179 (2026-12-30): Katamari's XDK has it (sub_824DA548) and nothing was bound there: D3D's own body ran on Renut's device. A patch
+// list without indices is the indexed draw with its patches from StartVertex on; another primitive has no indices to take its control points
+// from and is not drawn (PrepareTessellation says so).
+void D3DDevice_DrawTessellatedVertices_hook(u32 device, u32 primitive, u32 start_vertex, u32 vertex_count) {
+  if (!Active(device))
+    return;
+  DrawCall call;
+  call.primitive = primitive;
+  call.tessellation = true;
+  call.base_vertex = i32(start_vertex);
+  call.count = vertex_count;
   TakeOwnDeclaration(device, call);
   if (IsRecordingCommandBuffer(device))
     RecordDraw(device, call, 0, 0);
@@ -627,7 +661,15 @@ static void BeginTilingImpl(u32 device, u32 count, u32 rects_va, u32 color_va, u
 // surface is (+0x30A0), BeginTiling's clear values (+0x3380 colour, +0x3390 Z, +0x3394 stencil) and no parameters;
 // the last with ResolveFlags, the caller's colour, Z, stencil and parameters. The dest point is each tile's origin
 // in both. (N&B's update dropped these arguments: always 0x300, then Z 1.0, stencil 0.) The game passes no
-// pResolveRects (all three calls at 0x8272F2E0..0x8272F384): a non-null one is logged and the tiles used.
+// pResolveRects (all three calls at 0x8272F2E0..0x8272F384).
+// Port 2177 (naughty-bear-nx 4af571b0, 2026-12-22): a game that does pass pResolveRects gets them: sub_824F0150 takes r5's array in the place of
+// the device's tile rects (+0x31C8) for both the source rect and the dest point (the rect's own corner, before its end is rounded up to 8), one
+// rect a tile. It was logged and the tiles resolved instead. Naughty Bear shows other cameras on TVs in the corner of the picture: each is
+// its own tiled pass into the picture's texture with the TV's rect here; the tile's whole rect went over the picture, black but for the TV.
+REXCVAR_DEFINE_BOOL(renut_tiling_resolve_rects, true, "Renut",
+                    "EndTiling with pResolveRects resolves those rects, one a tile, each to its own place, as D3D does (a view drawn into "
+                    "a part of the picture). false: the tiles' whole rects, as before. Nothing changes in a game that passes none")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 static u32 EndTilingImpl(u32 device, bool katamari, u32 resolve_flags, u32 rects_va, u32 dest_texture, u32 color_va,
                          float clear_z, u32 clear_stencil, u32 params);
 u32 D3DDevice_EndTiling_hook(u32 device, u32 dest_texture, u32 color_va) {
@@ -638,18 +680,23 @@ static u32 EndTilingImpl(u32 device, bool katamari, u32 resolve_flags, u32 rects
   native::Device d = native::DeviceAt(device);
   if (!d)
     return 0;
-  if (rects_va) {
-    static bool once = false;
-    if (!once) {
-      once = true;
-      RGPU_WARN("[katamari] EndTiling with pResolveRects 0x{:08X}: resolving the tiles' rects instead", rects_va);
-    }
-  }
   const u32 count = d.W(native::off::TileCount);
+  bool own_rects = false;
+  if (rects_va && dest_texture) [[unlikely]] {  // port 2177
+    static const bool on = REXCVAR_GET(renut_tiling_resolve_rects);
+    own_rects = on;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true, std::memory_order_relaxed))
+      RGPU_INFO("[renut] EndTiling with pResolveRects 0x{:08X} ({} tiles): {} (renut_tiling_resolve_rects)", rects_va, count,
+                on ? "its rects are resolved" : "the tiles' whole rects resolved instead");
+  }
   if (dest_texture) {
     for (u32 i = 0; i < count; ++i) {
       const u32 tile = native::off::TileRects + i * 16;
       ClearRect rect{i32(d.W(tile)), i32(d.W(tile + 4)), i32(d.W(tile + 8)), i32(d.W(tile + 12))};
+      if (own_rects) [[unlikely]]
+        ReadRect(rects_va + i * 16, rect);  // (one that cannot be read: the tile's)
+      const i32 dest_x = rect.x1, dest_y = rect.y1;
       // A tile at the surface's edge resolves to a multiple of 8.
       const u32 surface = d.W(native::off::TilingSurface);
       const auto *s = surface ? GuestPtr<const be_u32>(surface) : nullptr;
@@ -661,7 +708,6 @@ static u32 EndTilingImpl(u32 device, bool katamari, u32 resolve_flags, u32 rects
       native::SetPredication(d, 3u << (i * 2));
       native::SetRenderState(d, kRenderStateHiZWriteEnable,
                              (d.B(native::off::Flags3) & 0x20) ? 0 : 2);
-      const i32 dest_x = i32(d.W(tile)), dest_y = i32(d.W(tile + 4));
       if (i + 1 < count) {
         u32 flags = resolve_flags;
         if (katamari) {
@@ -723,8 +769,12 @@ static u32 EndTilingImpl(u32 device, bool katamari, u32 resolve_flags, u32 rects
 // Port 2008 (splatterhouse-nx, 2026-12-25): void D3DDevice_BeginZPass(D3DDevice*, DWORD Flags) and HRESULT D3DDevice_EndZPass(D3DDevice*), around
 // a game's opaque draws. The console records the draws between them once and runs them twice, depth first: the picture is that of one run, which is
 // what the renderer draws. Their own code writes packets for the ring and patches them, which nothing here reads. What must be kept is
-// BeginZPass's clear: BeginTiling with Flags bit 1 (a one-pass Z pass: Flags3 0x20 until EndTiling) leaves its clear to it. Katamari's XDK, or the
-// game, has neither: a port binds them at its addresses (splatterhouse-nx: sub_8223B7B0 and sub_8223BF60, its CDevice's layout as Sonic 4's).
+// BeginZPass's clear: BeginTiling with Flags bit 1 (a one-pass Z pass: Flags3 0x20 until EndTiling) leaves its clear to it.
+// A port binds them at its addresses (splatterhouse-nx: sub_8223B7B0 and sub_8223BF60, its CDevice's layout as Sonic 4's).
+// Port 2179 (2026-12-30): Katamari's XDK 2.0.5632 has them, against what port 2008 said: sub_824F0610 (r4 = Flags; the device's Flags 0x20 or a
+// KickOff, the word 0x83000000 at the segments' write pointer, the largest tile over TileRects - TileOrigins, then BeginTiling's
+// clear values from TilingClearColor / Z / Stencil: SetPredication 1 and ClearF 0x30, SetPredication 2 and ClearF 0x3F or 0xF, viewport and scissor
+// put back) and sub_824F0958 (an HRESULT). Two methods of an object of the game's call them (sub_8271F8F8, sub_8271F948). No run has shown a call.
 constexpr u32 kDeviceTiles = (native::off::TileOrigins - native::off::TileRects) / 16;  // the tiles a device has room for: 15
 void D3DDevice_BeginZPass_hook(u32 device, u32 /*flags*/) {
   native::Device d = native::DeviceAt(device);
@@ -789,6 +839,17 @@ void D3DDevice_Present_hook(u32 device) {
   // time, the Switch profiler's frame marks, the stall watchdog. blur-nx (2026-11-17): g_banjo_game_frames is counted
   // in the Swap hook (device.cpp) that native::Swap above runs: Blur swaps without Present.
   banjo::profiler::FrameBoundary();
+  // Port 2182: here nothing of a frame is in the making and no lock is held; the overlay goes on by itself (PresentOverlayOnly, as during a
+  // load) and the menu reads the pad itself.
+  static const bool menu_pauses = REXCVAR_GET(renut_menu_pauses_game);
+  if (menu_pauses) [[unlikely]]
+    WaitWhileMenuOpen([] { return blur::g_renut_game_menu_open.load(std::memory_order_relaxed); },
+                      [] { std::this_thread::sleep_for(std::chrono::milliseconds(kMenuPauseSleepMs)); },
+                      [] {
+#if defined(__SWITCH__)
+                        os::switch_stall_watch::OnFrame();
+#endif
+                      });
 }
 
 // void D3DDevice_SetVertexShader(D3DDevice*, D3DVertexShader*) [0x821F90D8]
@@ -806,6 +867,7 @@ void D3DDevice_SetPixelShader_hook(u32 device, u32 shader) {
 BANJO_RENUT_HOOK(sub_824D9D08, D3DDevice_DrawVertices_hook);  // D3DDevice_DrawVertices  // katamari-nx: N&B sub_821FB880, signature 0.90 (next 0.77)
 BANJO_RENUT_HOOK(sub_824DA0F0, D3DDevice_DrawIndexedVertices_hook);  // D3DDevice_DrawIndexedVertices  // katamari-nx: N&B sub_8263F358, signature 0.87 (next 0.78)
 BANJO_RENUT_HOOK(sub_824DA9C0, D3DDevice_DrawIndexedTessellatedVertices_hook);  // D3DDevice_DrawIndexedTessellatedVertices  // katamari-nx: N&B sub_821FF958, signature 0.86 (next 0.65)
+BANJO_RENUT_HOOK(sub_824DA548, D3DDevice_DrawTessellatedVertices_hook);  // D3DDevice_DrawTessellatedVertices  // port 2179: beside the indexed form in the image, its registers but BaseVertexIndex, called by the game's sub_8271F470 where it calls DrawVertices otherwise
 BANJO_RENUT_HOOK(sub_824D9758, D3DDevice_DrawVerticesUP_hook);  // D3DDevice_DrawVerticesUP  // katamari-nx: N&B sub_821FD698, D3DDevice_DrawVerticesUP: BeginVertices-style reserve, reads VerticesRingEnd +13428 (N&B +13444) and the flags +10940; sig 0.69/0.55
 BANJO_RENUT_UNHOOKED_HOOK(sub_8263F2B8, D3DDevice_DrawIndexedVerticesUP_hook);  // D3DDevice_DrawIndexedVerticesUP  // katamari-nx: not hooked (D3DDevice_DrawIndexedVerticesUP: no counterpart found (sig 0.32))
 BANJO_RENUT_HOOK(sub_824D92B8, D3DDevice_BeginVertices_hook);  // D3DDevice_BeginVertices  // katamari-nx: N&B sub_821FBD30, signature 0.87 (next 0.70)
@@ -813,7 +875,10 @@ BANJO_RENUT_HOOK(sub_824D92B8, D3DDevice_BeginVertices_hook);  // D3DDevice_Begi
 //     UINT IndexCount, D3DFORMAT IndexDataFormat, UINT VertexStreamZeroStride, void **ppIndexData, void **ppVertexData):
 // r3-r10 and the ninth argument at sp+84. The vertices and the indices go to the device's scratch (indices after the
 // vertices, 16-byte aligned) and the draw is deferred like BeginVertices'; the inline end is EndIndexedVertices.
-// Katamari's XDK: not found here. A port binds it at its address with BANJO_RENUT_HOOK_RAW (asura-nx: sub_82999080).
+// A port binds it at its address with BANJO_RENUT_HOOK_RAW (asura-nx: sub_82999080), or, where its XDK has none, with
+// BANJO_RENUT_UNHOOKED_HOOK_RAW. Port 2179: Katamari's is sub_824D97B8 (docs/katamari-notes.md had it, unbound): r3 to r10 as above, the
+// ninth argument from sp+84, 4-byte indices with 4 in the format, E_OUTOFMEMORY and two nulls without room. The game's sub_8271F658 calls it
+// for a mesh without a vertex buffer, then EndIndexedVertices (sub_824D9CE8: the ring pointer kept here, back).
 // (Unlike BeginVertices, asura-nx's form does not record into a command buffer being recorded.)
 // deadpool-nx (8c90b5ca): its BeginIndexedVertices recorded a draw inside a command buffer being recorded, as
 // BeginVertices does here (RecordDeferredDraw, its indices copied at the device's next hooked call with its vertices).
@@ -822,7 +887,7 @@ REXCVAR_DEFINE_BOOL(deadpool_begin_indexed_record, true, "Banjo/Enhancements",
                     "a command buffer goes into that buffer, as BeginVertices' does. false: queued at once, as "
                     "asura-nx's form (and the console never) does")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-BANJO_RENUT_UNHOOKED_HOOK_RAW(sub_BeginIndexedVertices) {
+BANJO_RENUT_HOOK_RAW(sub_824D97B8) {  // D3DDevice_BeginIndexedVertices
   const u32 device = ctx.r3.u32;
   const u32 primitive = ctx.r4.u32;
   const i32 base_vertex = i32(ctx.r5.u32);
@@ -904,8 +969,8 @@ BANJO_RENUT_HOOK_RAW(sub_824F0150) {
   ctx.r3.u64 = EndTilingImpl(ctx.r3.u32, true, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, float(ctx.f1.f64),
                              ctx.r9.u32, ctx.r10.u32);
 }
-BANJO_RENUT_UNHOOKED_HOOK(sub_BeginZPass, D3DDevice_BeginZPass_hook);  // D3DDevice_BeginZPass: a port's address (port 2008)
-BANJO_RENUT_UNHOOKED_HOOK(sub_EndZPass, D3DDevice_EndZPass_hook);  // D3DDevice_EndZPass: a port's address (port 2008)
+BANJO_RENUT_HOOK(sub_824F0610, D3DDevice_BeginZPass_hook);  // D3DDevice_BeginZPass  // ports 2008 and 2179: a port's address (none: BANJO_RENUT_UNHOOKED_HOOK)
+BANJO_RENUT_HOOK(sub_824F0958, D3DDevice_EndZPass_hook);  // D3DDevice_EndZPass  // ports 2008 and 2179: a port's address (none: BANJO_RENUT_UNHOOKED_HOOK)
 BANJO_RENUT_UNHOOKED_HOOK_SHARED(sub_82237FE8, D3DDevice_BeginExport_hook);  // D3DDevice_BeginExport  // katamari-nx: not hooked (D3DDevice_BeginExport: XDK 2.0.5632 has no memexport functions (as feedingfrenzy2-nx found for 6534))
 BANJO_RENUT_UNHOOKED_HOOK_SHARED(sub_82237D80, D3DDevice_EndExport_hook);  // D3DDevice_EndExport  // katamari-nx: not hooked (D3DDevice_EndExport: as above)
 BANJO_RENUT_HOOK(sub_824E9428, D3DDevice_Present_hook);  // D3DDevice_Present  // katamari-nx: N&B sub_826352B8, D3DDevice_Present: SynchronizeToPresentationInterval sub_824E89E8, Resolve sub_824F12B8, KickOff sub_824E0298, then Swap sub_824E8E90; sig 0.43/0.26
@@ -913,16 +978,18 @@ BANJO_RENUT_HOOK(sub_824E9428, D3DDevice_Present_hook);  // D3DDevice_Present  /
 // (QuickHook, banjo_renut_select.h; d3d_native_setters.h): the words native::SetVertexShader and SetPixelShader keep, stored
 // and marked by the same rule.
 namespace banjo::renut_gpu {
-RENUT_QUICK_HOOK(D3DDevice_SetVertexShader_hook,
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetVertexShader_hook,
                  const bool other = d.ChangeW(::renut::gpu::native::setters::kVertexShader, ctx.r4.u32);
                  d.SetB(::renut::gpu::native::off::Flags2, d.B(::renut::gpu::native::off::Flags2) & 0x7F);
+                 if (recording)  // (banjo-nx, 2026-12-29: the hints are for the drawing thread's draw)
+                   return true;
                  if (::renut::gpu::native::g_setter_hot.round4 & ::renut::gpu::native::kRound4AskBinding)  // port 1591
                    ::renut::gpu::AskLastBinding(ctx.r4.u32);
                  if (other && ::renut::gpu::native::setters::AsksForRecords())  // port 1831
                    ::renut::gpu::ask_ahead::Shader(ctx.r4.u32);
                  return true;)
-RENUT_QUICK_HOOK(D3DDevice_SetPixelShader_hook,
-                 if (d.ChangeW(::renut::gpu::native::setters::kPixelShader, ctx.r4.u32) &&
+RENUT_QUICK_HOOK_RECORDERS(D3DDevice_SetPixelShader_hook,
+                 if (d.ChangeW(::renut::gpu::native::setters::kPixelShader, ctx.r4.u32) && !recording &&
                      ::renut::gpu::native::setters::AsksForRecords())  // port 1831
                    ::renut::gpu::ask_ahead::Shader(ctx.r4.u32);
                  return true;)

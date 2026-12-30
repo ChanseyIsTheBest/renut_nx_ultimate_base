@@ -184,9 +184,11 @@ The work, in order
    emulator race had 699 of the 906 variants PGR3's console drew in the same race, nearly all the rest another on/off constant; since port 794
    with `--raw-inputs LIST` from a list this build wrote, and the shader package made again with the new passes: one from before the port
    works but has none of its GPU gains), run with tools\run_ryujinx.ps1 and <RYU_NEW>, to gameplay, captures every 15 s, the
-   verify keys on. The picture must match the reference build's (the same scenes, and the PC build): every difference
-   found in a RenderDoc capture first. Grep the codegen's log for "WARNING unhooked_d3d_check" (port 772): a
-   D3DVertexDeclaration_GetDeclaration the game links has to be bound by the port, and a hook added needs
+   verify keys on, and banjo_deko3d_command_stage_any_core = true with banjo_deko3d_command_stage_verify = true in the test toml (the emulator
+   has no fourth core: without the first the command stage and the warm helper do not run there). The picture must match the reference build's (the same scenes, and the PC build): every difference
+   found in a RenderDoc capture first. Grep the codegen's log for "WARNING unhooked_d3d_check" (ports 772, 2179): a
+   D3DVertexDeclaration_GetDeclaration, BeginZPass, EndZPass, BeginIndexedVertices or DrawTessellatedVertices the game links has to be
+   bound by the port, `off::SegmentWrite` has to be this game's, and a hook added needs
    tools/post_codegen.py again (the callers' calls are direct). When a hook is suspected, a build with RENUT_HOOK_BISECT=ON (CMake) switches
    single hooks off by key (renut_hooks_off, renut_hooks_only): halve the list. A game that runs per frame slows down at a lower frame rate: compare its scenes
    by frame, not by time. The base's off-by-default.md section 1 keys: turn one on in the game's toml only after its
@@ -257,8 +259,9 @@ The work, in order
       The poison run of this step covers idea 271 too (an argument register that the last call destroyed is not handed to the next
       call through a pointer): if the game breaks there and not with RENUT_LIVENESS_LEFTOVERS=0 in the environment of
       tools\post_codegen.py, keep that for this port.
-      After every post_codegen: python tools\copy_writeback_check.py (port 1240) must say 0 (a machine copy that leaves a changed register
-      behind gives its caller a wrong value: Kane & Lynch). After every change to the hooks: python tools\tests\duplicate_hooks_test.py
+      After every post_codegen: python tools\copy_writeback_check.py (port 1240) and tools\tests\hidden_args_test.py (port 2117) must say 0 (a machine copy that leaves a changed register
+      behind gives its caller a wrong value: Kane & Lynch). A wrong picture with clean logs: python tools\find_wrong_copy.py names the copy behind it
+      from one run of the PC program (port 2120). After every change to the hooks: python tools\tests\duplicate_hooks_test.py
       (port 1244): of two hooks of one function the Switch's link drops one without a word.
       A game made of DLLs may link Direct3D twice (a loader's copy and the game's): hook both (Mafia II, port 1183). A guest thread
       that only reads one word over and over: python tools\spin_waits.py --gen app\generated --census, then app\spin_waits.txt.
@@ -398,6 +401,9 @@ The work, in order
         - "Record heap: N MiB (the 64 MiB could not be reserved)" (port 441): the game's guest physical memory is short.
           renut_record_heap_mb, renut_ring_sink_mb and renut_vertices_scratch_mb (64, 4, 4) can be smaller in its
           toml (Theft4-NX: 1 each), each after a run that shows what the game needs.
+        - "Memory: the game's physical memory: N MB free of 512 MB; Renut's records in it ..." (port 2182): read it at the end of
+          the largest level. Little free and few records: renut_record_heap_mb down to a few times the most used (Naughty Bear:
+          0.2 MB used, 8 set; with 64 a level ran out of memory and the menu after it had no textures).
         - On the PC, "kernel_spinlock_raw_direct: a spin-lock export reached with r13 ..." (port 422): a spin lock
           taken with a context that is not the calling thread's own; look at the caller. None expected.
       - Only for a game that turns sasrt_renut_depth_restore on: renut_restore_stencil (port 442, off) restores the
@@ -411,8 +417,15 @@ The work, in order
    No render thread is the default (renut_direct, port 1800): the game's own thread does the renderer's work at its
    Direct3D calls. Check it once with renut_direct_verify = true (0 differences). Where the drawing thread sets the frame
    rate on the console, run the same scene with renut_direct = false and keep the faster one in the game's toml;
-   ssasr_submit_worker (below) needs renut_direct = false. Reported by MasaGratoR: no render thread may be slower in a
-   game with few draws (below 1,000 a frame) made by a very busy thread (over 70 % of its core): measure both there.
+   ssasr_submit_worker (below) needs renut_direct = false.
+   MasaGratoR reported that no render thread may be slower in a game with few draws (below 1,000 a frame) made by a very
+   busy thread (over 70 % of its core). None of our games has shown that (30 December 2026). Few draws alone are no
+   reason for a render thread: Beautiful Katamari, well below 1,000 a frame, costs the same without one in its hub
+   (10.94 ms a frame against 10.97) and 2.4 % less in its levels, with 22 ms of input lag instead of 41. It cost 9.8 %
+   more at first; the work behind that could be taken out, which is easier with one thread. The games that lost frames
+   at first draw more (Sonic Transformed 1,370 to 4,300 a frame, Project Gotham Racing 3 and 4 and Nuts & Bolts 3,400 to
+   5,200). Not tried: few draws and a thread that busy at once (Katamari's is a quarter busy in the hub). A game like
+   that is measured both ways.
    Its short ways check themselves (ports 2084-2088): one run with tt_texture_page_hashes_verify,
    tt_fetch_words_kept_verify, tt_range_objects_verify, tt_drop_stamps_verify and tt_begin_held_verify = true, one with
    banjo_renut_store_cards_verify = true: 0 differences. A game that makes its own Direct3D objects and whose drawing
@@ -505,9 +518,9 @@ The work, in order
         start-up line "renut_card_groups: off in this build" says the tree is older, or the build's card forms do not
         zero the groups (BLUR_CARD_RUN_ALL_PAGES, REX_NX_CENSUS_ON). The 10 s line's "card checks by their groups N"
         counts what they answered.
-      - The game draws from one device on one thread (the deltas line's "drawing since the start: 1 devices ..., 1
-        threads"): try banjo_renut_deferred_chain = true in its toml with the verifies on in the emulator (port 653's
-        full chunk check comes with it); keep it only with 0 differences.
+      - banjo_renut_deferred_chain stays false, also for a game that draws from one device on one thread: the short ways
+        of a usual draw and of a Begin*Vertices draw (ports 1412, 1635) are written for it off, and with it on no draw
+        goes them (the 10 s line then says "switches not as usual").
       - Any picture change against the build before: turn the round's keys off one at a time (ports 639-656 name them;
         renut_draw_switch_table and renut_draw_small_keeps first) and tell me which one.
    r. The checks of ports 658-662 (2026-12-09; pgr4-nx's third render-thread round and its inlining pass). Write each
@@ -698,7 +711,7 @@ Rules
 - Check disk space before code generation, builds and packages. If the disk is full, stop and tell me; do not delete
   anything outside this port's own folders.
 - TOML: a key appended at the end of a file lands in its last table ([input_p2]); put top-level keys above the first
-  table.
+  table. (Port 2164: the log's start says "NOT READ" and names them. And read both numbers of a check's line: "0 draws, 0 differ" checked nothing.)
 - A release on GitHub: when I ask for a release build to go on GitHub (a tagged release, its NRO, its installer
   page), first remind me to ask you for PGO + LTO (step 9), which makes the build much faster on the console, and
   wait for my answer. Ship a build without it only if I say so after the reminder.

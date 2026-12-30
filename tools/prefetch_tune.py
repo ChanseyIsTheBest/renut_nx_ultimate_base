@@ -269,6 +269,7 @@ def main(argv=None):
     ap.add_argument('--threads', default='', help="look for rules only where these of the recording's threads wait (1,3); the others run beside them: "
                     'alone a thread has the whole L2 and hardly waits. The processor\'s own prefetcher is left out. The search does this itself at the end for the threads it left out')
     a = ap.parse_args(argv)
+    a.gen, a.raw = mr.code_folder(a.gen), mr.code_folder(a.raw)
     KEEP.clear()
     sys.stdout.reconfigure(line_buffering=True)      # into a file too: the search takes an hour, each find shows at once
     learn, test = (a.traces[:-1], a.traces[-1:]) if len(a.traces) > 1 else (a.traces, a.traces)

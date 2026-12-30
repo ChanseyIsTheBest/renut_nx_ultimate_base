@@ -24,8 +24,42 @@ constexpr uint32_t kGroupsUbo = 4352;  // a float constant buffer's size: 64 gro
 constexpr uint32_t kPiece = 1024;      // plume's largest update (Deko3DPushUniform)
 
 struct GroupsHead {
-  uint64_t address;  // the buffer's, bit 0: a word whose exponent is all ones becomes zero
-  uint64_t groups;   // group g is bit 63 - g; their guest bytes follow, the lowest group first
+  uint64_t address;  // the buffer's (256-byte steps), and in its low bits what follows (HeadBits)
+  uint64_t groups;   // group g is bit 63 - g; their guest bytes follow, the lowest group first (kPlaces: see PlayGroupsAt)
+};
+enum HeadBits : uint64_t {
+  kZero = 1,      // a word whose exponent is all ones becomes zero
+  kPlaces = 2,    // banjo-nx (2026-12-29): the groups' places follow, not their bytes
+  kLiterals = 4,  // (with kPlaces) first the place of the shader's literals (LiteralRuns), pushed behind the groups
+  kCopies = 8,    // (with kPlaces; the check) every group's bytes follow as well
+  kHeadBits = 15,
+};
+// A shader's literal registers as runs of neighbours, made once per shader and kept for the session (render/draw.cpp LiteralRunsOf): this,
+// the runs, then their values. (banjo-nx 2026-12-29: here, for the stage reads them where they are.)
+struct LiteralRuns {
+  struct Run {
+    uint32_t first, count, value_word;
+  };
+  struct RunRange {
+    const Run *b, *e;
+    const Run *begin() const { return b; }
+    const Run *end() const { return e; }
+    bool empty() const { return b == e; }
+  };
+  uint32_t mask[8] = {};
+  uint32_t run_count = 0;
+  uint32_t value_offset = 0;  // bytes from the block's start to the values (four words a register)
+  // pgr4-nx (2026-12-08, A/B 499): RegisterGroups(mask), made with the runs (PushFloatConstantsGroups made it at every
+  // draw of a shader with literals: ~0.35 % of the console's render thread).
+  uint64_t groups = 0;
+  uint32_t value_bytes = 0;  // banjo-nx (2026-12-29): of all runs
+  RunRange runs() const {
+    const Run *r = reinterpret_cast<const Run *>(this + 1);
+    return {r, r + run_count};
+  }
+  const uint32_t *values() const {
+    return reinterpret_cast<const uint32_t *>(reinterpret_cast<const char *>(this) + value_offset);
+  }
 };
 struct LinesHead {
   uint64_t address;
@@ -100,8 +134,8 @@ template <typename Push>
 // exponent is all ones becomes zero.
 template <typename Push>
 [[gnu::always_inline]] inline void PlayGroups(const GroupsHead &head, const uint8_t *from, Push &&push) {
-  const uint64_t address = head.address & ~uint64_t(1);
-  const bool zero = head.address & 1u;
+  const uint64_t address = head.address & ~uint64_t(kHeadBits);
+  const bool zero = head.address & kZero;
   for (uint64_t rest = head.groups; rest;) {
     const uint32_t first = uint32_t(std::countl_zero(rest)), count = uint32_t(std::countl_one(rest << first));
     const uint32_t size = count * kGroupBytes;
@@ -109,6 +143,54 @@ template <typename Push>
     from += size;
     rest &= rest + (uint64_t(1) << (64 - first - count));  // (the run's bits carried out)
   }
+}
+
+// banjo-nx (2026-12-29, banjo_constants_where_recorded): a groups' command with places (kPlaces). A recording's constants lie in its arena, which
+// stays as it is until this thread has played the command (guest/command_buffers.cpp KeepForStage), so the drawing thread writes down where a
+// group is and neither reads nor copies its 64 bytes; this thread read them out of the stream before and reads them there now. A place of
+// null: the group's bytes stand behind the places (a constant that the running device has, which changes). push(address, offset, places, n,
+// zero) for each run of neighbours, in pieces of 1 KB: the updates PlayGroups makes. Answers the literals (kLiterals), and in 'differ' how many
+// groups' bytes are not what they were when the command was written (kCopies).
+template <typename Push>
+[[gnu::always_inline]] inline const LiteralRuns *PlayGroupsAt(const GroupsHead &head, const uint8_t *behind, uint32_t &differ, Push &&push) {
+  const uint64_t address = head.address & ~uint64_t(kHeadBits);
+  const bool zero = head.address & kZero, copies = head.address & kCopies;
+  const LiteralRuns *literals = nullptr;
+  if (head.address & kLiterals) {
+    std::memcpy(&literals, behind, sizeof(literals));
+    behind += sizeof(literals);
+  }
+  const uint32_t all = uint32_t(std::popcount(head.groups));
+  const uint8_t *from[64];
+  const uint8_t *bytes = behind + size_t(all) * sizeof(from[0]);
+  for (uint32_t i = 0; i < all; ++i, behind += sizeof(from[0])) {
+    const uint8_t *place;
+    std::memcpy(&place, behind, sizeof(place));
+    if (place) [[likely]] {
+      __builtin_prefetch(place);
+      __builtin_prefetch(place + kGroupBytes - 1);  // (an arena's groups begin at 16 bytes' steps)
+      from[i] = place;
+      if (copies) [[unlikely]] {
+        differ += std::memcmp(place, bytes, kGroupBytes) != 0;
+        bytes += kGroupBytes;
+      }
+    } else {
+      from[i] = bytes;
+      bytes += kGroupBytes;
+    }
+  }
+  const uint8_t *const *next = from;
+  for (uint64_t rest = head.groups; rest;) {
+    const uint32_t first = uint32_t(std::countl_zero(rest)), count = uint32_t(std::countl_one(rest << first));
+    constexpr uint32_t kMost = kPiece / kGroupBytes;
+    for (uint32_t done = 0; done < count; done += kMost) {
+      const uint32_t n = count - done < kMost ? count - done : kMost;
+      push(address, (first + done) * kGroupBytes, next, n, zero);
+      next += n;
+    }
+    rest &= rest + (uint64_t(1) << (64 - first - count));  // (the run's bits carried out)
+  }
+  return literals;
 }
 
 // The lines' command: push(offset, bytes, size) for each run of neighbours, the bytes as they are; and into 'own', this thread's copy of the

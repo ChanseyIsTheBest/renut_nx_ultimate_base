@@ -18,7 +18,9 @@ NRO and adds what it compiles itself. Game data: the build tree and the SD card 
 """
 import argparse
 import concurrent.futures
+import gc
 import hashlib  # port 722
+import itertools
 import json
 import os
 import re
@@ -712,6 +714,22 @@ def read_list(path, blend_skip_on, alpha_guess=ALPHA_GUESS, primary_only=False):
                 spec[1378] = 1
             if vs:
                 spec[1377] = 1
+            # banjo-nx (2026-12-29): nor the words every draw has had since: the clamps' lower bound read (1403, both stages) and, for a
+            # pixel shader, the GPU's reciprocal (1405), the certain sizes (1401, 1402) and the conversion words of fetches 8-15 (1300 +,
+            # 1316 +, 1332 + r). With --plain-guess: the fetches the shader samples are its table's mask, plain, their sizes known. All
+            # 3,242 pipelines Banjo's first run recorded anew have these values; without them each list variant was a miss.
+            if ROUND_GUESS and (vs or ps):
+                spec[1403] = 1
+            if ROUND_GUESS and ps and ps in PLAIN_GUESS:
+                spec[1405] = 1
+                used = PLAIN_GUESS[ps] & 0xFFFF
+                if used:
+                    spec[1401] = used
+                    if known_3d(used << 11):  # (port 2005: not the bits a mark may have)
+                        spec[1402] = known_3d(used << 11)
+                for r in range(8, 16):
+                    if used >> r & 1:
+                        spec[1300 + r], spec[1316 + r], spec[1332 + r] = 0x8000, 0x80, 0x80
         out.append((hashes, spec))
         if primary_only:
             continue
@@ -855,6 +873,23 @@ def config_specs(prefix, defaults, sspec):
     if prefix == 'vs' and any(cid == 913 for cid, _ in defaults):
         sspecs += [{**s, 913: 1} for s in list(sspecs)]
     return sspecs
+
+
+def same_as(pipeline):
+    """A number that tells a pipeline (shaders, constants) from the others; 64 bits: with three million of them the odds of any two alike are under one in a million."""
+    return hash((pipeline[0], frozenset(pipeline[1].items())))
+
+
+def distinct(pipelines, have):
+    """Port 2103: the pipelines that are not in `have` yet, in their order; it learns them. A console's list has a record for each draw state, and most differ in nothing a shader sees
+    (Banjo-Kazooie: Nuts & Bolts: over half of 3.4 million); a repeated one makes no variant, only work and memory."""
+    out = []
+    for q in pipelines:
+        k = same_as(q)
+        if k not in have:
+            have.add(k)
+            out.append(q)
+    return out
 
 
 def res_copies(pipelines, odd_heights=False):
@@ -1172,12 +1207,12 @@ def main():
         memo = {}
     memo_new = {}
 
-    pipelines = []
+    pipelines, have = [], set()
     if a.plain_guess:  # port 44
         print(f'deko3d_variant_cache: plain-fetch guesses for {load_plain_guess(a.plain_guess)} pixel shaders')
     for path in a.list:
-        pipelines += read_list(path, a.blend_skip, tuple(int(x) for x in a.alpha_guess.split(',') if x),
-                               primary_only=a.shipped_only)
+        pipelines += distinct(read_list(path, a.blend_skip, tuple(int(x) for x in a.alpha_guess.split(',') if x),
+                                        primary_only=a.shipped_only), have)
     if a.sasrt_guess:  # sasrt-nx (2026-11-08): the third round's key words as race draws have them (sasrt_guess)
         pipelines += [(h, sasrt_guess(h, sp)) for h, sp in list(pipelines)]
     if a.noearly_ab:  # vivapinata-nx (2026-11-12): each pixel shader's variant also with 976 = 0 (A/B 151's on half)
@@ -1224,10 +1259,13 @@ def main():
         print(f'deko3d_variant_cache: {n} predicted pipelines from {path}')
     if a.res_copies:  # ssasr-nx (2026-12-02): see --res-copies; the copies are the shipped configuration's only
         added = res_copies(pipelines, a.res_odd_heights)
-        for src, item in added:
+        n = len(added)
+        have = {same_as(q) for q in pipelines}  # (one that is there already is there with all its configurations)
+        for item in distinct((item for _, item in added), have):
             predicted_at.add(len(pipelines))
             pipelines.append(item)
-        print(f'deko3d_variant_cache: --res-copies: {len(added)} pipelines as other internal heights draw them')
+        added = None
+        print(f'deko3d_variant_cache: --res-copies: {n} pipelines as other internal heights draw them')
     if a.sub_one_x:  # port 940 (mua2-nx, 2026-12-15): see --sub-one-x; the shipped configuration's variant only
         # of each list record's own pipeline only (the A/B halves and guesses would add about 3,200 for nothing seen)
         seen = {(h, tuple(sorted(sp.items()))) for h, sp in pipelines}
@@ -1309,11 +1347,25 @@ def main():
 
     todo = {}
 
-    names = {}  # 2026-10-20: what each variant is, for a short list of the ones compiled
-    seen = set()  # (shader, defines) already hashed
+    # Port 2103: Banjo-Kazooie: Nuts & Bolts' lists (110 MB) made this step hold 10.8 GB, and hold it for the whole hour uam then worked. A variant's defines are 2 to 5 KB of text, kept five times over
+    # (seen, names, the memo's key old and new, the compile's own); now once, the others by a digest, and what the list alone needs goes before the compiling starts.
+    def digest(defines):
+        return hashlib.blake2b(defines.encode('ascii'), digest_size=16).hexdigest()
+
+    def note(name, defines):
+        return f'{name}|{signature[name]}|{digest(defines)}'
+
+    def known(mk, name, defines):  # (the key of a memo from before port 2103 holds the defines themselves)
+        key = memo.get(mk)
+        return key if key is not None else memo.get(f'{name}|{signature[name]}|{defines}') if old_memo else None
+
+    old_memo = any('#define' in k for k in itertools.islice(memo, 50))
+    names = {}  # 2026-10-20: what each variant is (the file, the defines, a remark), for a short list of the ones compiled
+    seen = set()  # (shader, defines' digest) already hashed
     missing = 0
     lines = len(pipelines)
     for at, ((vs_hash, ps_hash), spec) in enumerate(pipelines):
+        pipelines[at] = None  # (port 2103: a large game's records are gigabytes; each goes as its turn ends)
         vs_shader = glsl_of('vs', vs_hash)
         no_ps = ps_hash == '0000000000000000'
         ps_shader = None if no_ps else glsl_of('ps', ps_hash)
@@ -1345,17 +1397,17 @@ def main():
                         sspecs.append(g)
             for sspec in sspecs:
                 defines = variant_defines(shader[1], sspec)
-                if (prefix, h, defines) in seen:
+                if (prefix, h, digest(defines)) in seen:
                     continue
-                seen.add((prefix, h, defines))
+                seen.add((prefix, h, digest(defines)))
                 name = f'{prefix}_{h}.glsl'
-                mk = f'{name}|{signature[name]}|{defines}'
-                key = memo.get(mk)
+                mk = note(name, defines)
+                key = known(mk, name, defines)
                 if key is None:
                     key = fnv1a64(variant_text(shader[0], defines).encode('utf-8'))
                 memo_new[mk] = key
                 todo.setdefault(key, (key, stage, lambda g=shader[0], d=defines: variant_text(g, d).encode('utf-8')))
-                names.setdefault(key, f'{name} {defines}')
+                names.setdefault(key, (name, defines, ''))
     # 2026-10-21 (banjo_deko3d_async_variants): every shader's generic variant, so no draw waits for a compile: plume
     # draws with it (the key's state constants left out: the bools, 900, 901, 903-906, 909) while the draw's own variant
     # compiles in the background.
@@ -1371,17 +1423,17 @@ def main():
                 continue
             for sspec in stand_ins(prefix, shader[1], {}):  # port 1134: the vertex kill's (914) too
                 defines = variant_defines(shader[1], sspec)
-                if (prefix, h, defines) in seen:
+                if (prefix, h, digest(defines)) in seen:
                     continue
-                seen.add((prefix, h, defines))
-                mk = f'{name}|{signature[name]}|{defines}'
-                key = memo.get(mk)
+                seen.add((prefix, h, digest(defines)))
+                mk = note(name, defines)
+                key = known(mk, name, defines)
                 if key is None:
                     key = fnv1a64(variant_text(shader[0], defines).encode('utf-8'))
                 memo_new[mk] = key
                 todo.setdefault(key, (key, 'vert' if prefix == 'vs' else 'frag',
                                       lambda g=shader[0], d=defines: variant_text(g, d).encode('utf-8')))
-                names.setdefault(key, f'{name} {defines} (generic)')
+                names.setdefault(key, (name, defines, ' (generic)'))
                 gen_added += 1
         print(f'deko3d_variant_cache: generic variants: {gen_added} the lists did not have')
     if a.layout_cross or a.target_cross:  # port 1134
@@ -1404,17 +1456,17 @@ def main():
                 bases = targets
             for sspec in (s for base in bases for s in stand_ins(prefix, shader[1], base, a.shipped_only)):
                 defines = variant_defines(shader[1], sspec)
-                if (prefix, h, defines) in seen:
+                if (prefix, h, digest(defines)) in seen:
                     continue
-                seen.add((prefix, h, defines))
-                mk = f'{name}|{signature[name]}|{defines}'
-                key = memo.get(mk)
+                seen.add((prefix, h, digest(defines)))
+                mk = note(name, defines)
+                key = known(mk, name, defines)
                 if key is None:
                     key = fnv1a64(variant_text(shader[0], defines).encode('utf-8'))
                 memo_new[mk] = key
                 todo.setdefault(key, (key, 'vert' if prefix == 'vs' else 'frag',
                                       lambda g=shader[0], d=defines: variant_text(g, d).encode('utf-8')))
-                names.setdefault(key, f'{name} {defines}')
+                names.setdefault(key, (name, defines, ''))
                 cross_added[prefix] += 1
         if a.layout_cross:
             print(f'deko3d_variant_cache: --layout-cross: {vertex_shaders} vertex shaders x {len(layouts)} layouts: '
@@ -1457,21 +1509,27 @@ def main():
                     last = int(parts[0])
                     defines += f'#define SPIRV_CROSS_CONSTANT_ID_{parts[0]} {parts[1]}\n'
                 prefix = match[:2]
-                if (prefix, match[3:19], defines) in seen:
+                if (prefix, match[3:19], digest(defines)) in seen:
                     rt_known += 1  # the lists made this variant already
                     continue
-                seen.add((prefix, match[3:19], defines))
+                seen.add((prefix, match[3:19], digest(defines)))
                 text = open(os.path.join(a.glsl, match), 'rb').read().decode('utf-8')
                 key = fnv1a64(variant_text(text, defines).encode('utf-8'))
                 todo.setdefault(key, (key, 'vert' if stage == 0 else 'frag',
                                       lambda g=text, d=defines: variant_text(g, d).encode('utf-8')))
-                names.setdefault(key, f'{match} {defines}')
+                names.setdefault(key, (match, defines, ''))
                 rt_added += 1
         print(f'deko3d_variant_cache: run-time log variants: {rt_added} added, {rt_known} the lists had already, '
               f'{rt_unmatched} without their GLSL (another shader package)')
     os.makedirs(os.path.dirname(memo_path), exist_ok=True)
-    json.dump(dict(memo, **memo_new), open(memo_path + '.tmp', 'w', encoding='utf-8'))
-    os.replace(memo_path + '.tmp', memo_path)
+    if old_memo:  # (carried over by the digest: the file is a tenth of its size)
+        memo = {k if '|#define' not in k else k[:k.index('|#define') + 1] + digest(k[k.index('|#define') + 1:]): v for k, v in memo.items()}
+    memo_tmp = f'{memo_path}.{os.getpid()}.tmp'      # (port 2106: a name of its own, for runs beside one another)
+    with open(memo_tmp, 'w', encoding='utf-8') as f:
+        json.dump(dict(memo, **memo_new), f)
+    os.replace(memo_tmp, memo_path)
+    pipelines = seen = memo = memo_new = None  # (nothing behind here asks for them)
+    gc.collect()
 
     a.export_variants = a.export_variants or a.export_all  # port 1134
     if a.export_variants:
@@ -1483,8 +1541,7 @@ def main():
             name = names.get(key)
             if name is None:
                 sys.exit(f'deko3d_variant_cache: --export-variants: no name for {key:016X}')
-            stem, _, rest = name.partition('.glsl ')
-            rest = rest.replace(' (generic)', '')
+            stem, rest = name[0].removesuffix('.glsl'), name[1]
             pairs = define_re.findall(rest)
             defines = ''.join(f'#define SPIRV_CROSS_CONSTANT_ID_{i} {v}u\n' for i, v in pairs)
             if defines != rest:
@@ -1518,7 +1575,7 @@ def main():
           f'{len(todo) - len(work)} in the merged cache), {missing} stages without GLSL')
     if a.merge and len(work) <= 32:
         for key, _, _ in work:  # 2026-10-20: the few a merge compiles, by name (what the lists alone did not give)
-            print(f'  to compile: {key:016X} {names.get(key, "?")}')
+            print(f'  to compile: {key:016X} {"%s %s%s" % names[key] if key in names else "?"}')
     failed = 0
     checkpoint = None
     if a.checkpoint:  # written whole first: a run stopped inside a record leaves a tail that would hide the next ones

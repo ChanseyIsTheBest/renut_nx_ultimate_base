@@ -70,6 +70,7 @@ void NoteWorkloadSubmit() {} void CountKickSubmit(int) {} void CountRingPublishe
 namespace record { void Drain() {} void Hand() {} template <class F> uint64_t StageCall(F, void *, size_t) { return 1; } }
 }
 namespace render_thread { void KickCopiesWait(uint64_t) {} uint64_t KickCopiesLastTicket() { return 0; } }
+namespace pre_pass { bool HoldsKick() { return g_kick % 5 == 2; } }  // port 2173: now and then a kick may not end the list
 void plume::Queue::executeCommandLists(const RenderCommandList *const *lists, uint32_t n, void *, int, void *, int, RenderCommandFence *) {
   for (uint32_t k = 0; k < n; ++k) {
     g_trace.push_back(g_kick); g_trace.push_back(lists[k]->need.draws);

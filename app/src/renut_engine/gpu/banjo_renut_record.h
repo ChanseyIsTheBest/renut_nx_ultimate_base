@@ -70,6 +70,10 @@ void Hand();
 void WaitStageCall(uint64_t serial);
 // Port 1255: whether the stage has made it (0: none, true), without waiting. What the call wrote can be read then.
 bool StageCallDone(uint64_t serial);
+// banjo-nx (2026-12-29, banjo_constants_where_recorded): what the stage must have played for everything recorded so far to be behind it (the
+// thread that records), and whether it has (any thread, no wait). Memory that a command names (PushGroupsAt) stays as it is until then.
+uint64_t StageMark();
+bool StagePlayed(uint64_t mark);
 // Port 1821: any thread, without the renderer's lock: the same wait for a call that was handed over (Hand) since it was made. Nothing is
 // handed over here: what is being recorded is another thread's.
 void WaitHandedStageCall(uint64_t serial);
@@ -256,6 +260,66 @@ template <typename Copy>
   }
   EmitEnd(e);
 }
+// banjo-nx (2026-12-29, banjo_constants_where_recorded; stage_pushes.h PlayGroupsAt): the groups by their places in a recording that stays as
+// it is until the stage has played them, not by their bytes; and the shader's literals pushed behind them (banjo_literals_where_kept; null: none, or
+// no groups at all). where(g, to) answers group g's place, or null when it has written the group's 64 bytes to 'to'. 'copies' (the check): the
+// bytes of those with a place as well. The places are written before the command's head, whose size they decide: at any time kEmitRoom bytes
+// are free behind the cursor (port 1655), and this is under 5 KB. Render thread, on the proxy.
+template <typename Where>
+[[gnu::always_inline]] inline void PushGroupsAt(uint64_t address, uint64_t groups, uint32_t count, bool nanFlush,
+                                                const stage_pushes::LiteralRuns *literals, bool copies, Where &&where) {
+  using namespace stage_pushes;
+  uint8_t *const p = g_emit.wp + 8;
+  const uint64_t head = address | kPlaces | (nanFlush ? kZero : 0) | (literals ? kLiterals : 0) | (copies ? kCopies : 0);
+  std::memcpy(p, &head, 8);
+  std::memcpy(p + 8, &groups, 8);
+  uint8_t *to = p + sizeof(GroupsHead);
+  if (literals) {
+    std::memcpy(to, &literals, 8);
+    to += 8;
+  }
+  uint8_t *bytes = to + size_t(count) * 8;
+  for (uint64_t rest = groups; rest; to += 8) {
+    const uint32_t g = uint32_t(std::countl_zero(rest));
+    rest &= ~(uint64_t(1) << 63 >> g);
+    const uint8_t *const place = where(g, bytes);
+    std::memcpy(to, &place, 8);
+    if (!place) [[unlikely]] {
+      bytes += kGroupBytes;
+    } else if (copies) [[unlikely]] {
+      Copy64(bytes, place);
+      bytes += kGroupBytes;
+    }
+  }
+  static_assert(sizeof(GroupsHead) + 8 + 64 * (8 + kGroupBytes) < kEmitRoom);
+  EmitEnd(EmitBegin(kEmitOpD3PushGroups, size_t(bytes - p)));
+}
+// banjo-nx (2026-12-30, renut_replayed_floats): the same command for groups that all lie in the recording: no bytes, no check. Their number;
+// 0, and no command, when one of them has no place.
+[[gnu::always_inline]] inline uint32_t PushPlaces(uint64_t address, uint64_t groups, bool nanFlush, const stage_pushes::LiteralRuns *literals,
+                                                  const uint8_t *const *at) {
+  using namespace stage_pushes;
+  uint8_t *const p = g_emit.wp + 8;
+  const uint64_t head = address | kPlaces | (nanFlush ? kZero : 0) | (literals ? kLiterals : 0);
+  std::memcpy(p, &head, 8);
+  std::memcpy(p + 8, &groups, 8);
+  uint8_t *to = p + sizeof(GroupsHead);
+  if (literals) {
+    std::memcpy(to, &literals, 8);
+    to += 8;
+  }
+  uint8_t *const first = to;
+  for (uint64_t rest = groups; rest; to += 8) {
+    const uint32_t g = uint32_t(std::countl_zero(rest));
+    rest &= ~(uint64_t(1) << 63 >> g);
+    const uint8_t *const place = at[g];
+    if (!place) [[unlikely]]
+      return 0;
+    std::memcpy(to, &place, 8);
+  }
+  EmitEnd(EmitBegin(kEmitOpD3PushGroups, size_t(to - p)));
+  return uint32_t(size_t(to - first) / 8);
+}
 // The lines 'lines' of the block 'now' ('size' bytes, a multiple of 16) for the uniform buffer at 'address', and what SharedLinesWritten
 // says of them, in one command (it was one for the lines and one a run of them); the same bytes into 'held' on the way. Their number.
 [[gnu::always_inline]] inline uint32_t PushLines(uint64_t address, uint32_t size, uint32_t lines, const uint8_t *now, uint8_t *held) {
@@ -340,9 +404,35 @@ struct DrawStreamsHead {
   std::memcpy(p + 40, &slot, 12);
   EmitEnd(e);
 }
+// Port 2206 (pgr3-nx, 2026-12-30; render/draw.cpp PushDrawFloats' chain way): PushGroups' command written at the cursor and not
+// handed over: the caller moves the cursor to the end this answers once it knows that the command ends below 'publish_at' (it would not
+// have handed the chunk over), else it leaves the cursor where it was and writes the command again by PushGroups, over this one (kEmitRoom
+// bytes are free behind the cursor at any time: port 1655). The same bytes as PushGroups; the head (its size: 8 + 16 + 64 a group, a
+// multiple of 8, so EmitBegin's rounding is none) written behind the groups, from where they end.
+template <typename Copy>
+[[gnu::always_inline]] inline uint8_t *PushGroupsUnhanded(uint64_t address, uint64_t groups, bool nanFlush, Copy &&copy) {
+  using stage_pushes::GroupsHead;
+  uint8_t *const p = g_emit.wp;
+  const uint64_t tagged = address | uint64_t(nanFlush);
+  std::memcpy(p + 8, &tagged, 8);
+  std::memcpy(p + 16, &groups, 8);
+  uint8_t *to = p + 8 + sizeof(GroupsHead);
+  for (uint64_t rest = groups; rest; to += stage_pushes::kGroupBytes) {
+    const uint32_t g = uint32_t(std::countl_zero(rest));
+    rest &= ~(uint64_t(1) << 63 >> g);
+    copy(g, to);
+  }
+  const uint64_t head = uint64_t(kEmitOpD3PushGroups) | uint64_t(uint32_t(to - p)) << 32;
+  std::memcpy(p, &head, sizeof(head));
+  return to;
+}
 }  // namespace detail
 // pgr4-nx (A/B 588): whether 'cmd' takes detail's inline draws and binds (the proxy, without the stage's verify).
 [[gnu::always_inline]] inline bool InlineOps(plume::RenderCommandList *cmd) { return cmd == g_emit.proxy && !g_emit.verify; }
+// banjo-nx (2026-12-30): banjo_deko3d_command_stage_verify, and its hash behind a draw that was recorded in line (render/short_draw.inl: nothing
+// between the two changes the shared constants, so it says what one in front would).
+inline bool StageVerify() { return g_emit.verify; }
+[[gnu::cold]] void VerifySharedBehind();
 
 // plume's deko3d calls that take a command list, recorded when 'cmd' is the proxy (the bool ones then answer true: no
 // caller reads the answer). Render thread.

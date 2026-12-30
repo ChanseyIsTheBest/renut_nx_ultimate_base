@@ -330,7 +330,42 @@ they did. Every DKSH made before stays right and gains nothing until it is made 
    `TestFirst`): a light out of reach. The fetches read level 0: right for a map with one level only. Not made by default: nobody has timed
    it on the console. The peer's pass gave a block up when only another block read a region; here the region stands before the branch.
 
+Of Unleashed Recompiled (2026-12-30), the same word:
+
+44. **An order that needs fewer registers** (on; bit 16777216 leaves it out; `nv50_ir_peephole_order.inl`, `DekoCompiler::TryOrder`): a core holds
+   2048 / (registers, in steps of 8) warps, at most 64, and a pixel shader waits for its fetches most of the time, so what counts is a
+   warp's clocks for each warp that fits. uam keeps the source's order up to the allocator (patch 18 orders after it, within the
+   registers given), and a translated Xbox 360 shader's is the 360 compiler's, which had 128. The instructions stay the same ones with
+   the same operands; those between two fixed ones (flow, discard, flags, outputs) are laid out from the end upwards, each time the
+   one that leaves the fewest words alive, or, where that one would wait, one that need not and stays within a target. 15 targets
+   in 4 ways are tried on paper; the best three go through the allocator, and one replaces the program if the finished code
+   (`banjoWarpClocks`) makes its warps wait at least a thirtieth less, without a step of 8 registers, scratch memory or 2 % of code
+   more. Fast compiles (`compileFast`) and flag 16 off leave it out. A pixel shader takes about 60 % longer to compile.
+   Test: `tools/nvir_equiv.py` (compare_registers).
+
+45. **Who shares a barrier** (on; bit 33554432 leaves it out; `nv50_ir_emit_gm107.cpp` `BarrierHandOut`): a warp has six scoreboards, and each
+   counts, so whoever waits for one waits for all that is out on it. uam gave the first free one, or the sixth when there was none
+   (or what nobody in its block waits for: dmc_devil-nx's, on; bit 268435456 leaves it out). Here each fetch, interpolation and special function is moved to the one that
+   makes the block's waits the shortest, a fetch taking 200 and 500 clocks, until no move helps. A fetch that is waited for before
+   an earlier one shares that one's at no cost. Every first use waits for its own barrier as before, so only the waits change:
+   the instructions, their order and the registers do not. All stages.
+
+46. **Registers that texture reads share** (`nv50_ir_ra.cpp`): two or more words that an instruction takes from neighbouring registers are
+   copied there, each time anew. Both on, left out by a bit. (a) Bit 67108864, `condenseSrcs` (patch 41's for exports): a read whose coordinates are the very words of
+   an earlier read's in the block takes that one's registers. (b) Bit 134217728, `texConstraintGM107`: a read by handle had its second group
+   filled up to three registers, two of them empty; the handle alone may be in any register, and with one more word in an even one (as
+   Mesa's NAK has it for Maxwell). The scene's ten most drawn shaders: 425 to 415 instructions, a warp's clocks without waits 892 to 767, with
+   44 and 45 also 42.0 to 40.7 registers. Alone it can cost up to 3 moves where it saves registers. All stages.
+   Test: the same.
+
+Unleashed's port asks for all three since its console timed them together (30 December 2026: -1.19 ms at its hub, the picture right). The base has them
+and the shared barrier on since port 2187 (Katamari's hub: 11.38 to 11.21 ms, three runs), each with a key. A bit LEAVES ONE OUT here and makes it
+in Unleashed's port, so that both words stay 1471 and 0, the caches and the installers' packages made before stay valid (their shaders are right, only
+slower), and a package made with this uam has the new ones without a word of its own. All four against none: 190 of Katamari's 195 shaders differ, all with
+the same results on random inputs (tools/uam_ab_compare.py --equal) and none with a wait missing (--hazards); with all four bits set the bytes are the same as before.
+
 PC-only test switches of the tool (environment; not in the console's program, patch 29): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
+`UAM_ORDER` (patch 44: a plan for every run, way * 256 + target, or 65536 for the best) and `UAM_ORDER_DUMP` (its plans),
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it), `UAM_CHECK_REPEATS` (patch 36's
 check: each run that would be left out is made, and the compile fails if it is another program than the one it should repeat; patch 37's: each

@@ -74,6 +74,7 @@ extern "C" const bool g_banjo_card_groups = false;
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1263,8 +1264,54 @@ bool OffByRange(const Hook& h) {
 }
 }  // namespace
 
+// Port 2120 (pgr4-nx, 2026-12-29), a search aid, PC builds only: BANJO_HOT_LIVE_FILE names a text file with address ranges ("LO-HI,LO-HI;"
+// in hex) read ten times a second: the copies in them are off while they stand there, on again when they do not (tools/find_wrong_copy.py
+// writes it). Without the variable, and on the Switch, nothing asks for it.
+#if defined(_WIN32) && !BANJO_HOT_IN_PLACE
+namespace {
+bool LiveOffOnce() {  // true: a file is named
+  static std::once_flag once;
+  static bool named = false;
+  std::call_once(once, [] {
+    const char* path = std::getenv("BANJO_HOT_LIVE_FILE");
+    if (!path || !*path) return;
+    named = true;
+    struct Live { std::string path, last; std::map<Hook*, uint8_t> before; };
+    static Live live; live.path = path;
+    static auto step = [] {
+      FILE* f = std::fopen(live.path.c_str(), "rb");
+      if (!f) return;
+      std::string text; char buf[4096]; size_t n;
+      while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+      std::fclose(f);
+      if (text == live.last || text.empty() || text.back() != ';') return;  // the writer ends the list with ';'
+      live.last = text; text.pop_back();
+      const OffRanges ranges = ParseOffRanges(text);
+      size_t off = 0, all = 0;
+      for (Hook* h = g_hooks; h; h = h->next) {
+        ++all;
+        uint32_t address = h->code && h->code_ranges ? h->code[0].address : 0;
+        const bool want = address && InOffRanges(ranges, address);
+        auto it = live.before.find(h);
+        if (want && it == live.before.end()) live.before.emplace(h, h->state.exchange(kOff));
+        if (!want && it != live.before.end()) { h->state.store(it->second); live.before.erase(it); }
+        off += want;
+      }
+      REXLOG_INFO("[hot] live file: {} ranges, {} of {} copies off", ranges.ranges.size(), off, all);
+    };
+    step();
+    new std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); step(); } });  // (kept, not detached: port 1770)
+  });
+  return named;
+}
+}  // namespace
+#else
+static constexpr bool LiveOffOnce() { return false; }
+#endif
+
 uint8_t InitHook(Hook& h, uint8_t* base) {
   StartVmxFuzzOnce();
+  if (LiveOffOnce() && h.state.load() == kOff) return kOff;
   g_poison_dead.store(REXCVAR_GET(banjo_hot_poison_dead), std::memory_order_relaxed);  // sasrt-nx (2026-11-12; port 121)
   // May run on several threads at once for the first call: every one of them stores the same values.
   bool on = banjo::EnhancementActive(banjo::EnhancementGroup::kCpu, h.own());

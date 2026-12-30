@@ -1,5 +1,5 @@
 // Port 1018 (sims3-nx, Zumoly, 2026-12-26): a title that starts itself again (XamLoaderLaunchTitle), or leaves to the
-// dashboard, through the system instead of the homebrew loader (xam_relaunch_by_system, off).
+// dashboard, through the system instead of the homebrew loader (xam_relaunch_by_system; on since port 2188).
 //
 // Port 205 goes back to the loader with envSetNextLoad. By the peer's report, forwarders made by sphaira 1.0 and Switch
 // Launcher read the next NRO into a buffer as large as the heap, and the kernel refuses that buffer (0xD401) while any

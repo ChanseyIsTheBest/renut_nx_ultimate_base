@@ -363,6 +363,9 @@ def main():
     if a.xex:
         print('ro_constants: %d import records in %s; %d folded loads of one put back as loads' %
               (len(records), os.path.basename(a.xex), stats['records']))
+        if not records:  # port 2121
+            print('ro_constants: WARNING: no import records found in %s: a kernel variable\'s address, if the program loads one, is folded like a '
+                  'constant' % a.xex)
     else:
         print('ro_constants: WARNING: no --xex: loads of import records (kernel variables, whose addresses the '
               'loader writes at run time) are folded like constants')

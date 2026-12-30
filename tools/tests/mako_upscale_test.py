@@ -253,7 +253,12 @@ class TestFp16Form(unittest.TestCase):
         g = read('app', 'src', 'renut_engine', 'gpu', 'shaders', 'host', 'ui_upscale_mako_fp16_ps.deko3d.glsl')
         self.assertIn('// banjo-dk ubo=0x20 ssbo=0x0 tex=1', g)
         self.assertEqual(g.count('textureLod(dk_src'), 8)
-        self.assertEqual(g.count('texelFetch(dk_src'), 4)
+        # port 2167: the four texels by a gather a channel, from the corner they share; w and z the upper two, x and y the lower
+        self.assertNotIn('texelFetch(', g)
+        self.assertEqual(g.count('textureGather(dk_src, between, '), 4)
+        self.assertIn('vec2 between = (bf + 1.0) * inv;', g)
+        for texel, lane in (('t00', 'w'), ('t10', 'z'), ('t01', 'x'), ('t11', 'y')):
+            self.assertIn(f'vec4 {texel} = vec4(reds.{lane}, greens.{lane}, blues.{lane}, alphas.{lane});', g)
         self.assertEqual(g.count('dk_h2op(H2_PACK'), 16)  # each sample's RG and BA: uam patch 19 makes them TEXS.F16
         self.assertIn('vec4 rec = vec4(h2x(rg), h2y(rg), h2x(ba), h2y(ba)) + centre * (hw1 * vw1);', g)
         self.assertIn('rec = clamp(rec, lmin, lmax);', g)  # the clamps in f32
