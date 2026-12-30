@@ -338,6 +338,7 @@ std::string SharedFolder() {
   const std::string shared = SharedFolder();
   if (!shared.empty())
     dirs.push_back(shared + "/Cache/Deko3D" + mode);  // port 733: the Switch's (deko3d) shaders, beside Drako3D's
+  dirs.push_back(PortFolder() + "/lsfg/Cache/Deko3D" + mode);  // port 2361 (re_tasm2-nx): the shared folder, copied as it is beside the game
   dirs.push_back(PortFolder() + "/lsfg/Cache" + mode);
   return dirs;
 }
@@ -360,7 +361,7 @@ std::atomic<int> g_ready{-1};  // the network whose cache read last (1 performan
   request.cache_directories = CacheDirectories(request.performance);
   const std::vector<std::string> &dirs = request.cache_directories;
   const std::string port = PortFolder();
-  if (dirs.size() > 1)  // renut_lsfg_folder is set
+  if (!SharedFolder().empty())  // renut_lsfg_folder is set
     request.places.push_back({SharedFolder() + "/Lossless.dll", dirs.front()});
   request.places.push_back({port + "/lsfg/Lossless.dll", dirs.back()});
   request.places.push_back({port + "/Lossless.dll", dirs.back()});
@@ -1921,10 +1922,10 @@ bool SkipOverlayPresent(bool overlay_only) {
   }
   if (st.present_queue)
     dkQueueDestroy(st.present_queue);
-  if (st.present_cmd)
-    dkCmdBufDestroy(st.present_cmd);
+  if (st.present_cmd)  // port 2591 (nfsmw-nx, StevensND, 2026-12-30): with all its control memory (port 1200), here and in LetGo
+    plume::Deko3DCmdBufDestroy(st.present_cmd);
   if (st.cmd)
-    dkCmdBufDestroy(st.cmd);
+    plume::Deko3DCmdBufDestroy(st.cmd);
   st.present_queue = nullptr;
   st.present_cmd = st.cmd = nullptr;
   st.present_commands.reset();
@@ -2583,7 +2584,7 @@ static void LetGo() {
   if (st.present_queue && !st.present_commands) {  // EnsurePresentThread stopped there: its thread was not started
     dkQueueDestroy(st.present_queue);
     if (st.present_cmd)
-      dkCmdBufDestroy(st.present_cmd);
+      plume::Deko3DCmdBufDestroy(st.present_cmd);
     st.present_queue = nullptr;
     st.present_cmd = nullptr;
   }
@@ -2607,7 +2608,7 @@ static void LetGo() {
   g_unavailable.store(0, std::memory_order_release);
   st.last_ns = 0;
   if (st.cmd && !st.commands) {
-    dkCmdBufDestroy(st.cmd);
+    plume::Deko3DCmdBufDestroy(st.cmd);
     st.cmd = nullptr;
   }
 }

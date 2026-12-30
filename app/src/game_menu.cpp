@@ -41,6 +41,7 @@
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // port 540: MsaaPerMode / SmaaPerMode
 #include "game_menu_rumble.h"  // port 1570: the Rumble strength row's texts and steps
 #include "game_menu_sticks.h"  // port 1247: the Sticks tab's texts
+#include "game_menu_steps.h"  // port 2597
 #include "game_menu_cmaa2.h"  // port 2060
 #include "game_menu_taa.h"  // port 1866: TAA's rows
 #include "game_menu_text.h"  // blur-nx (2026-11-18): the menu's text in the Xbox 360's twelve languages
@@ -1041,6 +1042,9 @@ int FindChoice(const Setting& s, const std::string& raw) {
       return Hundredths(int(std::lround(v)));
     return raw;
   }
+  // Port 2597 (nfsmw-nx): never set: what runs, not an empty value (from which Right went to Off).
+  if ((s.key == "renut_aa_handheld" || s.key == "renut_aa_docked") && get(s.key).empty())
+    return blur::AaOfUnsetKey(s.key == "renut_aa_docked", banjo::renut_gpu::SmaaPerMode(), get);
   if (s.key == "frame_cap" && get == rex::cvar::GetFlagByName) {
     const int fps = BlurFrameCapNow();
     return fps <= 0 ? "Off" : std::to_string(fps);
@@ -1444,8 +1448,10 @@ void GameMenuDialog::Change(Setting& s, int step) {
   const int n = int(s.choices.size());
   if (n == 0)
     return;
-  if (s.no_wrap) {  // port 1247: from a value of the file's own, its default (port 1570: the rumble's strength, the choice next to it)
-    const int own = s.key == kRumbleStrengthKey ? RumbleChoiceFrom(std::atoi(s.custom.c_str()), step) : s.default_choice;
+  if (s.no_wrap) {  // port 1247 (port 1570: the rumble's strength; port 2597: from a number of the file's own, the choice next to it)
+    int own = s.key == kRumbleStrengthKey ? RumbleChoiceFrom(std::atoi(s.custom.c_str()), step) : s.value < 0 ? ChoiceNextTo(s.choices, s.custom, step) : 0;
+    if (own < 0)
+      own = s.default_choice;
     const int to = s.value < 0 ? own : std::clamp(s.value + step, 0, n - 1);
     if (to == s.value)
       return;

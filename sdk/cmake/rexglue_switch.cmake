@@ -118,7 +118,9 @@ if(NOT TARGET rexglue_switch_startup)
         "LINKER:--wrap=svcSleepThread,--wrap=svcSetThreadCoreMask"
         # blur-nx (2026-11-23, the boot crash): deko3d's aborts write rex_crash.log and leave a record on the stack
         # (switch_perf.cpp, __wrap_diagAbortWithResult).
-        "LINKER:--wrap=diagAbortWithResult")
+        "LINKER:--wrap=diagAbortWithResult"
+        # Port 2434 (fc4-nx): the kernel's refusal to wait for a lock's owner, before libnx breaks (switch_perf.cpp).
+        "LINKER:--wrap=svcArbitrateLock")
     if(REXGLUE_SWITCH_LIBRARY_CALLS)  # port 1489: std::mutex in one step (sdk/src/core/library_calls_switch.cpp)
         target_link_options(rexglue_switch_startup INTERFACE
             "LINKER:--wrap=pthread_mutex_lock,--wrap=pthread_mutex_unlock,--wrap=pthread_mutex_trylock"

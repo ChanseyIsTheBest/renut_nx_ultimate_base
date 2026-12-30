@@ -498,8 +498,9 @@ start was most likely half objects fed to the WMA decoder.
   - V at C+32 with Culdcept's fields.
 
   **Its statuses differ:** 0 OK, 2 no more output (Culdcept 9), GetData's last chunk 6 (Culdcept 10).
-- **FFmpeg needs `ff_vc1_decoder`** added to `sdk/thirdparty/ffmpeg-overlay/codec_list.c`, and the installer's wasm
-  `--enable-decoder=vc1`.
+- **FFmpeg needs its VC-1 decoder:** `RENUT_VC1_DECODER` ON in `app/CMakeLists.txt` (port 2278), and the installer's wasm
+  `--enable-decoder=vc1`. For a skipped P picture the game's decoder swaps its two reference pictures where FFmpeg repeats
+  the newer one; port 2278 has ours do as the game's (an FFmpeg of the installer's own does not).
 - **What the game's decoder shows:**
   - after each frame, the newest picture FFmpeg has given (both hold a reference back for the B pictures);
   - at a movie's first frame, that frame's own picture (FFmpeg gives it only when drained: a decoder of its own,

@@ -465,6 +465,7 @@ bool SteadyFieldsLocked(FastState &f, u32 fields) { if (!(fields & ~kFieldsStead
 }  // namespace renut::gpu
 namespace renut::gpu::census { enum { kDrawState }; struct Scope { explicit Scope(int) {} }; }
 namespace renut::gpu {
+void InvalidateHostPacketsLocked() {}  // port 2516: the tiles moved (host packets are not in play here)
 @DRAWSTATE@
 
 // ---- the game
@@ -927,7 +928,7 @@ BROKEN = [
     ("as many tiles of other rects not told", 'draw', 'if (g_tiles.size() == now && (!now || std::memcmp(g_tiles.data(), rects, now * sizeof(ClearRect)) == 0))',
      'if (g_tiles.size() == now)'),
     ("the last viewport kept behind other tiles", 'draw', 'g_fast_single.viewport_tiles = ~size_t(0);', ''),
-    ("the rects' numbers begin again unnoticed", 'draw', 'ForgetStateNamesLocked();\n}', ';\n}'),
+    ("the rects' numbers begin again unnoticed", 'draw', 'ForgetStateNamesLocked();\n    InvalidateHostPacketsLocked();', 'InvalidateHostPacketsLocked();'),
     ("a draw found under the verify not counted", 'inl', '++h.pays.found;\n      return 0;', 'return 0;'),
     ("a scene in tiles refused", 'inl', '  if (Fw(fw, kFwPredicationFull)) [[unlikely]]', '  if (g_tiles.size() >= 2 || Fw(fw, kFwPredicationFull)) [[unlikely]]'),
 ]

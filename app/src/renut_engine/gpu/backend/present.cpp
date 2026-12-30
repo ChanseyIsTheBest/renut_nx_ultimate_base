@@ -45,6 +45,7 @@
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/backend/rcas_rule.h"  // port 952
 #include "renut_engine/gpu/backend/scanout_rules.h"  // ports 1064, 1065
+#include "renut_engine/gpu/backend/swap_keep_rule.h"  // port 2518 (tested: tools/tests/swap_keep_rule_test.py)
 #include "renut_engine/display_sync.h"  // port 957
 #include "renut_engine/gpu/ultimate.h"  // port 1546
 #include "renut_engine/gpu/backend/video.h"
@@ -95,6 +96,13 @@ REXCVAR_DEFINE_BOOL(renut_present_16_9, false, "Renut",
                     "does (a 1024x720 frame fitted by its size loses 15 % of its height between side bars). Off: wrong for a game "
                     "with a 4:3 frame (640x480). A port whose frame is 1024x720, 960x720 or 1152x720 turns it on; one of 16:9 "
                     "looks the same either way. false: by its size, as before");
+// Port 2250 (sonic-free-riders-nx, boraeskicioglu, 2026-12-30): scanout_rules.h FrameShownInBox; the box comes with the Swap.
+REXCVAR_DEFINE_INT32(renut_present_scaler, 1, "Renut",
+                     "Show a frame that has not the screen's shape by its size in pixels (1024x720, 880x720) where the console's own "
+                     "Direct3D has the video scaler put it: over the whole screen, or in the output size the game gives with it. "
+                     "1: but a 4:3 frame without such a size (640x480) keeps its shape; 2: that one is stretched too, as on a "
+                     "console set to widescreen; 0: always by the frame's size, as before (bars at the sides, a part cut off)")
+    .range(0, 2);
 
 REXCVAR_DEFINE_BOOL(renut_vsync, true, "Nuts&Bolts/Graphics",
                     "Show each frame at the display's refresh: no tearing, and the game runs at "
@@ -130,6 +138,13 @@ REXCVAR_DEFINE_BOOL(renut_present_cpu_acquire, true, "Renut",
                     "The same queue order. false: the queue acquire after the wait")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// Port 2518 (FNV-NX v1.3, CypherNoodle, 2026-12-30): swap_keep_rule.h.
+REXCVAR_DEFINE_BOOL(renut_swap_keep_last_frame, true, "Renut",
+                    "A Swap of a front buffer that has no picture (nothing was resolved into it, or its texture was just dropped) "
+                    "leaves the last frame on the display, for up to 30 Swaps in a row, instead of a black frame. The game's work "
+                    "is submitted all the same. false: the black frame, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 // Port 717 (FNV-NX v1.1, its 6b932cf; New Vegas froze for good when the player's name was typed at Doc Mitchell's):
 // while the Switch system keyboard (swkbd, xam_ui_switch.cpp) has the display, nothing is presented. The stage's last
 // present is finished and the buffer dequeued ahead (banjo_async_present) goes back first; the guest's GPU work
@@ -141,6 +156,7 @@ REXCVAR_DEFINE_BOOL(renut_keyboard_pause_present, true, "Renut",
 #if defined(__SWITCH__) && defined(PLUME_DEKO3D)
 extern "C" void RexSwitchPerfPresentQuiesce(NWindow *nw);  // sdk/src/ui/switch_perf.cpp (port 145)
 extern "C" bool RexSwitchPerfPresentAhead(void);           // (port 1821)
+extern "C" bool RexSwitchPerfPresentReady(void);           // banjo-nx (2026-12-30, banjo_gpu4_ui_into_swap)
 #endif
 
 #if defined(PLUME_DEKO3D)
@@ -485,7 +501,7 @@ struct ScanOutPlan {
 
 // Port 1445: PlanScanOut's log of a frame that is not 16:9 by its size, and its RCAS, out of its way.
 [[gnu::cold, gnu::noinline]] void LogFrameShape(const FrameFit &fit, uint32_t src_w, uint32_t src_h, uint32_t out_w,
-                                               uint32_t out_h, bool wide) {
+                                               uint32_t out_h, bool wide, const ScreenBox *box) {
   static uint32_t logged = 0;
   static uint64_t shown = 0;  // (each size once in a row, one thread presents)
   if (logged >= 8)
@@ -496,8 +512,9 @@ struct ScanOutPlan {
     shown = sizes;
     ++logged;
     REXLOG_INFO("[renut] the game's {}x{} frame, not 16:9 by its size, on a {}x{} screen: {:.0f}x{:.0f} at {:.0f},{:.0f}, "
-                "{:.1f} % of its width and {:.1f} % of its height shown (renut_present_16_9 {})", src_w, src_h, out_w, out_h,
-                vp.width, vp.height, vp.x, vp.y, fit.visible[0] * 100.0f, fit.visible[1] * 100.0f, wide);
+                "{:.1f} % of its width and {:.1f} % of its height shown (renut_present_16_9 {}; the scaler's box {}x{} of {}x{}, 0: "
+                "not taken)", src_w, src_h, out_w, out_h, vp.width, vp.height, vp.x, vp.y, fit.visible[0] * 100.0f,
+                fit.visible[1] * 100.0f, wide, box ? box->w : 0, box ? box->h : 0, box ? box->screen_w : 0, box ? box->screen_h : 0);
   }
 }
 [[gnu::cold, gnu::noinline]] void PlanRcas(UtilityPush &push, uint32_t src_w, uint32_t src_h) {
@@ -520,10 +537,20 @@ ScanOutPlan PlanScanOut(VideoState &s, const PresentImage &image, uint32_t out_w
   // Port 1065 (clos2-nx, 2026-12-26, renut_present_16_9): the frame's shape on the screen need not be its size in pixels.
   const bool wide = FrameShownWide(REXCVAR_GET(renut_present_16_9), image.gamma > 0.0f, src_w, src_h, out_w, out_h);
   plan.fit = wide ? FitFrame(out_w, out_h, 16, 9) : FitFrame(out_w, out_h, src_w, src_h);
+  // Port 2250: as the console's scaler, renut_present_scaler.
+  const bool boxed = !wide && FrameShownInBox(REXCVAR_GET(renut_present_scaler), image.box, image.gamma > 0.0f, src_w, src_h, out_w, out_h);
+  if (boxed) [[unlikely]] {
+    if (image.box.Whole()) {
+      plan.fit = FitFrame(out_w, out_h, image.box.screen_w, image.box.screen_h);
+    } else {
+      const OutputRect r = BoxInOutput(image.box, out_w, out_h);
+      plan.fit = FrameFit{plume::RenderViewport(r.x, r.y, r.w, r.h)};
+    }
+  }
   const FrameFit &fit = plan.fit;
   const plume::RenderViewport &vp = fit.viewport;
   if (src_w && src_h && !FrameSizeIsWide(src_w, src_h)) [[unlikely]]
-    LogFrameShape(fit, src_w, src_h, out_w, out_h, wide);
+    LogFrameShape(fit, src_w, src_h, out_w, out_h, wide, boxed ? &image.box : nullptr);
   UtilityPush &push = plan.push;
   // The frame's share of the texture, less what the fit trims from its edges.
   const float frame_u = image.width ? float(src_w) / float(image.width) : 1.0f;
@@ -931,6 +958,8 @@ inline void ServeCaptureLocked(VideoState &s, const PresentImage *image) {
       std::vector<uint8_t> bytes(head.begin(), head.end());
       bytes.insert(bytes.end(), out.data.begin(), out.data.end());
       S4QueueFile(g_s4_scanout_file, std::move(bytes));
+    } else {
+      S4QueueFile(g_s4_scanout_file.parent_path() / "scanout_not_read.txt", {});  // banjo-nx (2026-12-30): the writer waits for one of the two
     }
     REXLOG_INFO("[capture] scanned-out picture {}: {}", ok ? "read" : "NOT read", g_s4_scanout_file.string());
     g_s4_scanout_file.clear();
@@ -1036,10 +1065,16 @@ struct StagePresentArgs {
   std::atomic<bool> *resize_requested;
   plume::RenderCommandFence *fence;  // the frame's (the present fence's copy)
   uint64_t swap;                     // port 957: the guest's Swap ordinal for the cadence hold, 0 none
+  uint64_t shown;                    // port 2366: the ordinal the stage notes for the display thread, 0 the caller of Video::Present does
 };
 void StagePresentCall(const void *a);
 uint64_t g_last_present_call = 0;
 bool g_present_staged = false;  // PresentLocked made the present a stage call (Video::Present: the fence is its)
+// Port 2366 (hydro-thunder-nx, falk, 2026-12-18, and the base's own): the guest's Swap that Video::Present is presenting, for the note of
+// a present that the stage makes (NotePresentedBy); 0 outside it (an overlay's repaint is no image of the game's). Guarded by
+// VideoState::mutex. g_present_noted is the presenting thread's own.
+uint64_t g_shown_swap = 0;
+bool g_present_noted = false;
 bool g_keyboard_presentation_paused = false;  // port 717: guarded by VideoState::mutex
 
 // pgr4-nx (2026-12-07, renut_present_cpu_acquire, A/B 488): the image taken on the CPU, its queue wait at the submit.
@@ -1056,6 +1091,9 @@ bool PresentCpuAcquireOn() {
 std::atomic<uint64_t> g_present_waits_presents{0}, g_present_waits_cpu{0}, g_present_wait_last_us{0},
     g_present_wait_kicks_us{0}, g_present_wait_acquire_us{0};
 std::atomic<uint64_t> g_present_wait_outside_us{0};  // port 1821: WaitForDisplay's, before the present
+// banjo-nx (2026-12-30, banjo_gpu4_ui_into_swap): swap images asked for a pass before the present: taken, not there yet (not waited for);
+// and the time that asking took.
+std::atomic<uint64_t> g_early_images_taken{0}, g_early_images_not_there{0}, g_early_images_us{0};
 // Port 1316 (PES18-NX, JohnJames29, 2026-12-27): the stage's own half of a present (StagePresentCall): the cadence hold and the call that
 // queues the image, each in all and at its longest. The render thread's wait for the stage's last present is made of these and of the
 // stage's lateness ("[renut] stage late", port 1310).
@@ -1102,6 +1140,7 @@ struct StageLsfgArgs {
   const DkImage *image;
   plume::RenderCommandFence *fence;
   lsfg_present::FrameImages images;
+  uint64_t shown;  // port 2366: as StagePresentArgs
 };
 void StageLsfgCall(const void *a);
 void StageLsfgBeforeDrawCall(const void *a) {
@@ -1213,7 +1252,7 @@ void StageLsfgBeforeDrawCall(const void *a) {
   images.kept = keep ? int(2u + turn) : -1;
   g_lsfg_handed = true;
   if (detail::SubmitWasStaged(submitted)) {
-    StageLsfgArgs args{swap, dk_image, s.fences[submitted].get(), images};
+    StageLsfgArgs args{swap, dk_image, s.fences[submitted].get(), images, g_shown_swap};
     g_last_present_call = banjo::renut_gpu::record::StageCall(&StageLsfgCall, &args, sizeof(args));
     banjo::renut_gpu::record::Hand();
     g_present_staged = true;
@@ -1230,6 +1269,18 @@ struct EarlyImage {
   uint32_t index = 0;
 };
 EarlyImage g_early;  // guarded by VideoState::mutex
+// Port 2518: whether this present of the game's has no picture and leaves the last one on the display.
+SwapKeep g_swap_keep;  // guarded by VideoState::mutex
+[[gnu::cold, gnu::noinline]] bool KeepShownFrameLocked() {
+  static const bool on = REXCVAR_GET(renut_swap_keep_last_frame);
+  if (!on || !g_swap_keep.Keep(false, g_early.pending))
+    return false;
+  static uint32_t logged = 0;
+  if (logged++ < 8)
+    RGPU_INFO("[renut] a Swap without a picture ({} in a row): the last frame stays on the display (renut_swap_keep_last_frame)",
+              g_swap_keep.kept);
+  return true;
+}
 #if defined(PLUME_DEKO3D)
 struct StageAcquiredArgs {
   plume::RenderSwapChain *swap_chain;
@@ -1253,6 +1304,16 @@ void PresentLocked(VideoState &s, const PresentImage *image, uint64_t swap = 0, 
     if (s.list_open)
       detail::SubmitAndAdvance(s, nullptr, nullptr);
     return;
+  }
+  // Port 2518: a Swap of the game's without a picture. (With the overlay alone, the last frame's texture may be gone: as before.)
+  if (!overlay_only) {
+    if (image && image->texture && image->descriptor != kInvalidDescriptor) [[likely]] {
+      g_swap_keep.Keep(true, false);
+    } else if (KeepShownFrameLocked()) {
+      if (s.list_open)
+        detail::SubmitAndAdvance(s, nullptr, nullptr);
+      return;
+    }
   }
   PresentImage diag_image;
   if (image && DiagTextureImageLocked(diag_image))
@@ -1364,7 +1425,7 @@ void PresentLocked(VideoState &s, const PresentImage *image, uint64_t swap = 0, 
              fit.viewport.y + fit.viewport.height >= float(out_h);
   }
   PresentImage moved;
-  if (banjo::renut_gpu::DrawIntoSwapImageOn() && IsDeko3D()) [[unlikely]] {  // port 1546
+  if (banjo::renut_gpu::DrawIntoSwapImageOn() && IsDeko3D()) {  // port 1546
     if (scan_out)
       moved = *image;
     const bool plain = covers && plan.push.sampler_index == UINT32_MAX && plan.push.param0 == 1.0f &&
@@ -1420,7 +1481,7 @@ void PresentLocked(VideoState &s, const PresentImage *image, uint64_t swap = 0, 
   if (detail::SubmitWasStaged(submitted)) {
     // banjo-nx (2026-11-21, item 5): the stage presents after its submit; the render thread goes on.
     StagePresentArgs args{s.swap_chain.get(), image_index, 0, present_semaphore, &s.resize_requested,
-                          s.fences[submitted].get(), swap};
+                          s.fences[submitted].get(), swap, g_shown_swap};
     g_last_present_call = banjo::renut_gpu::record::StageCall(&StagePresentCall, &args, sizeof(args));
     banjo::renut_gpu::record::Hand();
     g_present_staged = true;
@@ -1457,6 +1518,16 @@ bool EarlySwapImageLocked([[maybe_unused]] uint32_t width, [[maybe_unused]] uint
   if (!Video::EnsureCommandListLocked() || !banjo::renut_gpu::record::IsProxy(s.command_list))
     return false;
   const auto t0 = std::chrono::steady_clock::now();
+#if defined(__SWITCH__)
+  // banjo-nx (2026-12-30, banjo_gpu4_ui_into_swap): without a render thread the game's own thread stands here, and it is what holds the
+  // frame up. Both waits of the acquire (the stage's last present made, the window's next buffer there) stay at the present, where
+  // they were: an image that is not there yet is not asked for, and the frame is copied as before.
+  if (banjo::renut_gpu::UiIntoSwapImageOn() &&
+      (!banjo::renut_gpu::record::StageCallDone(g_last_present_call) || !RexSwitchPerfPresentReady())) {
+    g_early_images_not_there.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+#endif
   banjo::renut_gpu::record::WaitStageCall(g_last_present_call);
   g_last_present_call = 0;
   const auto t1 = std::chrono::steady_clock::now();
@@ -1467,7 +1538,10 @@ bool EarlySwapImageLocked([[maybe_unused]] uint32_t width, [[maybe_unused]] uint
       return false;  // (the present asks again, and makes the swap chain anew if it has to)
   }
   g_present_wait_last_us.fetch_add(MicrosBetween(t0, t1), std::memory_order_relaxed);
-  g_present_wait_acquire_us.fetch_add(MicrosBetween(t1, std::chrono::steady_clock::now()), std::memory_order_relaxed);
+  const auto t2 = std::chrono::steady_clock::now();
+  g_present_wait_acquire_us.fetch_add(MicrosBetween(t1, t2), std::memory_order_relaxed);
+  g_early_images_taken.fetch_add(1, std::memory_order_relaxed);
+  g_early_images_us.fetch_add(MicrosBetween(t0, t2), std::memory_order_relaxed);
   g_early.pending = true;
   g_early.index = index;
   const StageAcquiredArgs args{s.swap_chain.get(), acquire};
@@ -1630,6 +1704,16 @@ void NotePresentFence(plume::RenderCommandFence *fence) {
   g_present_count.store(index, std::memory_order_release);
 }
 
+// Port 2366: a present the stage has made, and the fence it ends with, noted by the stage in this order. The caller of Video::Present noted the
+// image right after it handed the present to the stage, before the stage had counted it: the image got the number of the one before, whose
+// fence had long been signalled, and the display thread took every image for shown at the first refresh after its recording, whether the GPU
+// was done with it or not. The releases then moved later and later for want of a miss.
+void NotePresentedBy(plume::RenderCommandFence *fence, uint64_t shown) {
+  NotePresentFence(fence);
+  if (shown)
+    banjo::display_sync::NotePresented(shown);
+}
+
 #if defined(RENUT_LSFG)
 // pgr4-nx (2026-12-11, blacklight_reswitch's): on the stage's thread, after its submit of the frame
 // (PresentGeneratedLocked).
@@ -1637,7 +1721,7 @@ void StageLsfgCall(const void *a) {
   StageLsfgArgs args;
   std::memcpy(&args, a, sizeof(args));
   lsfg_present::SubmitFrame(args.swap_chain, *args.image, args.images);
-  NotePresentFence(args.fence);
+  NotePresentedBy(args.fence, args.shown);
 }
 #endif
 
@@ -1666,7 +1750,7 @@ void StagePresentCall(const void *a) {
       NoteStagePart(g_stage_hold_us, g_stage_hold_worst_us, MicrosBetween(t0, t1));
     NoteStagePart(g_stage_queue_us, g_stage_queue_worst_us, MicrosBetween(t1, std::chrono::steady_clock::now()));
   }
-  NotePresentFence(args.fence);
+  NotePresentedBy(args.fence, args.shown);
 }
 } // namespace
 
@@ -1678,6 +1762,9 @@ std::string Video::PresentWaitReport() {
   const uint64_t kicks_us = g_present_wait_kicks_us.exchange(0, std::memory_order_relaxed);
   const uint64_t acquire_us = g_present_wait_acquire_us.exchange(0, std::memory_order_relaxed);
   const uint64_t outside_us = g_present_wait_outside_us.exchange(0, std::memory_order_relaxed);  // port 1821
+  const uint64_t early = g_early_images_taken.exchange(0, std::memory_order_relaxed);  // banjo-nx (2026-12-30)
+  const uint64_t early_not = g_early_images_not_there.exchange(0, std::memory_order_relaxed);
+  const uint64_t early_us = g_early_images_us.exchange(0, std::memory_order_relaxed);
   const uint64_t hold_us = g_stage_hold_us.exchange(0, std::memory_order_relaxed);  // port 1316
   const uint64_t hold_worst_us = g_stage_hold_worst_us.exchange(0, std::memory_order_relaxed);
   const uint64_t queue_us = g_stage_queue_us.exchange(0, std::memory_order_relaxed);
@@ -1693,7 +1780,11 @@ std::string Video::PresentWaitReport() {
                      double(queue_worst_us) / 1000.0) +
          (outside_us ? fmt::format("; the Swap waited {:.1f} ms for the display before its present (renut_direct_wait_outside, A/B 1240)",
                                    double(outside_us) / 1000.0)
-                     : std::string());
+                     : std::string()) +
+         (early | early_not ? fmt::format("; {} images taken before the pass that draws into them, in {:.1f} ms in all, {} were not there then "
+                                          "and taken at the present (banjo_gpu4_ui_into_swap, A/B 4420)",
+                                          early, double(early_us) / 1000.0, early_not)
+                            : std::string());
 }
 
 // Port 1821: video.h. The two waits that PresentLocked makes before it has an image, in its order: the stage's last present made, then the
@@ -1789,12 +1880,16 @@ void Video::NoteGameGamma(const uint8_t *ramp, bool piecewise) {
 
 void Video::Present(const PresentImage *image, uint64_t swap) {
   auto &s = State();
+  g_present_noted = false;  // port 2366
   if (s.shutting_down.load(std::memory_order_acquire))
     return;
   std::lock_guard lock(s.mutex);
   if (!s.host_ready || s.shutting_down.load(std::memory_order_acquire))
     return;
+  g_shown_swap = banjo::display_sync::NotesAtTheQueue() ? detail::PresentingSwap() : 0;  // port 2366
   PresentLocked(s, image, swap);
+  g_present_noted = g_present_staged && g_shown_swap;
+  g_shown_swap = 0;
   s.last_guest_present_ms.store(NowMs(), std::memory_order_release);
   detail::LatencyTrimLocked(s);  // banjo-nx (2026-10-20, input latency, banjo_deko3d_latency_trim)
   // The frame just submitted: the slot before the one SubmitAndAdvance moved to. (The stage's present records it
@@ -1802,6 +1897,8 @@ void Video::Present(const PresentImage *image, uint64_t swap) {
   if (!g_present_staged && !g_keyboard_presentation_paused)  // port 717: no present, no present fence
     NotePresentFence(s.fences[(s.frame + kFramesInFlight - 1) % kFramesInFlight].get());
 }
+
+bool Video::PresentNoted() { return g_present_noted; }  // port 2366
 
 void Video::PresentOverlayOnly() {
   auto &s = State();
@@ -1817,6 +1914,9 @@ void Video::PresentOverlayOnly() {
   if (!lock.owns_lock() || !s.host_ready || s.shutting_down.load(std::memory_order_acquire) ||
       g_keyboard_presentation_paused)  // port 717
     return;
+  // Port 2518: asked again under the lock: the game's present may have ended between the question above and the lock.
+  if (s.guest_ready && NowMs() - s.last_guest_present_ms.load(std::memory_order_acquire) < kGuestStallMs)
+    return;
   const banjo::renut_gpu::record::WithoutTurnScope records;
   // banjo-nx (2026-10-19, the colour flash): while the guest stalls (loading) with nothing of the overlay to show,
   // nothing is presented: the display keeps the last frame, as the console's does. The re-present of the last front
@@ -1830,6 +1930,7 @@ void Video::PresentOverlayOnly() {
       s.guest_ready && s.last_front_buffer ? FrontBufferImageLocked(s.last_front_buffer) : PresentImage{};
   if (image.texture && !banjo::renut_gpu::StallPresentOn() && !FrontBufferWrittenLocked(s.last_front_buffer))
     image = PresentImage{};
+  image.box = s.last_box;  // port 2250
   PresentLocked(s, image.texture ? &image : nullptr, 0, true);
 }
 

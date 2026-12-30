@@ -223,6 +223,7 @@ void SetSampleMask(uint32_t mask);
 void SetNextPrimitive(uint32_t primitive);
 void CondDrawNext(const plume::RenderTexture *image);  // port 1174
 void CondDrawOverwritten(const plume::RenderTexture *image);
+void RepeatCopyNext(const plume::RenderTexture *from, const plume::RenderTexture *to);  // banjo-nx (2026-12-30)
 void BufferWait(uint32_t invalidate, bool countsAsBufferWait);
 uint64_t BufferWaits();
 void ReportCounter(const plume::RenderQueryPool *pool, uint32_t index, uint32_t counter);
@@ -635,6 +636,13 @@ inline void CondDrawOverwritten(plume::RenderCommandList *cmd, const plume::Rend
     detail::CondDrawOverwritten(image);
   else
     plume::Deko3DCondDrawOverwritten(cmd, image);
+}
+// banjo-nx (2026-12-30, banjo_gpu2_repeat_resolves): plume::Deko3DRepeatCopyNext, in the list's own order.
+inline void RepeatCopyNext(plume::RenderCommandList *cmd, const plume::RenderTexture *from, const plume::RenderTexture *to) {
+  if (cmd == g_emit.proxy)
+    detail::RepeatCopyNext(from, to);
+  else
+    plume::Deko3DRepeatCopyNext(cmd, from, to);
 }
 inline void BufferWait(plume::RenderCommandList *cmd, uint32_t invalidate, bool countsAsBufferWait) {
   if (cmd == g_emit.proxy)

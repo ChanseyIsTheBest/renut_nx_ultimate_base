@@ -44,6 +44,9 @@
 #include "switch_old_copy.h"  // port 1214
 
 // ssasr-nx (2026-11-25): the player's toml next to the NRO (app/CMakeLists.txt sets it per port).
+#ifndef REX_CODE_BLOCKS_SELF_TEST
+#define REX_CODE_BLOCKS_SELF_TEST 0  // port 2454
+#endif
 #ifndef REX_SWITCH_TOML_NAME
 #define REX_SWITCH_TOML_NAME "katamari.toml"
 #endif
@@ -237,6 +240,7 @@ bool TomlSays(const char* key, const char* word) {
  * wrong old copy and a new copy that isn't heap, then ran the wrong page, although its source says it refuses both
  * (not explained). What the put-back path does has only been read, never run.
  */
+#if REX_CODE_BLOCKS_SELF_TEST
 void SelfTest(Handle proc) {
   static const u32 kReturns1[] = {0x52800020, 0xd65f03c0};  // mov w0, #1; ret
   static const u32 kReturns2[] = {0x52800040, 0xd65f03c0};  // mov w0, #2; ret
@@ -269,6 +273,7 @@ void SelfTest(Handle proc) {
   free(code.heap);
   UnmapCodePage(proc, stub);
 }
+#endif
 
 bool TurnedOffInToml(const char* key) { return TomlSays(key, "false"); }
 
@@ -417,7 +422,21 @@ void Apply(Handle proc, bool with_data) {
 __attribute__((constructor(101))) void RexCodeBlocksInit() {
   const Handle proc = envGetOwnProcessHandle();
   if (proc == INVALID_HANDLE) {
+    // Port 2454 (fc4-nx, Steammaker212, 2026-12-30): the self-test only in a build made for it (REX_CODE_BLOCKS_SELF_TEST=1). Eden takes the
+    // pseudo-handle that Ryujinx refuses, runs the swap on code pages of its own and ends with an access violation, before any line in the log
+    // (the peer's finding). It told a player nothing.
+#if REX_CODE_BLOCKS_SELF_TEST
     SelfTest(CUR_PROCESS_HANDLE);
+#else
+    snprintf(g_status, sizeof(g_status), "[code blocks] no loader (an emulator), left where it is");
+#endif
+    return;
+  }
+  // Port 2360 (re_tasm2-nx, daitama, 2026-12-22): not in applet mode (the NRO opened from the Album). The copy, as big as the program,
+  // came out of the few hundred MB an applet has: a long black screen before main, for a game that cannot run there anyway. __appInit
+  // has been here already, so the type is known.
+  if (const AppletType applet = appletGetAppletType(); applet != AppletType_Application && applet != AppletType_SystemApplication) {
+    snprintf(g_status, sizeof(g_status), "[code blocks] left where they are: applet mode");
     return;
   }
   if (TurnedOffInToml("banjo_code_blocks")) {

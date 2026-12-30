@@ -34,6 +34,7 @@
 #include "renut_engine/gpu/d3d/d3d_native.h"
 #include "renut_engine/gpu/d3d/d3d_native_setters.h"  // port 1409: RENUT_QUICK_HOOK
 #include "renut_engine/gpu/d3d/code_ahead.h"  // port 1720
+#include "renut_engine/gpu/d3d/particles_once.h"
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/guest/guest_memory.h"
 #include "renut_engine/gpu/guest/guest_records.h"
@@ -42,8 +43,10 @@
 #include "renut_engine/gpu/backend/cold_start.h"  // port 1889
 #include "renut_engine/gpu/backend/queued.h"
 #include "renut_engine/gpu/backend/render_thread.h"
+#include "renut_engine/gpu/render/cpu_read_watch.h"  // port 2453
 #include "renut_engine/gpu/render/surfaces.h"
 #include "renut_engine/gpu/render/textures.h"  // port 618: NoteResolvedTextureVa
+#include "renut_engine/gpu/render/tile_rules.h"  // port 2273
 #include "renut_engine/gpu/backend/video.h"
 #include "profiler/profiler.h"  // katamari-nx: the frame boundary at Present
 #include "profiler/switch_stall_watch.h"  // port 2182
@@ -60,10 +63,24 @@ REXCVAR_DEFINE_INT32(renut_vertices_scratch_mb, 4, "Renut",
                      "refused, as before at 4). A port short of guest physical memory can take 1. 4: as before")
     .range(1, 16)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// Port 2273 (devilmc-nx, jetstrike94, 2026-12-30): TileLocalResolveRect below.
+REXCVAR_DEFINE_BOOL(renut_tile_local_resolves, true, "Renut",
+                    "Predicated tiling: a resolve of one tile through a target other than those BeginTiling saw takes its "
+                    "source rect from the tile's origin, as D3D's does (exact). false: from the screen's, as before (the second "
+                    "tile's lines were read from the first tile). Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(deadpool_up_min_vertex, true, "Banjo/Enhancements",
                     "deadpool-nx (exact for legal indices): DrawIndexedVerticesUP copies the NumVertices vertices from "
                     "MinVertexIndex on (the base vertex -MinVertexIndex), not MinVertexIndex + NumVertices from vertex 0, "
                     "and a draw with no vertex or no index is not queued. false: as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_BOOL(renut_diag_cpu_reads, false, "Renut/Diagnostics",
+                    "PC only, for porting: logs which resolves the game's CPU reads or writes in guest memory ([cpu-read]: size, format, address, "
+                    "the code's place in the program), at most 8 lines a size and format. The renderer keeps a resolve on the host, so such a "
+                    "game reads old bytes (a white or black scene from an auto exposure, noise in a save's picture): the lines say what to give "
+                    "sasrt_renut_resolve_readback, nier_resolve_level_readback or renut_resolve_lock_by_memory. The memory is closed until its "
+                    "first access: slow, and a file read straight into it fails. From fc4-nx (port 2453)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 using namespace renut::gpu;
@@ -183,6 +200,14 @@ bool ReadVector4(u32 va, float out[4]) {
 [[gnu::always_inline]] inline void TakeOwnDeclaration(u32 device, DrawCall &call) {
   if (g_own_declarations_seen.load(std::memory_order_relaxed)) [[unlikely]]
     call.own_declaration = OwnDeclarationNow(device);
+  if (g_own_shaders_seen.load(std::memory_order_relaxed)) [[unlikely]]  // port 2322
+    TakeOwnShaders(device);
+}
+
+// Port 2474 (renut_occlusion_box_history): a draw with vertices of its own inside an occlusion query whose boxes are kept.
+[[gnu::always_inline]] inline void NoteOcclusionUp(u32 device, const DrawCall &call) {
+  if (native::OcclusionBoxesOpen(device)) [[unlikely]]
+    native::NoteOcclusionDraw(device, call, false);
 }
 
 // void D3DDevice_DrawVertices(D3DDevice*, D3DPRIMITIVETYPE, UINT StartVertex,
@@ -286,12 +311,27 @@ void D3DDevice_DrawTessellatedVertices_hook(u32 device, u32 primitive, u32 start
     QueueDraw(device, call, 0, 0);
 }
 
+// Port 2327 (LP3-nx, ramonDias07, 2026-12-30: its console froze at an explosion whose draw had sizes of no real use): the vertices and indices a
+// draw brings along are copied for the render thread, and their count times their stride was taken as 32 bits. More than 32 MB of either
+// (the console's own ring for them has a few), or a stride no stream has, is no draw: left out and told.
+[[gnu::cold, gnu::noinline]] void SayNoSuchUpDraw(u32 primitive, u32 vertices, u32 stride, u32 indices) {
+  static std::atomic<u32> logged{0};
+  if (logged.fetch_add(1, std::memory_order_relaxed) < 8)
+    RGPU_WARN("[renut] a draw from memory left out: primitive {}, {} vertices of {} bytes, {} indices", primitive, vertices, stride, indices);
+}
+constexpr bool UpDrawFits(u64 vertices, u32 stride, u32 indices, u32 index_bytes) {
+  constexpr u64 kMost = 32u << 20;
+  return stride <= 1024u && vertices * stride <= kMost && u64(indices) * index_bytes <= kMost;
+}
+
 // void D3DDevice_DrawVerticesUP(D3DDevice*, D3DPRIMITIVETYPE, UINT VertexCount,
 //                               const void *pVertexStreamZeroData, UINT Stride) [0x821FD698]
 void D3DDevice_DrawVerticesUP_hook(u32 device, u32 primitive, u32 vertex_count, u32 data,
                                    u32 stride) {
   if (!Active(device) || !data)
     return;
+  if (!UpDrawFits(vertex_count, stride, 0, 0)) [[unlikely]]
+    return SayNoSuchUpDraw(primitive, vertex_count, stride, 0);  // port 2327
   DrawCall call;
   call.primitive = primitive;
   call.count = vertex_count;
@@ -299,6 +339,7 @@ void D3DDevice_DrawVerticesUP_hook(u32 device, u32 primitive, u32 vertex_count, 
   call.up_stride = stride;
   call.up_vertex_count = vertex_count;
   TakeOwnDeclaration(device, call);
+  NoteOcclusionUp(device, call);
   if (IsRecordingCommandBuffer(device))
     RecordDraw(device, call, vertex_count * stride, 0);
   else
@@ -320,6 +361,8 @@ void D3DDevice_DrawIndexedVerticesUP_hook(u32 device, u32 primitive, u32 min_ver
       ::rex::LatchedFlag(up_min_vertex_slot, [] { return bool(REXCVAR_GET(deadpool_up_min_vertex)); });
   if (up_min_vertex && (!num_vertices || !index_count))
     return;
+  if (!UpDrawFits(up_min_vertex ? num_vertices : u64(min_vertex) + num_vertices, stride, index_count, (index_format & 4) != 0 ? 4 : 2)) [[unlikely]]
+    return SayNoSuchUpDraw(primitive, num_vertices, stride, index_count);  // port 2327
   DrawCall call;
   call.primitive = primitive;
   call.indexed = true;
@@ -334,6 +377,7 @@ void D3DDevice_DrawIndexedVerticesUP_hook(u32 device, u32 primitive, u32 min_ver
   const u32 vertex_bytes = call.up_vertex_count * stride;
   const u32 index_bytes = index_count * (call.up_indices_32 ? 4 : 2);
   TakeOwnDeclaration(device, call);
+  NoteOcclusionUp(device, call);
   if (IsRecordingCommandBuffer(device))
     RecordDraw(device, call, vertex_bytes, index_bytes);
   else
@@ -370,6 +414,13 @@ void D3DDevice_DrawIndexedVerticesUP_hook(u32 device, u32 primitive, u32 min_ver
   if (IsRecordingCommandBuffer(device))
     RecordDeferredDraw(device, call, call.up_vertices, bytes);
   else if (Active(device)) {
+    if (native::OcclusionBoxesOpen(device)) [[unlikely]] {  // port 2474 (the kept way and a joined draw would not be seen)
+      FlushDeferredVertices(device);
+      native::NoteOcclusionDraw(device, call, true);
+      QueueDeferredDraw(device, call, call.up_vertices, bytes);
+      PlainDrawsWhileRecording(device, true);
+      return scratch;
+    }
     if (!g_own_declarations_seen.load(std::memory_order_relaxed))
       KeepBeginWay(device, scratch, VerticesScratchSize());  // (for its next ones)
     if (const u32 at = JoinImmediateRun(device, call, bytes, VerticesScratchSize()))  // port 1760: behind the waiting draw's
@@ -407,7 +458,12 @@ void renut::gpu::DrawPlainOther(u32 device, u32 primitive, u32 start, u32 count,
   if (indexed && ::rex::LatchedFlag(copy_at_draw, [] { return bool(REXCVAR_GET(renut_index_copy_at_draw)); }) &&
       !TakeIndicesAtDraw(device, call, index_bytes)) [[unlikely]]
     return;
+  const bool boxes = native::OcclusionBoxesOpen(device);  // port 2474
+  if (boxes) [[unlikely]]
+    native::NoteOcclusionDraw(device, call, false);
   QueueDraw(device, call, 0, index_bytes);
+  if (boxes) [[unlikely]]
+    PlainDrawsWhileRecording(device, true);  // (the draw may have opened the short ways again)
 }
 
 namespace {
@@ -427,6 +483,42 @@ void Clear(u32 device, u32 flags, const ClearRect *rect, const float color[4], f
   native::Clear(native::DeviceAt(device), flags, rect ? &native_rect : nullptr);
 }
 
+// Port 2453 (fc4-nx, Steammaker212, 2026-12-30; render/cpu_read_watch.h): the memory the resolve is for, watched, and the hits so far told.
+[[gnu::cold, gnu::noinline]] static void WatchResolveForCpuReads(u32 texture_va) {
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  static std::unordered_map<uint64_t, u32> told;  // by size and format
+  cpu_read_watch::Hit hits[64];
+  for (size_t n = cpu_read_watch::Take(hits, std::size(hits)), i = 0; i < n; ++i) {
+    const cpu_read_watch::Hit &h = hits[i];
+    const cpu_read_watch::Destination &d = h.destination;
+    if (h.offset >= d.bytes || told[uint64_t(d.width) << 40 | uint64_t(d.height) << 16 | d.format]++ >= 8)
+      continue;
+    RGPU_INFO("[cpu-read] the CPU {} byte {} of the {}x{} resolve (format {}) at {:08X}: the program's code at +{:X}, thread {} "
+              "(renut_diag_cpu_reads)", h.write ? "writes" : "reads", h.offset, d.width, d.height, d.format, d.address, h.code, h.thread);
+  }
+  const auto *header = texture_va ? GuestPtr<const d3d::BaseTexture>(texture_va) : nullptr;
+  if (!header)
+    return;
+  const TextureFetch fetch = TextureFetch::FromHeader(header->Format);
+  u32 width = 0, height = 0, depth = 0, base_bytes = 0, mip_bytes = 0;
+  if (!fetch.IsTexture() || !fetch.BasePage())
+    return;
+  fetch.Size(width, height, depth);
+  GetTextureDataSizes(fetch, base_bytes, mip_bytes);
+  const u32 address = fetch.BasePage() << 12 & 0x1FFFFFFF;
+  const cpu_read_watch::Destination d{address, uint16_t(width), uint16_t(height), u32(fetch.Format()),
+                                      std::min({base_bytes, 0x100000u, 0x20000000u - address})};
+  const auto counted = told.find(uint64_t(d.width) << 40 | uint64_t(d.height) << 16 | d.format);
+  if (counted != told.end() && counted->second >= 8)
+    return;
+  // (The last view begins 4 KB into physical memory and ends before the devices' registers: rex::memory::Memory::GetPhysicalAddress.)
+  const bool last = address >= 0x1000 && uint64_t(address) + d.bytes <= 0x1FD00000u;
+  uint8_t *const views[] = {GuestPtr<u8>(0xA0000000u + address), GuestPtr<u8>(0xC0000000u + address),
+                            last ? GuestPtr<u8>(0xE0000000u + address - 0x1000u) : nullptr};
+  cpu_read_watch::Watch(d, views, std::size(views));
+}
+
 // A resolve: the renderer's copy (and clear), then N&B's device work.
 void Resolve(u32 device, u32 flags, const ClearRect *rect, u32 dest_texture, i32 dest_x,
              i32 dest_y, u32 dest_level, u32 dest_slice, u32 color_va, float clear_z,
@@ -438,6 +530,9 @@ void Resolve(u32 device, u32 flags, const ClearRect *rect, u32 dest_texture, i32
   // the texture not noted yet (three saves of four in F3NX's logs). Nothing while the key is off.
   if (dest_texture && dest_level == 0 && dest_slice == 0)
     NoteResolvedTextureVa(dest_texture);
+  static const bool cpu_reads = REXCVAR_GET(renut_diag_cpu_reads);  // port 2453
+  if (cpu_reads) [[unlikely]]
+    WatchResolveForCpuReads(dest_texture);
   if (IsRecordingCommandBuffer(device)) {
     RecordResolve(device, flags, rect, dest_texture, dest_x, dest_y, dest_level, dest_slice,
                   has_color ? color : nullptr, clear_z, clear_stencil);
@@ -485,6 +580,28 @@ void D3DDevice_Clear_hook(u32 device, u32 count, u32 rects_va, u32 flags, u32 co
   }
 }
 
+// Port 2273 (devilmc-nx, jetstrike94, 2026-12-30): a rect in one tile's own coordinates moved to that tile's place in our target
+// (tile_rules.h TileOfLocalResolve). Devil May Cry 4 resolves so: a view of its own over the target at EDRAM base 0, then per tile
+// SetPredication(3 << 2i) and Resolve(the tile's rect less its origin, at the tile's place in the texture). Without it the lines from the
+// second tile down came from the first one (dark there; the peer's picture).
+[[gnu::noinline]] static void TileLocalResolveRect(native::Device d, ClearRect &rect) {
+  static const bool on = REXCVAR_GET(renut_tile_local_resolves);
+  if (!on)
+    return;
+  const i32 tile = TileOfLocalResolve(true, native::TilingBoundSurfaces(d), d.W(native::off::TilePredication), d.W(native::off::TileCount));
+  if (tile < 0)
+    return;
+  const i32 x = i32(d.W(native::off::TileOrigins + u32(tile) * 8)), y = i32(d.W(native::off::TileOrigins + u32(tile) * 8 + 4));
+  if (x < 0 || y < 0 || x > 8192 || y > 8192 || rect.x2 > 8192 || rect.y2 > 8192)  // (no tile lies there, no target is that large)
+    return;
+  static std::atomic<bool> said{false};
+  if ((x || y) && !said.exchange(true, std::memory_order_relaxed))
+    RGPU_INFO("[renut] a resolve of tile {} in the tile's own coordinates ({},{} to {},{}): taken from {},{} on "
+              "(renut_tile_local_resolves)", tile, rect.x1, rect.y1, rect.x2, rect.y2, x, y);
+  rect.x1 += x, rect.x2 += x;
+  rect.y1 += y, rect.y2 += y;
+}
+
 // void D3DDevice_Resolve(D3DDevice*, DWORD Flags, const D3DRECT *pSourceRect,
 //     D3DBaseTexture *pDestTexture, const D3DPOINT *pDestPoint, UINT DestLevel,
 //     UINT DestSliceOrFace, const D3DVECTOR4 *pClearColor, float ClearZ,
@@ -501,6 +618,9 @@ void D3DDevice_Resolve_hook(u32 device, u32 flags, u32 rect_va, u32 dest_texture
     dest_x = i32(u32(p[0]));
     dest_y = i32(u32(p[1]));
   }
+  if (has_rect)
+    if (const native::Device d = native::DeviceAt(device); d && (d.B(native::off::Flags) & 0x20)) [[unlikely]]  // between BeginTiling and EndTiling
+      TileLocalResolveRect(d, rect);  // port 2273
   Resolve(device, flags, has_rect ? &rect : nullptr, dest_texture, dest_x, dest_y, dest_level,
           dest_slice, color_va, float(clear_z), clear_stencil, parameters);
 }
@@ -940,6 +1060,8 @@ BANJO_RENUT_HOOK_RAW(sub_824D97B8) {  // D3DDevice_BeginIndexedVertices
   static std::atomic<int8_t> record_slot{0};  // port 1178
   const bool record = ::rex::LatchedFlag(record_slot, [] { return bool(REXCVAR_GET(deadpool_begin_indexed_record)); });
   TakeOwnDeclaration(device, call);
+  if (native::OcclusionBoxesOpen(device)) [[unlikely]]  // port 2474
+    native::NoteOcclusionDraw(device, call, true);
   if (record && IsRecordingCommandBuffer(device))
     RecordDeferredDraw(device, call, call.up_vertices, u32(vert_bytes), call.up_indices, u32(idx_bytes));
   else if (Active(device))
@@ -948,6 +1070,157 @@ BANJO_RENUT_HOOK_RAW(sub_824D97B8) {  // D3DDevice_BeginIndexedVertices
     FlushDeferredVertices(device);
   ctx.r3.u64 = 0;
 }
+// banjo-nx (2026-12-30, banjo_gpu2_particles_once, A/B 4330): the particles once over all tiles (particles_once.h has the rules and why
+// they are exact). 17 of the 34 point draws of a town frame were second copies with not one pixel (r28's census: 1.8 ms of 5.9 ms for all
+// of them, each draw waited for; the profile of the same run, without waits, has 0.63 to 1.9 ms a frame for one of their shaders alone).
+// On the main thread: a look at about twenty device words a part, against a whole draw left out.
+REXCVAR_DEFINE_BOOL(banjo_gpu2_particles_once, true, "Banjo/Enhancements",
+                    "The game draws its particles once per tile of the scene; drawn once over all tiles instead, where the "
+                    "pictures are the same (A/B 4330). false: once per tile, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(banjo_gpu2_particles_once_verify, false, "Banjo/Enhancements",
+                    "Checks banjo_gpu2_particles_once: the device's words at each copy left out against those at the copy that "
+                    "was drawn; the 10 s report says how many were looked at and how many differ. Costs time on the main thread")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace {
+// dword_82E19AC8: N&B's D3DDevice; dword_82E0BC90: what sub_821F99C0 and the loop of sub_821F9DC8 read of the tiling.
+constexpr u32 kGameDevice = 0x82E19AC8, kGameTiling = 0x82E0BC90;
+constexpr u32 kTileRowConstant = 9120;  // the device's copy of the pixel shader's c194
+static_assert(offsetof(d3d::Device, m_Constants) + 0x300 + 4096 + 194 * 16 == kTileRowConstant);
+particles_once::Parts g_particle_parts;
+std::atomic<u32> g_particles_taken{0}, g_particles_left{0}, g_particles_why[particles_once::kWhyCount] = {};
+std::atomic<u32> g_particles_looked{0}, g_particles_differ{0};
+u8 g_particle_copy[2][d3d::kDeviceSnapshotSize];  // (the _verify key's)
+
+uint64_t PixelShaderHash(u32 shader) {
+  if (const ShaderRecord *const record = ShaderRecordAt(shader, RecordKind::PixelShader)) [[likely]]
+    return record->hash;
+  const ShaderCacheEntry *entry = nullptr;
+  if (shader && InPlaceShaderEntry(shader, RecordKind::PixelShader, &entry) && entry)
+    return entry->hash;
+  return 0;
+}
+
+particles_once::Why JudgeParticles(native::Device d, u32 device) {
+  namespace once = particles_once;
+  if (banjo::renut_gpu::g_ab_off_plain == 4330)
+    return once::kOff;
+  once::Ask ask{};
+  ask.recording = IsRecordingCommandBuffer(device);
+  ask.tiling = (d.B(native::off::Flags) & 0x20) != 0;
+  ask.count = d.W(native::off::TileCount);
+  ask.game_tiles = once::GameTiles(LoadU32(kGameTiling + 184), LoadU32(kGameTiling + 236));
+  const u32 few = std::min(ask.count, once::kMostTiles);
+  for (u32 i = 0; i < few; ++i) {
+    const u32 tile = native::off::TileRects + i * 16;
+    ask.tiles[i] = {i32(d.W(tile)), i32(d.W(tile + 4)), i32(d.W(tile + 8)), i32(d.W(tile + 12))};
+    ask.game_rows[i] = i32(LoadU32(kGameTiling + 40 + i * 16));
+  }
+  const u32 colour = d.W(native::off::RenderTargets);
+  const auto *const surface = GuestPtr<const be_u32>(colour ? colour : d.W(native::off::DepthStencil));
+  if (surface) {
+    ask.surface_width = d3d::SurfaceWidth(u32(surface[9]));  // (as EndTilingRect)
+    ask.surface_height = d3d::SurfaceHeight(u32(surface[9]));
+  }
+  const auto &dev = *reinterpret_cast<const d3d::Device *>(d.bytes);
+  ask.vte = dev.m_ControlPacket.VteControl;
+  ask.x_scale = dev.m_ValuesPacket.VportXScale;
+  ask.y_scale = dev.m_ValuesPacket.VportYScale;
+  const uint64_t hash = PixelShaderHash(d.W(d3d::kDeviceOffsetPixelShader));
+  ask.shader = once::Find(hash);
+  ask.first_zero = (d.W(kTileRowConstant) | d.W(kTileRowConstant + 4) | d.W(kTileRowConstant + 8) | d.W(kTileRowConstant + 12)) == 0;
+  const RenderScale scale = ResolutionScale();  // (a tiled target is the scene's; one kept at 1x has whole rows too)
+  ask.numerator = RenderScale::kNumerators[scale.code];
+  ask.denominator = RenderScale::kDenominators[scale.code];
+  const once::Why why = once::Judge(ask);
+  if (why != once::kOnce) {
+    static u32 logged[once::kWhyCount] = {};
+    if (logged[why] < 4) {
+      ++logged[why];
+      RGPU_INFO("[renut] particles drawn per tile (banjo_gpu2_particles_once), reason {}: ps {:016X}, {} tiles (the game's {}), the last "
+                "({},{})-({},{}), surface {}x{}, viewport scale {} {}, vte {:X}, scale {}/{}",
+                u32(why), hash, ask.count, ask.game_tiles, few ? ask.tiles[few - 1].x1 : 0, few ? ask.tiles[few - 1].y1 : 0,
+                few ? ask.tiles[few - 1].x2 : 0, few ? ask.tiles[few - 1].y2 : 0, ask.surface_width, ask.surface_height, ask.x_scale,
+                ask.y_scale, ask.vte, ask.numerator, ask.denominator);
+    }
+  }
+  return why;
+}
+
+// The words a draw reads of the device, all but c194 (what the shader makes of it is in the rules) and the predication's.
+bool SameParticleState(const u8 *a, const u8 *b, u32 &at) {
+  static constexpr u32 kFirst = offsetof(d3d::Device, m_Constants);
+  for (at = kFirst; at + 4 <= d3d::kDeviceSnapshotSize; at += 4) {
+    if (at == native::off::TilePredication || at == d3d::kDeviceOffsetPredication || (at >= kTileRowConstant && at < kTileRowConstant + 16))
+      continue;
+    if (std::memcmp(a + at, b + at, 4) != 0)
+      return false;
+  }
+  return true;
+}
+[[gnu::cold, gnu::noinline]] void CheckParticlesLeft(native::Device d, u32 part) {
+  u32 at = 0;
+  g_particles_looked.fetch_add(1, std::memory_order_relaxed);
+  if (SameParticleState(g_particle_copy[part], d.bytes, at))
+    return;
+  if (g_particles_differ.fetch_add(1, std::memory_order_relaxed) < 8)
+    RGPU_WARN("[renut] banjo_gpu2_particles_once_verify: part {} left out, the device's word at {:#x} is not the drawn copy's", part, at);
+}
+}  // namespace
+
+bool renut::gpu::ParticlesOnce(u32 part) {
+  namespace once = particles_once;
+  static const bool on = REXCVAR_GET(banjo_gpu2_particles_once);
+  static const bool verify = REXCVAR_GET(banjo_gpu2_particles_once_verify);
+  if (!on || !banjo::renut_gpu::ActiveNow())
+    return false;
+  const u32 device = LoadU32(kGameDevice);
+  const native::Device d = native::DeviceAt(device);
+  if (!device || !d)
+    return false;
+  const u32 count = d.W(native::off::TileCount);
+  const u32 all = once::AllTiles(std::min(count, once::kMostTiles));
+  const once::Step step = once::Next(g_particle_parts, part, d.W(native::off::Predication), all, [&] {
+    const once::Why why = JudgeParticles(d, device);
+    if (why != once::kOnce)
+      g_particles_why[why].fetch_add(1, std::memory_order_relaxed);
+    return why == once::kOnce;
+  });
+  if (step == once::Step::kLeave) {
+    g_particles_left.fetch_add(1, std::memory_order_relaxed);
+    if (verify) [[unlikely]]
+      CheckParticlesLeft(d, part);
+    return true;
+  }
+  if (step == once::Step::kTake)
+    native::SetPredication(d, all);
+  if (step != once::Step::kDraw) {
+    g_particles_taken.fetch_add(1, std::memory_order_relaxed);
+    if (verify) [[unlikely]]
+      std::memcpy(g_particle_copy[part], d.bytes, d3d::kDeviceSnapshotSize);
+  }
+  return false;
+}
+
+std::string renut::gpu::ParticlesOnceReport() {
+  static constexpr const char *kWhy[particles_once::kWhyCount] = {
+      "", "A/B 4330's off half", "recorded into a command buffer", "not tiled", "another number of tiles in the game's loop",
+      "tiles that do not cover the target once", "a viewport of the tile's own", "a pixel shader not on the list",
+      "rows that do not fit the pixel shader", ""};
+  const u32 taken = g_particles_taken.exchange(0, std::memory_order_relaxed), left = g_particles_left.exchange(0, std::memory_order_relaxed);
+  std::string why;
+  for (u32 i = 1; i < particles_once::kWhyCount; ++i)
+    if (const u32 n = g_particles_why[i].exchange(0, std::memory_order_relaxed))
+      why += fmt::format("{}{} {}", why.empty() ? "; drawn per tile: " : ", ", n, kWhy[i]);
+  if (!taken && !left && why.empty())
+    return {};
+  std::string out = fmt::format("particles (banjo_gpu2_particles_once, A/B 4330): {} draws over all tiles, {} copies left out{}", taken, left, why);
+  if (REXCVAR_GET(banjo_gpu2_particles_once_verify))
+    out += fmt::format("; checked {} copies left out, {} with other words in the device (since the start)",
+                       g_particles_looked.load(std::memory_order_relaxed), g_particles_differ.load(std::memory_order_relaxed));
+  return out;
+}
+
 // Port 1720 (gpu/d3d/code_ahead.h): what a Clear and a Resolve run.
 RENUT_CODE_PIECE(g_code_clear_hook, kClear, &Clear, 9);
 RENUT_CODE_PIECE(g_code_clear_queue, kClear, &renut::gpu::QueueClear, 7);
