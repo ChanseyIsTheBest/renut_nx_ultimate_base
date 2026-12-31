@@ -1977,6 +1977,8 @@ if(REXGLUE_PLATFORM_SWITCH)
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
         AUTHOR "ChanseyIsTheBest"
         VERSION "1.0.4"
+        # Port 2257: packed (REXGLUE_NRO_PACK), with the zstd Renut brings along; without that folder the NRO stays plain.
+        ZSTD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/reblue-XenosRecomp/thirdparty/zstd/lib"
         ${RENUT_ICON_ARG})
 endif()
 

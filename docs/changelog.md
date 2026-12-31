@@ -2408,6 +2408,9 @@ fixes are taken over too. Each port's source, evidence, key and test are in its 
 - Port 2253: for porters: a test run in the emulator says when wrong colours are the emulator's fault.
 - Port 2254: for porters: how a game's main thread can help its worker threads instead of waiting for them.
 - Port 2255: for porters: the frame recorder finishes much sooner on the console.
+- Port 2256: a release build (PGO + LTO) could freeze at its start when a thread began before the profiler's lock was made (seen in Sonic Unleashed).
+- Port 2257: the Switch program is packed: about 18 MB instead of 48 in Katamari, and it takes less memory while it runs (idea: mf2_nx 0.3.0,
+  MasaGratoR). The unpacked one lies beside it, for emulators. [switch-packed-nro.md](switch-packed-nro.md).
 - Port 2270: games that clear the picture through a second view of the console's video memory no longer show black frames.
 - Port 2271: the same clear also reaches the next thing drawn, so no squares of an old picture are left.
 - Port 2272: a menu picture drawn in two halves is no longer half black when docked.

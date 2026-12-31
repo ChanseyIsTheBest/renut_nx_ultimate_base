@@ -90,6 +90,9 @@ The everyday build (`app/out/switch`, every shader built in, no LTO):
 tools\build_switch.bat
 ```
 
+`renut.nro` is packed (port 2257, [switch-packed-nro.md](switch-packed-nro.md)): about 0.4 of the size of `renut_unpacked.nro` beside it, which is the
+one for an emulator. `-DREXGLUE_NRO_PACK=OFF` makes the plain one alone.
+
 The Switch build runs all guest float code in the host's flush mode (CG-13, CMake `BLUR_FPCR_ONE_MODE`, ON on the
 Switch since port 133, OFF on the PC): no `msr fpcr` between the game's VMX and scalar code. Not exact for scalar
 denormals: check each game with `tools/cg13_census.ps1` on the PC build (section 6, off-by-default.md section 2). A

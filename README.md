@@ -30,7 +30,7 @@ Since the update of 21 December. Ports built on this base get these with their n
 - Games that draw a lot need several milliseconds less a frame on their busiest thread (measured on the Switch in Banjo-Kazooie: Nuts & Bolts and Project Gotham Racing 4)
 - Shaders wait less for their textures, so the graphics chip has less to do (Katamari 1.5%, Sonic Unleashed about 20%); needs a shader file made with this version
 - About a third less input lag: in Katamari, our test example, 39 ms instead of 57 ms from reading the controller to the finished picture
-- .nro files over a third smaller, less memory used
+- .nro files about three quarters smaller (Katamari: 18 MB), now packed as in masagrator's Mafia II port, and less memory used
 - New: rumble strength, dead zone and response per stick, Switch Frame Tap support
 - New: mods folder
 - Fixed: crash when docking/undocking on firmware 23.0.1, rare freezes at start, a crash after long play, a GPU hang, settings resetting, achievements damaged by a full SD card
